@@ -602,6 +602,17 @@ class TestDeployScripts(unittest.TestCase):
         self.assertIn(f"STAGING_BASE_SHA={SHA_C}", log)
         self.assertIn("validate https://staging.test", log)
         self.assertIn("#5 (conflict)", out)
+        self.assertIn(f"--source {self.source}", log)
+
+    def test_staging_from_github_builds_its_own_image(self):
+        self.stub("docker", 'echo "docker $*" >> "$LOG"\n')
+        image = f"registry.test/staging/app:{self.sha}"
+        code, log, out = self.script(
+            "deploy_staging.sh", "--source", str(self.source), "--skip-tests", STAGING_IMAGE="registry.test/staging/app",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertLess(log.index(f"docker push --quiet {image}"), log.index(f"--image {image}"))
+        self.assertNotIn("--source", log)
 
 
 class TestValidationRetries(unittest.TestCase):
