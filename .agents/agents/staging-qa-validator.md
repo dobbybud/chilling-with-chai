@@ -5,7 +5,7 @@ description: >-
   multiplayer validation of all games (HTTP + concurrent SSE streams), uploads the
   staging_validation.json receipt for /admin#releases, and runs optional browser UI
   checks when frontend files changed.
-model: flash
+model: inherit
 skills:
   - multiplayer-qa
   - release-pipeline

@@ -4,7 +4,7 @@ description: >-
   Read-only specialist reviewer that audits each fixer's diff before a PR hits Staging.
   Checks zero-dependency compliance, SSE viewer-scoped privacy invariants, dark/light theme
   contrast, unit test coverage, and accidental edits to runtime or auth/security files.
-model: flash
+model: inherit
 skills:
   - arcade-game-architecture
   - github-pr-hygiene

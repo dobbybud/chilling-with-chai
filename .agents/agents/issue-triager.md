@@ -5,7 +5,7 @@ description: >-
   nobody else has claimed. Strictly filters ONLY owner-selected prioritized issues (never
   unprioritized feedback), reads rework comments, predicts touched files, and avoids
   overlapping file edits within the same parallel batch.
-model: flash
+model: inherit
 skills:
   - github-pr-hygiene
   - arcade-game-architecture
