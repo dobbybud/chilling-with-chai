@@ -786,8 +786,10 @@ def ensure_room_host(room: Dict, leaving: str = "") -> None:
     connected_ids = {cid for cid, _ in subscribers.get(room["code"], []) if cid != leaving}
     if room["hostId"] in connected_ids:
         return
-    if connected_ids:
-        room["hostId"] = next(iter(connected_ids))
+    # Prefer a player: other open streams are screens that only show the room, or people who just left.
+    players = [p["id"] for p in room["players"] if p["id"] in connected_ids]
+    if players or connected_ids:
+        room["hostId"] = players[0] if players else next(iter(connected_ids))
 
 
 def trigger_starshot_live_validation(room: Dict, player_id: str, force: bool = False) -> bool:
