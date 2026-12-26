@@ -1777,6 +1777,124 @@ html[data-theme="dark"] .winner-recap-preview {
   max-width: 400px;
 }
 
+/* --- Switch Game Picker Modal (Issue #27) --- */
+.switch-game-subtitle {
+  margin: 0 0 12px;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.switch-game-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.switch-game-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.switch-game-card:hover:not(:disabled),
+.switch-game-card:focus-visible:not(:disabled) {
+  border-color: var(--accent, #4f46e5);
+  background: var(--surface-alt, #f8fafc);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px -10px rgba(15, 23, 42, 0.22);
+  outline: none;
+}
+
+.switch-game-card:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.switch-game-icon {
+  font-size: 1.55rem;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.switch-game-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.switch-game-name {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.95rem;
+  color: var(--ink);
+}
+
+.switch-game-tagline {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.switch-game-cap {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent, #4f46e5);
+  margin-top: 2px;
+}
+
+.switch-game-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 18px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.btn-switch-game-lobby {
+  margin-top: 10px;
+  width: 100%;
+}
+
+html[data-theme="dark"] .switch-game-card {
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .switch-game-card:hover:not(:disabled),
+html[data-theme="dark"] .switch-game-card:focus-visible:not(:disabled) {
+  background: rgba(51, 65, 85, 0.96);
+  border-color: #818cf8;
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.55);
+}
+
+html[data-theme="dark"] .switch-game-name {
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .switch-game-tagline,
+html[data-theme="dark"] .switch-game-subtitle,
+html[data-theme="dark"] .switch-game-empty {
+  color: #cbd5e1;
+}
+
+html[data-theme="dark"] .switch-game-cap {
+  color: #a5b4fc;
+}
+
+
 .modal-header {
   display: flex;
   align-items: center;

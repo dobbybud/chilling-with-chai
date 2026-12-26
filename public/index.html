@@ -229,6 +229,21 @@
       </div>
     </div>
 
+    <!-- Switch Game Modal (Host only) -->
+    <div id="switch-game-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="switch-game-title">
+      <div class="modal-backdrop" data-close-switch-game="true"></div>
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="switch-game-title">Try Another Game</h2>
+          <button class="icon-btn" data-close-switch-game="true" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="switch-game-subtitle">Everyone stays in the room — no QR re-scan needed! All phones switch automatically.</p>
+          <div id="switch-game-list" class="switch-game-grid"></div>
+        </div>
+      </div>
+    </div>
+
     <script src="/audio.js?v=6"></script>
     <script src="/qr.js?v=3"></script>
     <script src="/bubble-hop.js?v=3"></script>

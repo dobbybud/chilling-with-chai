@@ -1316,6 +1316,76 @@ def reset_game(room: Dict) -> None:
     room["updatedAt"] = _now_ms()
 
 
+def switch_room_game(room: Dict, game_config: Dict) -> None:
+    """Switch a room to another game while keeping host and seated players intact."""
+    fresh = create_room(room["code"], room["hostId"], game_config=game_config)
+    game_keys = (
+        "gameId",
+        "gameTitle",
+        "gameIcon",
+        "gameTagline",
+        "template",
+        "theme",
+        "maxPlayers",
+        "gameConfig",
+        "phase",
+        "round",
+        "settings",
+        "deck",
+        "deckIndex",
+        "currentPrompt",
+        "roundEndsAt",
+        "activeTurnTeam",
+        "lightningActiveTeams",
+        "lightningTurnStats",
+        "lightningLog",
+        "winningTeams",
+        "groups",
+        "starshotResults",
+        "starshotLiveCache",
+        "starshotInFlight",
+        "voteEntries",
+        "codenames",
+        "history",
+        "winners",
+        "updatedAt",
+    )
+    for key in game_keys:
+        room[key] = fresh[key]
+    room["lastRoundEndsAt"] = None
+
+    for p in room["players"]:
+        p["score"] = 0
+        p["answer"] = ""
+        p["vote"] = ""
+        p["locked"] = False
+        p["lastDelta"] = 0
+        p["lastTier"] = ""
+        p["lives"] = 3
+        p["eliminated"] = False
+        p["popped"] = 0
+        p["streak"] = 0
+        p["maxStreak"] = 0
+        p["wordIdx"] = 0
+        p["answeredAtMs"] = 0
+        p["team"] = ""
+        p["teamRole"] = "member"
+        p["cnRole"] = "operative"
+
+    template = room.get("template")
+    if template == "codenames":
+        for idx, p in enumerate(room["players"]):
+            p["team"] = "red" if idx % 2 == 0 else "blue"
+            p["cnRole"] = "operative"
+    elif template == "trivia" and room.get("settings", {}).get("teamMode"):
+        teams = get_trivia_teams(room)
+        if teams:
+            for idx, p in enumerate(room["players"]):
+                p["team"] = teams[idx % len(teams)]
+        if room.get("settings", {}).get("scribeMode"):
+            _ensure_trivia_scribes(room)
+
+
 def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
     is_writing = room["phase"] == Phases.WRITING
     is_voting = room["phase"] == Phases.VOTING
