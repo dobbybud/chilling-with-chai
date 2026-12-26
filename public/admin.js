@@ -1863,7 +1863,7 @@
         stagedPrs.length > 0
           ? stagedPrs.map((p) => `#${p.number}`).join(", ")
           : dep.stagingGitRef || dep.gitRef || rev;
-      if (!confirm(`Queue Staging build (${refLabel}) [${rev}] for the next hourly Production Blue/Green rollout?`)) return;
+      if (!confirm(`Queue Staging build (${refLabel}) [${rev}] for publishing to Production?`)) return;
       adminState.busyKey = "promo-bulk";
       adminState.error = "";
       repaint();
@@ -1880,7 +1880,7 @@
       adminState.busyKey = "";
       if (res.ok) {
         adminState.data = res.data;
-        showAdminToast(`Queued ${refLabel} for the next hourly Production rollout.`);
+        showAdminToast(`Queued ${refLabel} for publishing. It goes live within about 30 minutes.`);
       } else {
         adminState.error = res.data?.error || "Could not mark revision for publish.";
       }
@@ -1910,7 +1910,7 @@
       adminState.busyKey = "";
       if (res.ok) {
         adminState.data = res.data;
-        showAdminToast(`PR #${prNum} marked for the next hourly Production rollout.`);
+        showAdminToast(`PR #${prNum} marked for publishing. It goes live within about 30 minutes.`);
       } else {
         adminState.error = res.data?.error || `Could not approve PR #${prNum}.`;
       }
