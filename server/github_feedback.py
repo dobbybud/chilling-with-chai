@@ -25,7 +25,13 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from server.claims import WRITE_ASSOCIATIONS, declared_issue_numbers, issue_claim, linked_issue_numbers
+from server.claims import (
+    WRITE_ASSOCIATIONS,
+    declared_issue_numbers,
+    issue_claim,
+    linked_issue_numbers,
+    staging_verification,
+)
 from server.security import check_kids_friendly, sanitize_creator_input
 
 DEFAULT_GITHUB_REPO = "sivaedupuganti/chilling-with-chai"
@@ -804,6 +810,7 @@ class GitHubFeedbackService:
         self._pr_cache_at: float = 0.0
         self._pr_cache_valid: bool = False
         self._pr_cache_repo: str = ""
+        self._verification_cache: Dict[Any, Any] = {}
         self._merged_pr_cache: List[Dict] = []
         self._merged_pr_cache_at: float = 0.0
         self._merged_pr_cache_valid: bool = False
@@ -876,6 +883,24 @@ class GitHubFeedbackService:
             self._merged_pr_cache_at = 0.0
             self._closed_issues_cache_valid = False
             self._closed_issues_cache_at = 0.0
+
+    def pr_verification(self, number: int, sha: str) -> Dict[str, str]:
+        """What the validating agent wrote about this commit."""
+        key = (get_github_repo(), int(number), sha)
+        now = time.time()
+        with self._lock:
+            found, checked_at = self._verification_cache.get(key, ({}, 0.0))
+            if now - checked_at < 20.0:
+                return dict(found)
+        status, data = self._github_request(
+            "GET", f"/repos/{key[0]}/issues/{key[1]}/comments?per_page=100", require_token=False, timeout=6.0
+        )
+        found = staging_verification(data, sha) if status == 200 and isinstance(data, list) else {}
+        with self._lock:
+            if len(self._verification_cache) > 200:
+                self._verification_cache.clear()
+            self._verification_cache[key] = (found, now)
+        return dict(found)
 
     def list_open_pull_requests(self, limit: int = 25, force_refresh: bool = False) -> Dict[str, Any]:
         """List open pull requests from GitHub for the Staging /admin subset approval panel."""

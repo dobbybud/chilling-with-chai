@@ -8,8 +8,8 @@ Architecture and the New Game Blueprint: [`docs/DESIGN.md`](./DESIGN.md). Contri
 
 | Who | Does |
 | --- | --- |
-| **Admin** (repository owner) | Prioritizes issues, reviews on Staging, approves or sends back, resumes publishing after a failure |
-| **Team Masala** (Claude) | Fixes issues. Checks outside contributors' code before Staging |
+| **Admin** (repository owner) | Prioritizes issues, reviews what an agent has validated on Staging, approves or sends back, resumes publishing after a failure |
+| **Team Masala** (Claude) | Fixes issues. Checks outside contributors' code before Staging, and validates PRs on Staging |
 | **Team Ginger** (Antigravity) | Fixes issues. Backup for publishing when Admin asks |
 | **Publish workflow** (GitHub) | The only **Publisher**: releases what Admin marked |
 | **Team Cardamom** (open place) | Fixes issues |
@@ -23,7 +23,9 @@ Each team sets its name once: `export CWC_TEAM=masala` (or `ginger`, `cardamom`)
 ```mermaid
 flowchart LR
     A["Admin prioritizes"] --> B["Team or person claims"] --> C["PR: Fixes #N"] --> D["Shared Staging<br/>all ready PRs"]
-    D --> E{"Admin review"}
+    D --> V{"Game checks, then<br/>an agent validates"}
+    V -- "goal not met" --> B
+    V -- "confirmed" --> E{"Admin review"}
     E -- "send back" --> B
     E -- "mark publish" --> F["Green build tested<br/>no players on it"] --> G["Switch live, test again"] --> H["main moves to<br/>the live commit"]
     G -- "fails" --> I["Back to Blue,<br/>publishing pauses"]
@@ -83,13 +85,27 @@ python3 scripts/release_pipeline.py hold --prs 14 --reason "..."         # someo
 
 `hold` keeps one commit out of Staging until its owner pushes a new one. `reject` returns every linked issue for rework and closes the PR; contributors' PRs stay open. A second rejection adds `needs-human` and waits for Admin.
 
-## 4. Review on Staging
+## 4. An agent validates each PR
 
-Admin marks PRs one by one in **Issues & Releases**. Only an approval made there counts: the server signs it, and `promote` refuses an entry written into the queue file any other way. Agents never record an approval, even when Admin agreed in a chat. An approval covers the exact commit that was on Staging. It survives later Staging deploys, and stops counting if the PR gets new commits.
+The game checks show that nothing broke. They do not show that a PR does what its issue asked for, so an agent that did not write the change tries it on Staging before Admin sees it.
+
+```bash
+python3 scripts/release_pipeline.py verify                                          # PRs waiting for validation
+python3 scripts/release_pipeline.py verify --prs 12 --passed --notes "What I tried and saw"
+python3 scripts/release_pipeline.py verify --prs 12 --failed --notes "What is missing"
+```
+
+- Steps for the agent: [`.agents/agents/goal-validator.md`](../.agents/agents/goal-validator.md).
+- The result is a comment on the PR and covers one commit. A new commit is validated again.
+- `--failed` keeps that commit out of Staging. The PR's team pushes a fix to the same PR. A second failure adds `needs-human` to the issue.
+
+## 5. Admin reviews on Staging
+
+When the game checks pass and an agent has confirmed a PR, it shows **Ready for you to validate** in **Issues & Releases**, with a link to what the agent checked, and Admin marks PRs one by one. Until then the view shows **Checks running**, **Checks failed**, **Agent validating** or **Sent back by the agent**, and the PR cannot be marked. Only an approval made there counts: the server signs it, and `promote` refuses an entry written into the queue file any other way. Agents never record an approval, even when Admin agreed in a chat. An approval covers the exact commit that was on Staging. It survives later Staging deploys, and stops counting if the PR gets new commits.
 
 The view follows each issue through Prioritized, Claimed, PR, Staging, Approved and Publishing. It reads GitHub, Staging and the release status file, so nobody updates it by hand.
 
-## 5. Publish
+## 6. Publish
 
 `.github/workflows/publish.yml` checks every 15 minutes for PRs Admin marked, and ends at once when there are none. To start it right away: **Actions, Publish, Run workflow**.
 

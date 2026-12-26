@@ -20,12 +20,15 @@ class TestAdminAnalytics(unittest.TestCase):
         self._orig_store = app_mod.store
         self._orig_invite = app_mod.ADMIN_INVITE_CODE
         self._orig_google_id = app_mod.GOOGLE_CLIENT_ID
+        self._orig_limiter = app_mod.rate_limiter
         app_mod.store = self.test_store
+        app_mod.rate_limiter = type(self._orig_limiter)()
         app_mod.ADMIN_INVITE_CODE = "CHAI-ADMIN-TEST-99"
         app_mod.GOOGLE_CLIENT_ID = ""
 
     def tearDown(self):
         app_mod.store = self._orig_store
+        app_mod.rate_limiter = self._orig_limiter
         app_mod.ADMIN_INVITE_CODE = self._orig_invite
         app_mod.GOOGLE_CLIENT_ID = self._orig_google_id
         self._tmp.cleanup()
@@ -154,6 +157,7 @@ class TestAdminAnalytics(unittest.TestCase):
                 "gitRef": "staging-preview",
                 "gitSha": "abcdef1234567890",
                 "stagedPrNumbers": [3, 4, 7],
+                "gameplayValidation": {"status": "validated", "ok": True, "stale": False},
             }
             fake_open_prs = {
                 "githubOk": True,
@@ -182,6 +186,8 @@ class TestAdminAnalytics(unittest.TestCase):
                 app_mod.feedback_service, "list_open_pull_requests", return_value=fake_open_prs
             ), mock.patch.object(
                 app_mod.feedback_service, "list_merged_pull_requests", return_value=fake_merged_prs
+            ), mock.patch.object(
+                app_mod, "pr_verification", return_value={"state": "passed"}
             ), mock.patch.object(
                 app_mod.feedback_service, "list_closed_issues", return_value={"issues": [], "githubOk": True, "repo": "sivaedupuganti/chilling-with-chai"}
             ):
@@ -561,6 +567,7 @@ class TestAdminAnalytics(unittest.TestCase):
             "gitRef": "fix/issue-2",
             "gitSha": "2affec6471887d85065b9dc6405d1f7a315d2fc0",
             "stagedPrNumbers": [4],
+            "gameplayValidation": {"status": "validated", "ok": True, "stale": False},
         }
         fake_open_prs = {
             "githubOk": True,
@@ -576,6 +583,7 @@ class TestAdminAnalytics(unittest.TestCase):
              mock.patch.object(app_mod, "fetch_staging_health", return_value=fake_staging_health), \
              mock.patch.object(app_mod.feedback_service, "list_open_pull_requests", return_value=fake_open_prs), \
              mock.patch.object(app_mod.feedback_service, "list_merged_pull_requests", return_value=fake_merged), \
+             mock.patch.object(app_mod, "pr_verification", return_value={"state": "passed"}), \
              mock.patch.object(app_mod.feedback_service, "list_closed_issues", return_value={"issues": [], "githubOk": True, "repo": "sivaedupuganti/chilling-with-chai"}):
             st_ov, ov_raw, _ = self._invoke(
                 "GET",
@@ -600,6 +608,25 @@ class TestAdminAnalytics(unittest.TestCase):
                 headers={"Authorization": f"Bearer {token}"},
             )
             self.assertEqual(st_bad, 400)
+
+            # Nothing can be marked while the checks run or after they fail
+            for checks in ({"status": "validated", "ok": True, "stale": True}, {"status": "validated", "ok": False}):
+                for body in ({"action": "approve_pr", "prNumber": 4}, {"action": "approve_all"}):
+                    with mock.patch.dict(fake_staging_health, {"gameplayValidation": checks}):
+                        st_early, _, _ = self._invoke(
+                            "POST", "/api/analytics/promotion", body=body, headers={"Authorization": f"Bearer {token}"}
+                        )
+                    self.assertEqual(st_early, 409)
+
+            # Nor before an agent has validated it, or when the agent sent it back
+            for result in ({}, {"state": "failed"}):
+                for body in ({"action": "approve_pr", "prNumber": 4}, {"action": "approve_all"}):
+                    with mock.patch.object(app_mod, "pr_verification", return_value=result):
+                        st_early, early_raw, _ = self._invoke(
+                            "POST", "/api/analytics/promotion", body=body, headers={"Authorization": f"Bearer {token}"}
+                        )
+                    self.assertEqual(st_early, 409)
+                    self.assertIn("agent has not validated", early_raw.decode() if isinstance(early_raw, bytes) else early_raw)
 
             # Approving staged PR #4 directly from Production succeeds and updates Production /api/health
             st_app, app_raw, _ = self._invoke(

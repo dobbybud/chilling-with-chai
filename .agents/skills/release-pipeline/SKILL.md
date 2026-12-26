@@ -41,6 +41,8 @@ Deploys every ready PR of every team at its latest commit, and only when a PR, a
 python3 scripts/release_pipeline.py --team <team> diagnose --report /tmp/cwc-staging-val.json --isolate
 # Your own PRs
 python3 scripts/release_pipeline.py --team <team> reject --prs 12 --reason "..." --report /tmp/cwc-staging-val.json --redeploy-staging
+# After the checks pass: validate PRs you did not write (see .agents/agents/goal-validator.md)
+python3 scripts/release_pipeline.py --team <team> verify --json
 # Anyone else's PRs: leaves that commit out of Staging until a new one is pushed
 python3 scripts/release_pipeline.py --team <team> hold --prs 14 --reason "..." --report /tmp/cwc-staging-val.json
 ```
