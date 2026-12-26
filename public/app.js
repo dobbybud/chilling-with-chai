@@ -823,7 +823,6 @@
     const shortUrl = displayJoinUrl(joinUrl);
     const inviteText = buildInviteMessage(room);
     const whatsappHref = `https://wa.me/?text=${encodeURIComponent(inviteText)}`;
-    const smsHref = `sms:?&body=${encodeURIComponent(inviteText)}`;
     const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
     return `
       <div class="share-link-box">
@@ -833,9 +832,8 @@
           <span class="join-url-copy-hint" aria-hidden="true">Copy</span>
         </button>
         <div class="share-link-actions">
-          <a id="btn-share-whatsapp" class="btn btn-whatsapp btn-sm" href="${esc(whatsappHref)}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>
-          <a id="btn-share-sms" class="btn btn-sms btn-sm" href="${esc(smsHref)}">📱 SMS</a>
           <button id="btn-copy-link" type="button" class="btn btn-teal btn-sm" data-copy-join-link="true">🔗 Copy Join Link</button>
+          <a id="btn-share-whatsapp" class="btn btn-whatsapp btn-sm" href="${esc(whatsappHref)}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>
           ${canShare ? `<button id="btn-share-link" type="button" class="btn btn-ghost btn-sm">↗ Share</button>` : ""}
         </div>
       </div>
@@ -900,10 +898,6 @@
 
     document.getElementById("btn-share-whatsapp")?.addEventListener("click", () => {
       trackShareEvent("whatsapp", "lobby", room);
-    });
-
-    document.getElementById("btn-share-sms")?.addEventListener("click", () => {
-      trackShareEvent("sms", "lobby", room);
     });
   }
 
@@ -1386,10 +1380,17 @@
     return `
       <section class="lobby-grid ${room.isHost ? "lobby-grid--host" : "lobby-grid--player"}">
         <div class="qr-card">
-          <div class="qr-label">${esc(room.gameIcon || "🎮")} ${esc(room.gameTitle || "Arcade Game")}</div>
+          <div class="qr-card-header">
+            <div class="qr-game-badge">${esc(room.gameIcon || "🎮")} ${esc(room.gameTitle || "Arcade Game")}</div>
+            ${
+              room.isHost
+                ? `<button type="button" class="btn-switch-game-pill" data-open-switch-game="true" title="Switch to another game without re-scanning">⇄ Switch Game</button>`
+                : ""
+            }
+          </div>
           <div class="qr-box">${qrSvg}</div>
           <div class="qr-label">Scan QR or enter room code</div>
-          <div class="room-code-huge">${esc(room.code)}</div>
+          <div class="room-code-huge" aria-label="Room code ${esc(room.code)}">${esc(room.code)}</div>
           ${renderShareLinkBlock(room)}
         </div>
 
@@ -1575,12 +1576,15 @@
                          : ""
                      }
                    </div>
-                   <button id="btn-start-game" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"}>
-                     ${canStart ? "Start Game →" : "Need at least 2 players"}
-                   </button>
-                   <button type="button" class="btn btn-ghost btn-sm btn-switch-game-lobby" data-open-switch-game="true">
-                     🔄 Try Another Game
-                   </button>
+                   <div class="lobby-settings-actions">
+                     <button id="btn-start-game" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"}>
+                       ${canStart ? "Start Game →" : "Need at least 2 players"}
+                     </button>
+                     <button type="button" class="btn btn-switch-game-lobby" data-open-switch-game="true">
+                       <span aria-hidden="true">🔄</span> Try Another Game
+                     </button>
+                     <p class="switch-game-hint">Everyone stays in room <strong>${esc(room.code)}</strong> — no QR re-scan needed.</p>
+                   </div>
                  </div>`
               : `<div class="panel-card lobby-waiting-card">
                    <div class="lobby-waiting-head">
@@ -2628,7 +2632,7 @@
               ${
                 room.isHost
                   ? `<button id="cn-shuffle-btn" class="btn btn-ghost btn-sm">🔀 Shuffle Teams</button>
-                     <button type="button" class="btn btn-ghost btn-sm" data-open-switch-game="true">🔄 Try Another Game</button>
+                     <button type="button" class="btn btn-switch-game-pill" data-open-switch-game="true">⇄ Try Another Game</button>
                      <button id="cn-start-btn" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"} title="${esc(startBlockReason || "Start Codenames")}">
                        ${canStart ? "Start Game →" : esc(startBlockReason)}
                      </button>`
