@@ -1673,6 +1673,7 @@
                          : ""
                      }
                    </div>
+                   ${renderHostGuide(findGameRules(room), "👑 As the host, you're in charge")}
                    <div class="lobby-settings-actions">
                      <button id="btn-start-game" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"}>
                        ${canStart ? "Start Game →" : "Need at least 2 players"}
@@ -4508,7 +4509,11 @@
       details: [
         "<strong>How rounds work:</strong> Everyone secretly submits an answer to the prompt before the timer runs out.",
         "<strong>Scoring:</strong> Niche, rarer answers blast farther into deep space for up to <strong>+100 pts (1,000 km)</strong>; common answers score less.",
-        "<strong>Host controls:</strong> The host can adjust an answer's rarity tier during reveal if needed.",
+      ],
+      host: [
+        "Change an answer's rarity tier on the results screen when the group disagrees with it. The points follow.",
+        "Turn the live fact-check on or off in the lobby.",
+        "Skip a card or end a round early.",
       ],
     },
     {
@@ -4524,6 +4529,10 @@
         "<strong>Timed Voting:</strong> Configure a voting timer (minimum <strong>30s</strong>) in the lobby. Votes are kept private until the round ends or the timer expires.",
         "<strong>Last-Chance Steal:</strong> If caught, the Imposter gets <strong>one guess</strong> at the Secret Word to steal the win (+4 pts)!",
       ],
+      host: [
+        "Pick the word pack, the number of Imposters, the hint and both timers in the lobby.",
+        "Move to the next speaker, start the vote, or reveal the votes early.",
+      ],
     },
     {
       key: "codenames",
@@ -4537,6 +4546,10 @@
         "<strong>Operative role:</strong> Discusses and taps words matching the clue (up to clue count + 1 guesses, or End Turn anytime).",
         "<strong>Win / Loss:</strong> First team to reveal all of their team's words wins. Tapping the <strong>☠ Assassin</strong> card ends the game immediately!",
       ],
+      host: [
+        "Shuffle the teams and assign roles in the lobby.",
+        "End a team's turn, or deal a new board when the game is over.",
+      ],
     },
     {
       key: "trivia-showdown",
@@ -4548,6 +4561,11 @@
       details: [
         "<strong>Solo Sprint:</strong> Everyone answers at once. Fast correct answers earn a speed bonus — first player to reach the target score wins.",
         "<strong>Team Blitz:</strong> Teams take alternating timed lightning turns across 1–5 equal rounds. Each team's <strong>Scribe</strong> submits answers for the squad; most points wins!",
+      ],
+      host: [
+        "Choose Solo Sprint or Team Blitz, the timer and how the game is won.",
+        "In Team Blitz, move players between teams, shuffle them and pick each team's Scribe.",
+        "Skip a card or end a round early.",
       ],
     },
     {
@@ -4561,6 +4579,10 @@
         "<strong>How rounds work:</strong> A world flag appears on every screen — pick the matching country before time runs out.",
         "<strong>Scoring:</strong> Correct answers score <strong>+3 pts</strong>; wrong answers earn <strong>0</strong> (no penalty).",
       ],
+      host: [
+        "Set the points to win and the timer in the lobby.",
+        "Skip a card or end a round early.",
+      ],
     },
     {
       key: "melody-movie-maestro",
@@ -4573,6 +4595,11 @@
         "<strong>Host audio:</strong> Music plays on the <strong>Host screen</strong> (TV/laptop) so everyone listens together.",
         "<strong>Scoring:</strong> Tap the right movie on your phone — faster answers earn <strong>speed bonuses</strong> and consecutive hits build <strong>streak bonuses</strong>.",
       ],
+      host: [
+        "Keep your screen's sound on: songs play only there. You can replay or stop them.",
+        "Set the points to win and the timer in the lobby.",
+        "Skip a card or end a round early.",
+      ],
     },
     {
       key: "great-minds",
@@ -4584,7 +4611,11 @@
       details: [
         "<strong>How rounds work:</strong> Fill in the blank secretly with one word (auto spell-check groups minor typos).",
         "<strong>Scoring:</strong> Match <strong>exactly 1 friend</strong> for <strong>+3 pts</strong>; match <strong>2+ friends</strong> (group of 3+) for <strong>+1 pt</strong>; unique answers earn <strong>0</strong>.",
-        "<strong>Host reveal:</strong> The host can tap two word cards to merge close answers before awarding points.",
+      ],
+      host: [
+        "<strong>You decide which answers match.</strong> On the reveal screen, tap two cards to merge similar words, or tap ✕ to split a player off.",
+        "Points follow your groups: 2 players get +3 each, 3 or more get +1 each. Nothing counts until you tap <strong>Award Points</strong>.",
+        "Skip a card or end a round early.",
       ],
     },
     {
@@ -4598,6 +4629,10 @@
         "<strong>Write & Vote:</strong> Everyone submits a witty answer to the prompt, then votes anonymously for their favorite (no voting for yourself).",
         "<strong>Scoring:</strong> Every vote your answer receives earns <strong>+2 pts</strong>.",
       ],
+      host: [
+        "Set the points to win and the timer in the lobby.",
+        "Skip a card or end a round early.",
+      ],
     },
     {
       key: "bubble-hop",
@@ -4610,8 +4645,25 @@
         "<strong>How to play:</strong> Words float up inside bubbles — type the matching word cleanly before the bubble bursts.",
         "<strong>Scoring:</strong> Pop bubbles quickly to chain combos and stay alive longest.",
       ],
+      host: [
+        "Set the words to win in the lobby.",
+      ],
     },
   ];
+
+  function findGameRules(room) {
+    return GAME_RULES_CATALOG.find((g) => g.match(room.gameId || "", room.template || "")) || null;
+  }
+
+  // What the host can do in this game. Used in the lobby and in How to Play.
+  function renderHostGuide(entry, title) {
+    if (!entry) return "";
+    return `
+      <div class="host-guide">
+        <strong>${title}</strong>
+        <ul class="rule-detail-list">${entry.host.map((line) => `<li>${line}</li>`).join("")}</ul>
+      </div>`;
+  }
 
   function renderRulesModal() {
     const titleEl = document.getElementById("rules-title");
@@ -4677,6 +4729,7 @@
           <ul class="rule-detail-list">
             ${activeEntry.details.map((d) => `<li>${d}</li>`).join("")}
           </ul>
+          ${renderHostGuide(activeEntry, state.room?.isHost ? "👑 You're the host" : "👑 What the host can do")}
         </div>
         <details class="rule-others">
           <summary>Other Arcade Games (${others.length})</summary>

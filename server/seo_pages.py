@@ -68,6 +68,10 @@ GAME_LANDING_PAGES: Dict[str, Dict[str, Any]] = {
                 "q": "How does scoring work in Great Minds?",
                 "a": "Matching with exactly one other player (a pair) scores +3 points. Matching in a crowd of 3 or more scores +1 point. Unique answers score 0.",
             },
+            {
+                "q": "Can the host change how points are awarded in Great Minds?",
+                "a": "Yes. On the reveal screen the host taps two answers to merge them, for example TV and Television, or splits a player off a group. Points follow the host's groups and count only after the host taps Award Points.",
+            },
         ],
         "occasions": ["holiday-party-games", "family-game-night", "indian-family-party-games"],
     },
