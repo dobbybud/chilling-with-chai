@@ -91,6 +91,11 @@ from server.security import (
     rate_limiter,
     resolve_client_ip,
 )
+from server.seo_pages import (
+    get_seo_landing_route,
+    list_seo_sitemap_paths,
+    render_seo_landing_page,
+)
 from server.store import ADMIN_EMAIL, THEMES, store
 
 PUBLIC_DIR = ROOT_DIR / "public"
@@ -1344,6 +1349,8 @@ def build_sitemap_xml(base_url: Optional[str] = None) -> str:
         gid = str(game.get("id") or "").strip()
         if gid:
             entries.append((f"{origin}/game/{gid}", "weekly", "0.8"))
+    for path, changefreq, priority in list_seo_sitemap_paths():
+        entries.append((f"{origin}{path}", changefreq, priority))
     entries.append((f"{origin}/feedback", "monthly", "0.5"))
     url_nodes = []
     for loc, changefreq, priority in entries:
@@ -1956,6 +1963,25 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=3600")
             self.end_headers()
             self.wfile.write(raw)
+            return
+
+        seo_route = get_seo_landing_route(pathname)
+        if seo_route:
+            if seo_route[0] == "game_not_found":
+                self.send_error(404, "Not found")
+                return
+            seo_html = render_seo_landing_page(pathname, base_url=PRODUCTION_URL)
+            if seo_html is None:
+                self.send_error(404, "Not found")
+                return
+            rendered = seo_html.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(rendered)))
+            self._send_security_headers()
+            self.send_header("Cache-Control", "public, max-age=300")
+            self.end_headers()
+            self.wfile.write(rendered)
             return
 
         if pathname in ("/", "/tv", "/play", "/host", "/feedback", "/report", "/bugs", "/ideas", "/studio", "/invites", "/admin", "/analytics", "/releases", "/issues") or pathname.startswith(("/studio/", "/game/", "/room/", "/play/")):
