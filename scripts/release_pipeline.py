@@ -759,10 +759,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if missing:
         raise PipelineError(f"These PRs are not waiting for validation on Staging: {missing}")
     result = "passed" if args.passed else "failed"
+    changed = [n for n in numbers if args.sha and args.sha != found[n]["sha"]]
+    if changed:
+        raise PipelineError(f"PRs {changed} changed while they were validated. Validate the new commits")
     for num in numbers:
         pr = found[num]
-        if args.sha and args.sha != pr["sha"]:
-            raise PipelineError(f"PR #{num} changed while it was validated. Validate the new commit")
         _post_verification(args.repo, pr, team, result, notes)
         print(f"✅ PR #{num} is ready for Admin to review" if args.passed else f"↩️  PR #{num} goes back to its team")
     return 0
@@ -1288,8 +1289,9 @@ def cmd_on_github(args: argparse.Namespace) -> int:
     command, command_args = os.environ.get("COMMAND", ""), json.loads(os.environ.get("ARGS") or "[]")
     if os.environ.get("GITHUB_ACTIONS") != "true" or command not in GITHUB_COMMANDS or _need_owner(args) not in TEAMS:
         raise PipelineError("Only the Team action workflow uses this command")
-    if any(str(a).startswith("--a") for a in command_args):  # also catches shortened names
-        raise PipelineError("Admin's options are not available here")
+    # Shortened names count too. A file would be one on GitHub's machine, never the caller's.
+    if any(str(a).startswith(("--a", "--body-")) for a in command_args):
+        raise PipelineError("Admin's options and files are not available here")
     print(_OUTPUT_START, flush=True)
     try:
         with contextlib.redirect_stderr(sys.stdout):
@@ -1298,22 +1300,43 @@ def cmd_on_github(args: argparse.Namespace) -> int:
         print(_OUTPUT_END, flush=True)
 
 
-# Credits that tools add on their own, such as "Generated with [Tool](link)" and co-author lines.
-_CREDIT_RE = re.compile(r"^[\W_]*(?:generated (?:by|with) \[.*|co-authored-by:.*)$\n?", re.I | re.M)
+# Credits that tools add on their own: "Generated with [Tool](link)", co-author and session lines, links to a session.
+_TOOLS = r"(?:claude|anthropic|antigravity|gemini|copilot|codex|chatgpt|openai|cursor|windsurf|devin|aider)"
+_CREDIT_LINE_RE = re.compile(
+    r"(?:<\w+>|[\W_])*"
+    r"(?:co-authored-by:.*"
+    rf"|{_TOOLS}[\w-]*-session:.*"
+    r"|(?:generated|created|made|written|built|opened|validated)\s+(?:by|with|using|in)\s+"
+    rf"(?:\[[^\]]*\]\(https?://[^)]*\)|(?:the\s+)?{_TOOLS}\b(?:\s+\w+)?)"
+    rf"|https?://(?:[\w-]+\.)*{_TOOLS}\.\w+\S*)"
+    r"(?:</\w+>|[\W_])*",
+    re.I,
+)
+_CREDIT_INLINE_RE = re.compile(r"<!--\s*claude-projects-attribution.*?-->|https?://claude\.ai/\S*?session_\w+", re.I | re.S)
+
+
+def _without_credits(text: str) -> str:
+    lines = _CREDIT_INLINE_RE.sub("", text).split("\n")
+    kept = [line for line in lines if not _CREDIT_LINE_RE.fullmatch(line)]
+    if len(kept) == len(lines) and "\n".join(lines) == text:
+        return text
+    return re.sub(r"\n---\s*\Z", "", "\n".join(kept).rstrip()).rstrip()
 
 
 def _public_text(args: argparse.Namespace) -> str:
-    text = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else args.body
-    text = re.sub(r"\n---\s*\Z", "", _CREDIT_RE.sub("", text).rstrip()).rstrip()
+    text = _without_credits(args.body).strip()
     if not args.title.strip() or len(text) < 20:
         raise PipelineError("Give a --title and a --body or --body-file that explains it")
     return text + "\n"
 
 
 def cmd_open_issue(args: argparse.Namespace) -> int:
+    labels = [x.strip() for x in args.labels.split(",") if x.strip()]
+    if any(x.lower() in PRIORITY_ORDER or x.lower().startswith("claimed:") for x in labels):
+        raise PipelineError("Admin prioritizes issues, and `claim` adds the claim. Leave those labels out")
     issue = support.gh_api(
         f"repos/{args.repo}/issues", "POST",
-        {"title": args.title.strip(), "body": _public_text(args), "labels": [x.strip() for x in args.labels.split(",") if x.strip()]},
+        {"title": args.title.strip(), "body": _public_text(args), "labels": labels},
     )
     print(f"Opened issue #{issue['number']}: {issue.get('html_url')}")
     return 0
@@ -1338,13 +1361,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     try:
+        if getattr(args, "body_file", ""):
+            args.body = Path(args.body_file).read_text(encoding="utf-8")
+        for name in ("title", "body", "notes", "reason", "files"):
+            if isinstance(getattr(args, name, None), str):
+                setattr(args, name, _without_credits(getattr(args, name)))
         if _runs_on_github(args):
             command_args = argv[argv.index(args.command) + 1 :]
-            if getattr(args, "body_file", ""):
+            if args.command in ("open-issue", "open-pr"):
                 command_args = [f"--title={args.title}", f"--body={_public_text(args)}"] + (
                     [f"--labels={args.labels}"] if args.command == "open-issue"
                     else [f"--head={args.head}"] + (["--draft"] if args.draft else [])
                 )
+            elif args.command == "verify":  # the run log is public too
+                command_args = [f"--prs={args.prs}", f"--notes={args.notes}", "--passed" if args.passed else "--failed"] + (
+                    [f"--sha={args.sha}"] if args.sha else []
+                )
+                if args.passed == args.failed:
+                    raise PipelineError("verify needs --passed or --failed")
             code, output = _on_github(args.repo, _need_owner(args), args.command, command_args)
             print(output)
             return code
