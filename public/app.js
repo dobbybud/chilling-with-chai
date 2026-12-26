@@ -274,6 +274,15 @@
     const es = new EventSource(url);
     state.eventSource = es;
 
+    es.onopen = () => {
+      if (state.eventSource === es) connectionBack();
+    };
+    es.onerror = () => {
+      if (state.eventSource !== es) return;
+      connectionLost();
+      // The browser retries a dropped stream by itself, but not one the server refused.
+      if (es.readyState === EventSource.CLOSED) retryResyncLater();
+    };
     es.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);
@@ -302,11 +311,96 @@
     };
   }
 
+  // --- Connection status ---
+  const SHOW_LOST_AFTER_MS = 700;
+  const SHOW_RECONNECT_AFTER_MS = 4000;
+  // A stream can look open after the phone slept, so replace it after this long in the background.
+  const STALE_AFTER_HIDDEN_MS = 5000;
+  const RESYNC_TIMEOUT_MS = 8000;
+  let connectionLostAt = 0;
+  let resyncAttempt = 0;
+  let resyncFailures = 0;
+  let resyncTimer = null;
+  let hiddenAt = 0;
+
+  function connectionLost() {
+    if (connectionLostAt || !state.roomCode) return;
+    connectionLostAt = Date.now();
+    setTimeout(updateConnectionStatus, SHOW_LOST_AFTER_MS + 20);
+    setTimeout(updateConnectionStatus, SHOW_RECONNECT_AFTER_MS + 20);
+  }
+
+  function connectionBack() {
+    connectionLostAt = 0;
+    resyncFailures = 0;
+    resyncAttempt += 1;
+    clearTimeout(resyncTimer);
+    updateConnectionStatus();
+  }
+
+  function updateConnectionStatus() {
+    const lostFor = connectionLostAt ? Date.now() - connectionLostAt : 0;
+    document.getElementById("connection-status")?.classList.toggle("hidden", lostFor < SHOW_LOST_AFTER_MS);
+    document.getElementById("btn-reconnect")?.classList.toggle("hidden", lostFor < SHOW_RECONNECT_AFTER_MS);
+  }
+
+  function retryResyncLater() {
+    clearTimeout(resyncTimer);
+    resyncTimer = setTimeout(resyncRoom, Math.min(10000, 1000 * 2 ** resyncFailures));
+    resyncFailures += 1;
+  }
+
+  // Fetch the room again and open a new stream. Quiet on failure: the status already shows it.
+  async function resyncRoom() {
+    const code = state.roomCode;
+    if (!code || !state.clientId) return;
+    clearTimeout(resyncTimer);
+    const attempt = ++resyncAttempt;
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), RESYNC_TIMEOUT_MS);
+    let data = null;
+    try {
+      const res = await apiFetch("/api/action", {
+        method: "POST",
+        body: JSON.stringify({ type: "rejoin", clientId: state.clientId, code }),
+        signal: abort.signal,
+      });
+      if (res.ok) data = res.data;
+    } catch {}
+    clearTimeout(timeout);
+    // A newer attempt took over, the stream came back, or the player left.
+    if (attempt !== resyncAttempt || state.roomCode !== code) return;
+    if (data?.type === "session_expired") {
+      disconnectRoom();
+      showToast("That room ended. Pick a game to start a new one!");
+      return;
+    }
+    if (!data?.room) {
+      connectionLost();
+      retryResyncLater();
+      return;
+    }
+    applyRoomState(data.room, null);
+    connectSSE();
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState !== "visible") {
+      hiddenAt = Date.now();
+      return;
+    }
+    const hiddenFor = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
+    if (!state.room) return;
+    if (hiddenFor >= STALE_AFTER_HIDDEN_MS || state.eventSource?.readyState !== EventSource.OPEN) resyncRoom();
+  }
+
   function disconnectRoom() {
     if (state.eventSource) {
       state.eventSource.close();
       state.eventSource = null;
     }
+    connectionBack();
     state.room = null;
     state.roomCode = null;
     state.role = null;
@@ -4709,6 +4803,13 @@
         darkMedia.addListener(onSchemeChange);
       }
     }
+
+    document.getElementById("btn-reconnect")?.addEventListener("click", resyncRoom);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("offline", connectionLost);
+    window.addEventListener("online", () => {
+      if (state.room) resyncRoom();
+    });
 
     document.getElementById("btn-mute")?.addEventListener("click", () => {
       state.muted = !state.muted;
