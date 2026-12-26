@@ -871,7 +871,7 @@
     const SKIP_LABELS = {
       conflict: "Left out of Staging: conflicts with another PR",
       claim: "Left out of Staging: issue not claimed by its author",
-      outside: "Waiting for your OK to run on Staging",
+      outside: "From outside the project. Team Masala checks the code before Staging",
       hold: "Left out of Staging: this commit failed a check",
       label: "Left out of Staging by its label",
       draft: "Draft, not deployed to Staging",
@@ -980,7 +980,7 @@
 
           <div class="admin-env-card ${isPendingProd ? "is-queued" : ""}">
             <div class="admin-env-head">
-              <div class="admin-env-eyebrow">2 · Hourly Prod Rollout</div>
+              <div class="admin-env-eyebrow">2 · Publishing</div>
             </div>
             <div class="admin-env-main">
               ${
