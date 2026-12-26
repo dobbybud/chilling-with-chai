@@ -1913,12 +1913,17 @@
       if (res.ok) {
         adminState.data = res.data;
         const queued = (res.data?.health?.promotionPrNumbers || []).map((n) => `#${n}`).join(", ");
-        showAdminToast(`Queued ${queued || refLabel} for publishing. It usually goes live within an hour.`);
+        showAdminToast(`Queued ${queued || refLabel} for publishing. ${publishTiming(res.data)}`);
       } else {
         adminState.error = res.data?.error || "Could not mark revision for publish.";
       }
       repaint();
     };
+
+    const publishTiming = (data) =>
+      data?.publishStarts
+        ? "Publishing starts 5 minutes after your last mark."
+        : "It could not be started automatically, so it goes out with the next scheduled run.";
 
     const handleApproveSinglePr = async (prNum) => {
       const dep = adminState.data?.deployment || {};
@@ -1943,7 +1948,7 @@
       adminState.busyKey = "";
       if (res.ok) {
         adminState.data = res.data;
-        showAdminToast(`PR #${prNum} marked for publishing. It usually goes live within an hour.`);
+        showAdminToast(`PR #${prNum} marked for publishing. ${publishTiming(res.data)}`);
       } else {
         adminState.error = res.data?.error || `Could not approve PR #${prNum}.`;
       }

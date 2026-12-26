@@ -638,6 +638,17 @@ class TestAdminAnalytics(unittest.TestCase):
             self.assertEqual(st_app, 200)
             app_ov = json.loads(app_raw)
             self.assertTrue(app_ov["health"]["promotionPending"])
+
+            # Marking tells GitHub to publish soon; the mark stands even when GitHub cannot be told
+            for started in (True, False):
+                for body in ({"action": "approve_pr", "prNumber": 4}, {"action": "approve_all"}):
+                    with mock.patch.object(app_mod.feedback_service, "start_publishing", return_value=started) as start:
+                        st_mark, mark_raw, _ = self._invoke(
+                            "POST", "/api/analytics/promotion", body=body, headers={"Authorization": f"Bearer {token}"}
+                        )
+                    start.assert_called_once_with(4)
+                    self.assertEqual(st_mark, 200)
+                    self.assertEqual(json.loads(mark_raw)["publishStarts"], started)
             self.assertEqual(app_ov["health"]["promotionPrNumbers"], [4])
             self.assertEqual(app_ov["health"]["promotionRevision"], "great-minds-staging-00008-cj9")
 

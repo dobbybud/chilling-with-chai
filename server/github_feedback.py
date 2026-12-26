@@ -525,6 +525,7 @@ PRIORITY_LABEL_META = {
     "P1": {"color": "d93f0b", "description": "High priority — confirmed for daily auto-fix"},
     "prioritized": {"color": "0e8a16", "description": "Confirmed by owner for daily auto-fix"},
 }
+PUBLISH_SOON_LABEL = "publish-soon"
 REWORK_LABEL = "needs-rework"
 REWORK_LABEL_META = {
     "color": "d93f0b",
@@ -1325,6 +1326,25 @@ class GitHubFeedbackService:
         if created_any:
             self.invalidate_cache()
         return synced
+
+    def start_publishing(self, pr_number: int) -> bool:
+        """Tell GitHub that a PR was marked, so it publishes 5 minutes after the last mark.
+
+        See .github/workflows/publish-after-mark.yml. The label is removed first because
+        adding a label a PR already has does not start anything.
+        """
+        if not is_github_write_configured():
+            return False
+        path = f"/repos/{get_github_repo()}/issues/{int(pr_number)}/labels"
+        self._github_request("DELETE", f"{path}/{PUBLISH_SOON_LABEL}", require_token=True, timeout=6.0)
+        status, data = self._github_request(
+            "POST", path, payload={"labels": [PUBLISH_SOON_LABEL]}, require_token=True, timeout=6.0
+        )
+        if status not in (200, 201):
+            message = data.get("message") if isinstance(data, dict) else ""
+            print(f"[publish] could not label PR #{pr_number}: {status} {message}", flush=True)
+            return False
+        return True
 
     def set_issue_priority(self, issue_number: int, priority: str = "") -> Tuple[int, Dict[str, Any]]:
         """Add, change, or clear a priority label (P0, P1, prioritized) on a GitHub issue."""
