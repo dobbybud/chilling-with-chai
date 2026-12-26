@@ -161,10 +161,30 @@ html[data-theme="dark"] .fb-drawer-backdrop {
 }
 
 html[data-theme="dark"] .qr-box,
-html[data-theme="dark"] .qr-wrap,
-html[data-theme="dark"] .qr-card {
+html[data-theme="dark"] .qr-wrap {
   background: #ffffff;
   color: #111827;
+}
+
+html[data-theme="dark"] .qr-card {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+
+html[data-theme="dark"] .qr-card .qr-label,
+html[data-theme="dark"] .qr-card .share-link-label {
+  color: var(--text-muted);
+}
+
+html[data-theme="dark"] .qr-card .room-code-huge {
+  color: #f8fafc;
+  background: var(--surface-inset);
+  border-color: var(--border-strong);
+}
+
+html[data-theme="dark"] .join-url-copy-hint {
+  color: #5eead4;
 }
 
 html[data-theme="dark"] .btn-gold {
@@ -921,6 +941,25 @@ body {
   gap: 12px;
 }
 
+.qr-card-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qr-game-badge {
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .qr-label {
   font-size: 0.72rem;
   font-weight: 700;
@@ -931,13 +970,17 @@ body {
 
 .room-code-huge {
   font-family: var(--font-display);
-  font-size: clamp(2.6rem, 5.5vw, 3.6rem);
+  font-size: clamp(2.4rem, 5.5vw, 3.4rem);
   font-weight: 800;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.18em;
   line-height: 1;
   color: var(--ink);
-  padding-left: 0.14em;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 12px 22px 12px calc(22px + 0.18em);
   font-variant-numeric: tabular-nums;
+  max-width: 100%;
 }
 
 .qr-box {
@@ -1862,9 +1905,86 @@ html[data-theme="dark"] .winner-recap-preview {
   font-size: 0.9rem;
 }
 
-.btn-switch-game-lobby {
-  margin-top: 10px;
+.lobby-settings-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   width: 100%;
+}
+
+.btn-switch-game-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.2;
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid var(--primary-border);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.btn-switch-game-pill:hover,
+.btn-switch-game-pill:focus-visible {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+  outline: none;
+}
+
+.btn-switch-game-lobby {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 16px;
+  border-radius: var(--radius-md);
+  font-size: 0.92rem;
+  font-weight: 700;
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1.5px solid var(--primary-border);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-switch-game-lobby:hover,
+.btn-switch-game-lobby:focus-visible {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+  outline: none;
+}
+
+.switch-game-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+html[data-theme="dark"] .btn-switch-game-pill,
+html[data-theme="dark"] .btn-switch-game-lobby {
+  background: rgba(129, 140, 248, 0.18);
+  border-color: rgba(129, 140, 248, 0.48);
+  color: #e0e7ff;
+}
+
+html[data-theme="dark"] .btn-switch-game-pill:hover,
+html[data-theme="dark"] .btn-switch-game-pill:focus-visible,
+html[data-theme="dark"] .btn-switch-game-lobby:hover,
+html[data-theme="dark"] .btn-switch-game-lobby:focus-visible {
+  background: #4f46e5;
+  border-color: #818cf8;
+  color: #ffffff;
 }
 
 html[data-theme="dark"] .switch-game-card {
@@ -9451,6 +9571,15 @@ html[data-theme="dark"] .admin-health-pill.is-pending {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
     width: 100%;
+  }
+
+  .share-link-actions #btn-copy-link {
+    grid-column: 1 / -1;
+  }
+
+  .share-link-actions > a:last-child:nth-child(even),
+  .share-link-actions > button:last-child:nth-child(even) {
+    grid-column: 1 / -1;
   }
 
   .share-link-actions .btn,
