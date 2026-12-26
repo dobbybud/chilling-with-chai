@@ -1,7 +1,8 @@
 ## Summary
 <!-- Concise summary of the change and why it is needed -->
 
-Fixes #<!-- issue number -->
+<!-- One line per issue, up to 3 related ones. You must have claimed each of them (comment /claim on the issue). -->
+Fixes #
 
 ## Type of Change
 - [ ] Bug fix
@@ -11,6 +12,7 @@ Fixes #<!-- issue number -->
 - [ ] Docs / release pipeline / tests
 
 ## Pre-PR Checklist (Gate 1)
+- [ ] I claimed every issue linked above
 - [ ] Zero backend third-party dependencies (Python 3 stdlib only) & zero frontend build step
 - [ ] No runtime files committed (`data/*.json`, `data/rooms/`, `.env`, `.worktrees/`)
 - [ ] Viewer-scoped SSE privacy preserved (`serialize_room_for_client`: hidden answers/roles/tiers, host-only audio, anonymous voting, Codenames spy key isolation)

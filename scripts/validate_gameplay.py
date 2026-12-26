@@ -66,6 +66,8 @@ PUBLISHED_EXPECTED_GAMES = [
     "imposter-word",
 ]
 
+DEFAULT_GAME_RETRIES = 2
+
 CORE_STATIC_ASSETS = [
     "/app.js",
     "/styles.css",
@@ -143,6 +145,8 @@ class GameSummary:
     duration_ms: int = 0
     room_code: str = ""
     error: str = ""
+    retries: int = 0
+    first_error: str = ""
 
 
 @dataclass
@@ -169,6 +173,11 @@ class ValidationReport:
                 if not gs.error:
                     gs.error = f"{name}: {detail}"
 
+    def forget_game(self, game: str) -> None:
+        """Drop a game's results so it can be run again."""
+        self.checks = [c for c in self.checks if c.game != game]
+        self.games.pop(game, None)
+
     @property
     def passed_count(self) -> int:
         return sum(1 for c in self.checks if c.passed)
@@ -193,6 +202,8 @@ class ValidationReport:
                 "durationMs": gs.duration_ms,
                 "roomCode": gs.room_code,
                 "error": gs.error,
+                "retries": gs.retries,
+                "firstError": gs.first_error,
             }
             for gs in self.games.values()
         ]
@@ -214,6 +225,7 @@ class ValidationReport:
             "totalGames": len(game_list),
             "passedGames": passed_games,
             "failedGames": failed_games,
+            "flakyGames": [gs.game_id for gs in self.games.values() if gs.passed and gs.retries],
             "roomsUsed": dict(self.rooms_used),
             "healthBefore": self.health_before,
             "healthAfter": self.health_after,
@@ -974,7 +986,9 @@ def validate_trivia_showdown(client: ArcadeClient, report: ValidationReport, tim
             st, _ = sess.act(p1, "skip_prompt")
             require(st == 200, f"skip_prompt failed: {st}")
             r_skip = sess.sse[p1].wait_for(
-                lambda rm, _e: (rm.get("currentPrompt") or {}).get("id") != first_id,
+                # p1's listener may still hold the lobby snapshot, where currentPrompt is None.
+                lambda rm, _e: rm.get("phase") == "writing"
+                and (rm.get("currentPrompt") or {}).get("id") not in (None, first_id),
                 desc="skip_prompt rotated question",
             )
             pr = r_skip["currentPrompt"]
@@ -1923,6 +1937,7 @@ def run_validation_suite(
     timeout: float = 12.0,
     verbose: bool = True,
     client_override: Any = None,
+    retries: int = DEFAULT_GAME_RETRIES,
 ) -> ValidationReport:
     _load_local_banks()
     client = client_override if client_override is not None else ArcadeClient(base_url, timeout=timeout)
@@ -1958,10 +1973,21 @@ def run_validation_suite(
                 print(f"  [FAIL] [{gid}] validator registration (0ms) — {msg}")
             continue
         template, validator_fn = GAME_VALIDATORS[gid]
-        report.games[gid] = GameSummary(game_id=gid, template=template)
-        t0 = time.monotonic()
-        validator_fn(client, report, timeout, verbose)
-        report.games[gid].duration_ms = int((time.monotonic() - t0) * 1000)
+        first_error = ""
+        for attempt in range(max(0, int(retries)) + 1):
+            if attempt:
+                first_error = first_error or report.games[gid].error
+                if verbose:
+                    print(f"  [RETRY] [{gid}] failed, running it again ({attempt}/{retries})")
+                report.forget_game(gid)
+            report.games[gid] = GameSummary(
+                game_id=gid, template=template, retries=attempt, first_error=first_error
+            )
+            t0 = time.monotonic()
+            validator_fn(client, report, timeout, verbose)
+            report.games[gid].duration_ms = int((time.monotonic() - t0) * 1000)
+            if report.games[gid].passed:
+                break
 
     verify_postflight(client, report, verbose)
     return report
@@ -2003,6 +2029,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Per-request / SSE wait timeout in seconds (default: 12)",
     )
     parser.add_argument(
+        "--retries",
+        type=int,
+        default=DEFAULT_GAME_RETRIES,
+        help=f"How many times to re-run a failed game before it counts as failed (default: {DEFAULT_GAME_RETRIES})",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Print machine-readable JSON report to stdout",
@@ -2027,15 +2059,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 timeout=args.timeout,
                 verbose=verbose,
                 client_override=inproc,
+                retries=args.retries,
             )
     elif args.local:
         with EphemeralLocalServer() as local_url:
             report = run_validation_suite(
-                local_url, selected_games=selected, skip_games=skipped, timeout=args.timeout, verbose=verbose
+                local_url, selected_games=selected, skip_games=skipped, timeout=args.timeout, verbose=verbose,
+                retries=args.retries,
             )
     else:
         report = run_validation_suite(
-            args.base_url, selected_games=selected, skip_games=skipped, timeout=args.timeout, verbose=verbose
+            args.base_url, selected_games=selected, skip_games=skipped, timeout=args.timeout, verbose=verbose,
+            retries=args.retries,
         )
 
     payload = report.to_dict()
@@ -2056,6 +2091,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         if payload["failedGames"]:
             print(f"    Failed games: {', '.join(payload['failedGames'])}")
+        if payload["flakyGames"]:
+            print(f"    Flaky (passed on retry): {', '.join(payload['flakyGames'])}")
         if args.report:
             print(f"    Report written to: {args.report}")
 

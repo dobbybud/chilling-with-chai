@@ -48,7 +48,7 @@ class TestMobileUiIssue45(unittest.TestCase):
 
     def test_styles_cache_buster_bumped(self):
         index_html = (ROOT / "public" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("/styles.css?v=24", index_html)
+        self.assertIn("/styles.css?v=25", index_html)
 
 
 if __name__ == "__main__":

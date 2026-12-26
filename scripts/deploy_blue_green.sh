@@ -1,32 +1,38 @@
 #!/usr/bin/env bash
 # Zero-downtime Blue/Green deployment script for Chilling with Chai (Cloud Run).
 #
-# How it keeps players online with zero downtime:
-#   1. Tags the currently serving revision as `blue` (instant rollback target).
-#   2. Deploys the new build with `--no-traffic --tag green` (production stays 100% on Blue).
-#   3. Smoke-tests the isolated Green preview URL (/api/health + /api/arcade/games).
-#      If Green fails, aborts immediately without touching Blue.
-#   4. Optionally waits (`--wait`) until active live rooms finish between games;
-#      even on immediate switch, active rooms persist via /data/rooms/<CODE>.json
-#      so Green seamlessly hydrates live rooms on reconnect.
-#   5. Flips 100% traffic to `green` while keeping `blue` tagged at 0% for instant rollback.
+# Publishing goes through `python3 scripts/release_pipeline.py --team ginger promote`, which
+# takes the Production lock, checks every approval and calls this script. Only --rollback is
+# meant to be run by hand.
 #
-# Usage:
-#   ./scripts/deploy_blue_green.sh                       # Full blue/green deploy + Green gameplay gate + promote
-#   ./scripts/deploy_blue_green.sh --from-origin-main    # Build & test in a clean temp worktree off origin/main
-#   ./scripts/deploy_blue_green.sh --wait                # Wait until activeRooms == 0 before cutover
-#   ./scripts/deploy_blue_green.sh --stage-only          # Deploy & verify Green without shifting traffic
-#   ./scripts/deploy_blue_green.sh --promote             # Promote already-staged Green to 100%
-#   ./scripts/deploy_blue_green.sh --rollback            # Instantly roll back 100% traffic to Blue
-#   ./scripts/deploy_blue_green.sh --skip-gameplay-tests # Skip live Green multiplayer gameplay validation
-#   ./scripts/deploy_blue_green.sh --clear-promotion     # Clear queued publish approvals on Production
+#   1. Tags the serving revision as `blue` (instant rollback target).
+#   2. Runs unit tests, then deploys the build with no traffic as `green`.
+#   3. Checks Green: health, game list and the full multiplayer validation.
+#      If anything fails, Blue was never touched.
+#   4. Optionally waits (`--wait`, up to 10 min) for live games to finish. Rooms persist in
+#      /data/rooms, so games survive the switch either way.
+#   5. Moves 100% of traffic to Green, then checks the live site the same way.
+#      If anything fails from here on, traffic goes back to Blue.
+#
+# Options:
+#   --source DIR          Worktree holding the exact build to publish
+#   --expect-main SHA     Stop before the switch if main is no longer at SHA
+#   --wait                Wait for live games before switching
+#   --stage-only          Deploy and check Green without moving traffic
+#   --promote             Move traffic to the Green that is already deployed
+#   --rollback            Move all traffic back to Blue
+#   --from-origin-main    Build from a clean worktree of origin/main
+#   --skip-tests, --skip-gameplay-tests
+#   --unlocked            Emergency only: run without the release pipeline's lock
+#
+# Exit codes: 0 done, 20 failed after the switch and rolled back, 21 rollback failed too,
+# anything else means it stopped before the switch.
 
 set -euo pipefail
 
 SERVICE="great-minds"
 REGION="us-central1"
 PROJECT="great-minds-party-8472"
-PROD_BUCKET="gs://great-minds-party-8472-data"
 LIVE_DOMAIN="https://chillinwithchai.fun"
 STAGING_URL="https://great-minds-staging-4tmq3f3fcq-uc.a.run.app"
 CONCURRENCY="400"
@@ -42,10 +48,14 @@ WAIT_FOR_IDLE="false"
 SKIP_TESTS="false"
 SKIP_GAMEPLAY_TESTS="false"
 FROM_ORIGIN_MAIN="false"
-CLEAR_PROMOTION="false"
 
-for arg in "$@"; do
-  case "$arg" in
+DEPLOY_SOURCE=""
+EXPECT_MAIN=""
+EXPECT_LIVE_SHA=""
+UNLOCKED="false"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --wait) WAIT_FOR_IDLE="true" ;;
     --stage-only) MODE="stage" ;;
     --promote) MODE="promote" ;;
@@ -53,25 +63,57 @@ for arg in "$@"; do
     --skip-tests) SKIP_TESTS="true" ;;
     --skip-gameplay-tests) SKIP_GAMEPLAY_TESTS="true" ;;
     --from-origin-main) FROM_ORIGIN_MAIN="true" ;;
-    --clear-promotion) CLEAR_PROMOTION="true" ;;
+    --unlocked) UNLOCKED="true" ;;
+    --source|--expect-main)
+      if [[ $# -lt 2 ]]; then
+        echo "Missing value for $1" >&2
+        exit 2
+      fi
+      if [[ "$1" == "--source" ]]; then DEPLOY_SOURCE="$2"; else EXPECT_MAIN="$2"; fi
+      shift
+      ;;
     -h|--help)
-      sed -n '2,25p' "$0"
+      sed -n '2,31p' "$0"
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg" >&2
+      echo "Unknown option: $1" >&2
       exit 2
       ;;
   esac
+  shift
 done
 
+if [[ "$MODE" != "rollback" && "${CWC_PRODUCTION_LOCK:-}" != "held" && "$UNLOCKED" != "true" ]]; then
+  echo "❌ Publish with: python3 scripts/release_pipeline.py --team ginger promote" >&2
+  echo "   (Emergency only: add --unlocked to run this script on its own.)" >&2
+  exit 2
+fi
+
 WORKTREE_DIR=""
-cleanup_worktree() {
+SWITCHED="false"
+on_exit() {
+  local code=$?
+  trap - EXIT
+  set +e
+  if [[ "$SWITCHED" == "true" && "$code" -ne 0 ]]; then
+    echo "❌ Failed after the switch. Moving all traffic back to Blue..." >&2
+    if gcloud run services update-traffic "$SERVICE" \
+      --region "$REGION" --project "$PROJECT" --to-tags blue=100 --quiet; then
+      echo "⏪ Blue is live again." >&2
+      code=20
+    else
+      echo "🚨 Could not move traffic back to Blue. Run: ./scripts/deploy_blue_green.sh --rollback" >&2
+      code=21
+    fi
+  fi
   if [[ -n "$WORKTREE_DIR" && -d "$WORKTREE_DIR" ]]; then
     git worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1 || rm -rf "$WORKTREE_DIR"
   fi
+  exit "$code"
 }
-trap cleanup_worktree EXIT
+trap on_exit EXIT
+trap 'exit 130' INT TERM
 
 get_live_revision() {
   gcloud run services describe "$SERVICE" \
@@ -104,14 +146,6 @@ check_health_url() {
   curl -fsS --max-time 10 "${url}/api/health"
 }
 
-if [[ "$CLEAR_PROMOTION" == "true" ]]; then
-  echo "🧹 Clearing Production 6 PM publish approval in ${PROD_BUCKET}/promotion_approval.json..."
-  IDLE_JSON='{"status":"idle","revision":"","gitRef":"","gitSha":"","prNumber":"","approvedPrs":[],"approvedAt":0,"approvedBy":"","notes":""}'
-  printf '%s\n' "$IDLE_JSON" | gcloud storage cp - "${PROD_BUCKET}/promotion_approval.json" --project "$PROJECT" --content-type "application/json" --quiet
-  echo "✅ Production publish approval cleared."
-  exit 0
-fi
-
 if [[ "$MODE" == "rollback" ]]; then
   echo "⏪ Rolling back 100% traffic to tagged 'blue' revision..."
   gcloud run services update-traffic "$SERVICE" \
@@ -123,8 +157,10 @@ if [[ "$MODE" == "rollback" ]]; then
 fi
 
 if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
-  DEPLOY_SOURCE="."
-  if [[ "$FROM_ORIGIN_MAIN" == "true" ]]; then
+  if [[ -n "$DEPLOY_SOURCE" ]]; then
+    GIT_REF="main"
+    GIT_SHA="$(git -C "$DEPLOY_SOURCE" rev-parse HEAD)"
+  elif [[ "$FROM_ORIGIN_MAIN" == "true" ]]; then
     echo "🔄 Fetching latest origin/main into an isolated temp worktree..."
     git fetch origin main --prune --quiet
     WORKTREE_DIR="$(mktemp -d "/tmp/cwc-prod-deploy.XXXXXX")"
@@ -134,9 +170,12 @@ if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
     GIT_REF="main"
     GIT_SHA="$(git -C "$WORKTREE_DIR" rev-parse HEAD)"
   else
+    DEPLOY_SOURCE="."
     GIT_REF="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
     GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo "")"
   fi
+
+  EXPECT_LIVE_SHA="$GIT_SHA"
 
   if [[ "$SKIP_TESTS" != "true" ]]; then
     echo "🧪 Running unit tests before staging Green..."
@@ -144,12 +183,14 @@ if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
   fi
 
   CURRENT_REV="$(get_live_revision)"
-  if [[ -n "$CURRENT_REV" ]]; then
-    echo "🔵 Pinning current live revision ($CURRENT_REV) as tag 'blue'..."
-    gcloud run services update-traffic "$SERVICE" \
-      --region "$REGION" --project "$PROJECT" \
-      --set-tags "blue=${CURRENT_REV}" --quiet
+  if [[ -z "$CURRENT_REV" ]]; then
+    echo "❌ Could not find the live revision, so there would be nothing to roll back to. Stopping." >&2
+    exit 1
   fi
+  echo "🔵 Pinning current live revision ($CURRENT_REV) as tag 'blue'..."
+  gcloud run services update-traffic "$SERVICE" \
+    --region "$REGION" --project "$PROJECT" \
+    --set-tags "blue=${CURRENT_REV}" --quiet
 
   echo "🟢 Building & staging new revision (${GIT_REF} @ ${GIT_SHA:0:7}) with --no-traffic --tag green..."
   gcloud run deploy "$SERVICE" \
@@ -189,7 +230,7 @@ if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
 
   if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
     echo "🎮 Running all-games live multiplayer gameplay validation against isolated Green..."
-    if ! python3 scripts/validate_gameplay.py --base-url "$GREEN_URL"; then
+    if ! python3 "$DEPLOY_SOURCE/scripts/validate_gameplay.py" --base-url "$GREEN_URL"; then
       echo "❌ Green multiplayer gameplay validation FAILED! Aborting — Blue remains 100% live." >&2
       exit 1
     fi
@@ -231,33 +272,49 @@ else
   sleep 3
 fi
 
-echo "🚀 Switching 100% traffic to Green (keeping Blue tagged at 0% for instant rollback)..."
+if [[ -n "$EXPECT_MAIN" ]]; then
+  CURRENT_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)"
+  if [[ "$CURRENT_MAIN" != "$EXPECT_MAIN" ]]; then
+    echo "❌ main moved during the release (${EXPECT_MAIN:0:7} -> ${CURRENT_MAIN:0:7}). Stopping before the switch; Blue stays live." >&2
+    exit 1
+  fi
+fi
+
+echo "🚀 Switching 100% traffic to Green (Blue stays ready for rollback)..."
+SWITCHED="true"
 gcloud run services update-traffic "$SERVICE" \
   --region "$REGION" --project "$PROJECT" \
   --to-tags green=100 --quiet
 
-echo "✅ Gate 4: Verifying live production domain ($LIVE_DOMAIN) with auto-rollback watchdog..."
-rollback_on_cutover_failure() {
-  echo "❌ Post-cutover verification FAILED on $LIVE_DOMAIN — auto-rolling back 100% traffic to Blue!" >&2
-  gcloud run services update-traffic "$SERVICE" \
-    --region "$REGION" --project "$PROJECT" \
-    --to-tags blue=100 --quiet || true
-  echo "⏪ Rolled back to Blue. Live health:" >&2
-  check_health_url "$LIVE_DOMAIN" || true
-  exit 1
+# From here on, any failure moves traffic back to Blue (see on_exit).
+echo "✅ Checking the live site ($LIVE_DOMAIN)..."
+live_site_ok() {
+  LIVE_HEALTH="$(check_health_url "$LIVE_DOMAIN")" || return 1
+  EXPECT_LIVE_SHA="$EXPECT_LIVE_SHA" python3 -c '
+import json, os, sys
+d = json.load(sys.stdin)
+want = os.environ["EXPECT_LIVE_SHA"]
+sys.exit(0 if d.get("status") == "ok" and not d.get("draining") and (not want or d.get("gitSha") == want) else 1)
+' <<< "$LIVE_HEALTH"
 }
-
-LIVE_HEALTH="$(check_health_url "$LIVE_DOMAIN")" || rollback_on_cutover_failure
-LIVE_OK="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print("ok" if d.get("status")=="ok" and not d.get("draining") else "bad")' <<< "$LIVE_HEALTH" 2>/dev/null || echo bad)"
-if [[ "$LIVE_OK" != "ok" ]]; then
-  rollback_on_cutover_failure
-fi
-LIVE_GAMES="$(curl -fsS --max-time 10 "${LIVE_DOMAIN}/api/arcade/games" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d.get('games', [])))" 2>/dev/null || echo 0)"
-if [[ "${LIVE_GAMES:-0}" -lt 8 ]]; then
-  rollback_on_cutover_failure
+# The switch can take a few seconds to reach the public address.
+LIVE_READY="false"
+for _ in 1 2 3 4 5 6; do
+  if live_site_ok; then
+    LIVE_READY="true"
+    break
+  fi
+  sleep "${LIVE_CHECK_INTERVAL:-5}"
+done
+if [[ "$LIVE_READY" != "true" ]]; then
+  echo "❌ The live site is not serving a healthy copy of this release." >&2
+  exit 1
 fi
 echo "$LIVE_HEALTH" | python3 -m json.tool
-echo "   /api/arcade/games -> ${LIVE_GAMES} published games OK"
+if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
+  # Covers the game list too: a missing published game fails the validation.
+  python3 "${DEPLOY_SOURCE:-.}/scripts/validate_gameplay.py" --base-url "$LIVE_DOMAIN"
+fi
 echo ""
 echo "🎉 Blue/Green cutover complete!"
 echo "   Instant rollback if needed: ./scripts/deploy_blue_green.sh --rollback"

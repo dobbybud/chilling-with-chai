@@ -15,7 +15,7 @@ Start by reading:
 - **Zero frontend build step:** Vanilla HTML, CSS, and JS in `public/`. Do not introduce npm, bundlers, or transpilers.
 - **No 1-phone Pass-and-Play modes:** Every game uses separate phones/devices per player (plus an optional shared TV/Host screen).
 - **Both themes:** All UI/CSS changes must have high contrast in both light mode and dark mode (`html[data-theme="dark"]`).
-- **No runtime files in git:** Never commit `data/arcade.json`, `data/starshot_verified.json`, `data/promotion_approval.json`, `data/staging_validation.json`, `data/rooms/`, `.env`, `.env.local`, or `.worktrees/`.
+- **No runtime files in git:** Never commit `data/arcade.json`, `data/starshot_verified.json`, `data/promotion_approval.json`, `data/staging_validation.json`, `data/release_status.json`, `data/rooms/`, `.env`, `.env.local`, or `.worktrees/`.
 
 ---
 
@@ -38,7 +38,8 @@ Open `http://localhost:3000` (or the LAN URL printed in your terminal to test on
 
 1. **Issue selection:** Look for open issues labeled `P0`, `P1`, `urgent`, `priority:high`, `prioritized`, or `needs-rework` (avoid issues labeled `needs-human`, which are paused for owner review).
 2. **Read all comments first:** Issues labeled `needs-rework` include exact feedback from Staging review — every comment is a mandatory requirement.
-3. **Create an independent branch from `origin/main`:**
+3. **Claim it before you start:** Comment `/claim` on the issue. It gets a `claimed:<your-name>` tag, and nobody else will work on it. You can hold 2 at a time. Comment `/unclaim` to give one back. Issues that already have a `claimed:` tag or an assignee are taken.
+4. **Create an independent branch from `origin/main`:**
    ```bash
    git fetch origin main
    git checkout -B fix/issue-<NUMBER> origin/main
@@ -85,9 +86,9 @@ New games must follow the **New Game Blueprint** in [`docs/DESIGN.md`](./docs/DE
 
 ## Opening a Pull Request
 
-1. Keep PRs small, focused on one issue, and reference `Fixes #<NUMBER>` in the PR description.
-2. Fill out the PR template checklist (`.github/PULL_REQUEST_TEMPLATE.md`).
+1. Every PR must be for an issue **you claimed**, including docs and script changes. Write `Fixes #<NUMBER>` in the description for each issue it fixes. Related issues can share a PR (up to 3). If there is no issue yet, open one and claim it.
+2. Fill out the PR template checklist (`.github/PULL_REQUEST_TEMPLATE.md`) and mark the PR ready for review. Drafts are not deployed.
 3. **What happens next:**
-   - **Combined Staging Deploy (Gate 2):** Healthy open PRs (not labeled `release-rejected` or `do-not-stage`) are deployed together to isolated Staging and validated across all published games over live HTTPS + SSE.
-   - **Owner Review (Per-PR):** The owner playtests Staging in `/admin#releases` and individually marks each PR **Mark Publish** (approved for Production) or **Reject** (only rejected PRs are tagged `release-rejected`, commented with feedback, closed, and rolled back; healthy PRs continue untouched).
-   - **Production Rollout (Gates 3 & 4):** Approved PRs are merged into `main`, validated on an isolated Production **Green** revision at 0% traffic, switched to 100% traffic with zero downtime, and protected by a post-cutover health watchdog (~2-second auto-rollback to Blue).
+   - **Shared Staging:** Ready PRs from everyone are deployed together and all published games are checked. If yours is left out, a comment says why. A PR from outside the team waits for Admin's OK on each commit before its code runs.
+   - **Admin review:** Admin tries it on Staging and marks it for publishing or sends it back with feedback. Your PR stays open if it is sent back: push a fix and it is picked up again. New commits after approval need a new review.
+   - **Production:** The approved commit is tested next to the live site, switched live, and checked again. Only then does `main` move, and GitHub shows your PR as merged.

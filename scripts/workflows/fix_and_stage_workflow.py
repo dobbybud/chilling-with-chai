@@ -4,15 +4,17 @@ Run via `run_workflow(ScriptPath="/Users/sivaedupuganti/agyexplore/GreatMinds/sc
 
 Manual Steps Respected:
   - Manual Step 1 (Issue Prioritization): Owner selects issues in /admin#releases (P0/P1/prioritized).
-    `issue-triager` ONLY chooses up to `max_parallel` (default 3) amongst those owner-prioritized issues.
+    `issue-triager` ONLY chooses up to `max_parallel` (default 3) amongst those owner-prioritized issues,
+    and every chosen issue is claimed for this team before any work starts.
   - Manual Step 2 (Staging Validation & Per-PR Sign-Off): Owner playtests Staging and per-PR clicks
     Mark Publish or Reject in /admin#releases. This workflow never merges into main or touches Production.
 
 Optional Args:
+  team (str, default "ginger"):        Team running this workflow (ginger, masala or cardamom)
   max_parallel (int, default 3):       Max owner-prioritized issues to fix concurrently
   issues (str, default ""):            Optional explicit comma-separated issue numbers
-  deploy_staging (bool, True):         Deploy combined healthy PRs to Staging & run Gate 2 (8 games)
-  auto_reject_suspects (bool, True):   Invoke failure-triager on Gate 2 failure to roll back ONLY culprit PR(s)
+  deploy_staging (bool, True):         Deploy combined healthy PRs to Staging & run Gate 2 (all games)
+  auto_reject_suspects (bool, True):   Invoke failure-triager on Gate 2 failure to reject or hold ONLY culprit PR(s)
   repo (str):                          GitHub repo slug (default: sivaedupuganti/chilling-with-chai)
 """
 
@@ -21,11 +23,14 @@ import subprocess
 from pathlib import Path
 
 max_parallel = int(args.get("max_parallel", 3) or 3)
+team = str(args.get("team", "ginger") or "ginger").strip().lower()
 explicit_issues = str(args.get("issues", "") or "").strip()
 deploy_staging = bool(args.get("deploy_staging", True))
 auto_reject_suspects = bool(args.get("auto_reject_suspects", True))
 repo = str(args.get("repo", "sivaedupuganti/chilling-with-chai") or "sivaedupuganti/chilling-with-chai")
 report_path = "/tmp/cwc-workflow-staging-validation.json"
+pipeline_cmd = ["python3", "scripts/release_pipeline.py", "--repo", repo, "--team", team]
+pipeline_cli = " ".join(pipeline_cmd)
 
 
 def load_agent_persona(name: str) -> str:
@@ -40,20 +45,11 @@ def load_agent_persona(name: str) -> str:
 
 
 phase("0. Check Queue & Staging Sync Status")
-status_out = subprocess.check_output(
-    ["python3", "scripts/release_pipeline.py", "--repo", repo, "status", "--max-parallel", "10", "--json"],
-    text=True,
-)
-status = json.loads(status_out or "{}")
-candidate_issues = status.get("readyIssues") or []
-if explicit_issues:
-    wanted = {int(x.strip().lstrip("#")) for x in explicit_issues.replace(" ", ",").split(",") if x.strip().lstrip("#").isdigit()}
-    plan_out = subprocess.check_output(
-        ["python3", "scripts/release_pipeline.py", "--repo", repo, "plan-fixes", "--issues", explicit_issues, "--json"],
-        text=True,
-    )
-    candidate_issues = (json.loads(plan_out or "{}").get("issues") or [])
-    candidate_issues = [i for i in candidate_issues if int(i["number"]) in wanted]
+status = json.loads(subprocess.check_output(pipeline_cmd + ["status", "--json"], text=True) or "{}")
+# plan-fixes skips issues other people hold and stops new work while too many PRs wait for review.
+plan_args = ["--issues", explicit_issues] if explicit_issues else ["--max-parallel", "10"]
+plan_out = subprocess.check_output(pipeline_cmd + ["plan-fixes", *plan_args, "--json"], text=True)
+candidate_issues = json.loads(plan_out or "{}").get("issues") or []
 
 staging_needs_sync = bool(status.get("stagingNeedsSync"))
 removed_from_staging = status.get("removedFromStaging") or []
@@ -67,7 +63,7 @@ if not candidate_issues and not staging_needs_sync:
         json.dumps(
             {
                 "status": "idle",
-                "message": "No owner-prioritized issues waiting and Staging is already synced & validated.",
+                "message": "No issues are ready for this team and Staging already has every ready PR.",
                 "openedPrs": [],
             },
             indent=2,
@@ -108,7 +104,7 @@ else:
 
         triager_prompt = (
             f"{load_agent_persona('issue-triager')}\n\n"
-            f"Owner-prioritized candidate issues (strictly choose ONLY from this list, up to {max_parallel}):\n"
+            f"You work for team `{team}`. Candidate issues (your own claims and unclaimed owner-prioritized issues; strictly choose ONLY from this list, up to {max_parallel}):\n"
             f"{json.dumps(candidate_issues, indent=2)}\n\n"
             f"Currently open healthy PRs on Staging: {status.get('stageablePrNumbers') or []}.\n"
             f"Inspect each candidate's full description/comments via `gh issue view`, predict touched files, "
@@ -128,6 +124,22 @@ else:
                 merged_item = {**allowed_by_num[num], **item}
                 selected_issues.append(merged_item)
         log(f"Triager selected {[i['number'] for i in selected_issues]}: {triage_res.get('rationale', '')}")
+
+        # Claim before any work starts. Whoever loses a race for an issue simply leaves it.
+        claimed_issues = []
+        for item in selected_issues:
+            num = str(item["number"])
+            claim_cmd = ["claim", "--issues", num, "--branch", item.get("branch") or f"fix/issue-{num}"]
+            if item.get("predictedFiles"):
+                claim_cmd += ["--files", ", ".join(item["predictedFiles"])]
+            claim = subprocess.run(pipeline_cmd + claim_cmd, text=True, capture_output=True)
+            log(f"Claim #{num}: {(claim.stdout + claim.stderr).strip()}")
+            if claim.returncode != 0:
+                continue
+            if item.get("paused"):
+                subprocess.run(pipeline_cmd + ["resume", "--issues", num], check=True)
+            claimed_issues.append(item)
+        selected_issues = claimed_issues
 
     if selected_issues:
         phase("2. Parallel Issue Fix + Peer Review (issue-fixer <-> pr-reviewer)")
@@ -201,7 +213,7 @@ else:
                     + rework_note
                     + "\nSteps:\n"
                     + f"1. Read full issue & comments (`gh issue view {num} --repo {repo} --comments`).\n"
-                    + f"2. `git fetch origin main` and create `{branch}` cleanly off `origin/main` (use `{branch}-r2` if remote branch exists from a rejected PR).\n"
+                    + f"2. `git fetch origin main` and create `{branch}` cleanly off `origin/main` (use `{branch}-r2` if remote branch exists from a rejected PR; if it holds your team's own unfinished work without a PR, continue on it).\n"
                     + "3. Implement minimal clean fix + unit tests.\n"
                     + "4. Pass Gate 1: `STAGING_URL=\"\" python3 -m unittest discover -s tests -q`, `python3 scripts/validate_gameplay.py --in-process`, and `git merge-tree --write-tree origin/<other-open-fix-branch> HEAD`.\n"
                     + f"5. Commit locally (`Fixes #{num}`) and return `filesChanged` + concise `diffSummary` (including `git diff --stat origin/main...HEAD` and key logic changes) via `finish`."
@@ -239,8 +251,8 @@ else:
                 if review.get("approved"):
                     t2_prompt = (
                         f"Turn 2 — Peer review APPROVED ({review.get('notes', 'ok')}).\n"
-                        f"Push branch `{t1.get('branch', branch)}` to `origin` and open a draft PR via "
-                        f"`gh pr create --draft --repo {repo} --base main --head {t1.get('branch', branch)}` "
+                        f"Push branch `{t1.get('branch', branch)}` to `origin` and open a PR that is ready for review (not a draft) via "
+                        f"`gh pr create --repo {repo} --base main --head {t1.get('branch', branch)}` "
                         f"with `Fixes #{num}` in the body. Return PR number, URL, and summary via `finish`."
                     )
                 else:
@@ -249,7 +261,7 @@ else:
                         f"Turn 2 — Peer review requested fixes before opening the PR:\n{must_fix_lines}\n"
                         f"Notes: {review.get('notes', '')}\n\n"
                         f"Apply every requested fix, re-run Gate 1 (`unittest` + `validate_gameplay.py --in-process` + `git merge-tree`), "
-                        f"commit, push `{t1.get('branch', branch)}` to `origin`, and open the draft PR (`Fixes #{num}`). "
+                        f"commit, push `{t1.get('branch', branch)}` to `origin`, and open the PR ready for review, not as a draft (`Fixes #{num}`). "
                         f"Return PR number, URL, and summary via `finish`."
                     )
                 return await fixer(t2_prompt, turn2_schema)
@@ -274,11 +286,14 @@ else:
     should_stage = deploy_staging and (bool(opened_prs) or staging_needs_sync)
 
     if should_stage:
+        # A report left over from an earlier run must not be read as this run's result.
+        Path(report_path).unlink(missing_ok=True)
         phase("3. Combined Staging Deploy & Gate 2 Validation (staging-qa-validator)")
         qa_schema = {
             "type": "object",
             "properties": {
                 "deployed": {"type": "boolean"},
+                "busy": {"type": "boolean"},
                 "gameplayOk": {"type": "boolean"},
                 "browserOk": {"type": "boolean"},
                 "stagedPrNumbers": {"type": "array", "items": {"type": "integer"}},
@@ -295,8 +310,9 @@ else:
             f"Rejected PRs being rolled back from Staging: {removed_from_staging}\n"
             f"Frontend files changed: {any_frontend_changed}\n"
             f"Validation report output path: `{report_path}`\n\n"
-            f"Run `python3 scripts/release_pipeline.py --repo {repo} stage --report {report_path}` "
-            f"(using `BypassSandbox: true`). "
+            f"Run `{pipeline_cli} stage --report {report_path}` "
+            f"(using `BypassSandbox: true`). If it exits with code 3, Staging is in use: return "
+            f"`busy: true, deployed: false, gameplayOk: false` and stop without retrying. "
             + (
                 "Because frontend files changed, if Gate 2 passes, also run a quick Staging visual/console smoke check via the `browser` subagent. "
                 if any_frontend_changed
@@ -310,7 +326,7 @@ else:
             role="Staging QA Validator",
             model="flash",
         )
-        log(f"Staging QA: gameplayOk={qa_res.get('gameplayOk')}, failedGames={qa_res.get('failedGames') or []} — {qa_res.get('summary')}")
+        log(f"Staging QA: busy={bool(qa_res.get('busy'))}, gameplayOk={qa_res.get('gameplayOk')}, failedGames={qa_res.get('failedGames') or []} — {qa_res.get('summary')}")
 
         if auto_reject_suspects and qa_res.get("deployed") and not qa_res.get("gameplayOk"):
             phase("4. Self-Healing Failure Triage & Per-PR Rollback (failure-triager)")
@@ -318,6 +334,7 @@ else:
                 "type": "object",
                 "properties": {
                     "culpritPrs": {"type": "array", "items": {"type": "integer"}},
+                    "heldPrs": {"type": "array", "items": {"type": "integer"}},
                     "healthyPrs": {"type": "array", "items": {"type": "integer"}},
                     "revalidated": {"type": "boolean"},
                     "summary": {"type": "string"},
@@ -330,9 +347,12 @@ else:
                 f"Failed Gate 2 report path: `{qa_res.get('reportPath') or report_path}`\n"
                 f"Failed games: {qa_res.get('failedGames') or []}\n"
                 f"Staged PRs: {qa_res.get('stagedPrNumbers') or []}\n\n"
-                f"Diagnose & bisect if needed, surgically reject & roll back ONLY the proven culprit PR(s) "
-                f"via `python3 scripts/release_pipeline.py --repo {repo} reject --prs <culprits> --report {report_path} --reason \"...\" --redeploy-staging`, "
-                f"leaving healthy PRs untouched in the rebuilt Staging rollout. Return structured JSON via `finish`."
+                f"You work for team `{team}`. Prove the culprit with `{pipeline_cli} diagnose --report {report_path} --isolate --json`. "
+                f"If main fails on its own or no culprit is proven, change nothing and report it. Otherwise use "
+                f"`{pipeline_cli} reject --prs <own culprits> --report {report_path} --reason \"...\"` for this team's PRs and "
+                f"`{pipeline_cli} hold --prs <other culprits> --report {report_path} --reason \"...\"` for everyone else's, "
+                f"then rebuild once with `{pipeline_cli} stage --report {report_path}`. "
+                f"Leave healthy PRs untouched. Return structured JSON via `finish`."
             )
             triage_fail_res = await agent(
                 prompt=ft_prompt,
@@ -345,11 +365,14 @@ else:
         (qa_res and qa_res.get("gameplayOk"))
         or (triage_fail_res and triage_fail_res.get("revalidated"))
     )
+    staging_busy = bool(qa_res and qa_res.get("busy"))
     print(
         json.dumps(
             {
                 "status": "validated_awaiting_owner_staging_review"
                 if final_validated
+                else "staging_busy_try_next_run"
+                if staging_busy
                 else ("staging_failed_needs_review" if should_stage else "prs_opened"),
                 "selectedIssues": [i["number"] for i in selected_issues],
                 "fixResults": fix_results,

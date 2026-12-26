@@ -1,0 +1,43 @@
+name: Claim an issue
+
+# Lets anyone claim an issue by commenting `/claim`, and give it back with `/unclaim`,
+# without needing permission to edit labels.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write # creates the claim/issue-N branch that makes a claim exclusive
+  issues: write
+
+concurrency:
+  group: claim-${{ github.event.issue.number }}
+
+jobs:
+  claim:
+    if: >-
+      !github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      (startsWith(github.event.comment.body, '/claim') || startsWith(github.event.comment.body, '/unclaim'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update the claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT: ${{ github.event.comment.body }}
+        run: |
+          COMMAND="$(printf '%s' "$COMMENT" | head -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+          case "$COMMAND" in
+            /claim) ARGS=(claim --as-person --max-open 2) ;;
+            /unclaim) ARGS=(release-claim) ;;
+            *) exit 0 ;;
+          esac
+          if ! MESSAGE="$(python3 scripts/release_pipeline.py --repo "$REPO" --team "$LOGIN" "${ARGS[@]}" --issues "$ISSUE" 2>&1)"; then
+            printf '%s\n' "$MESSAGE"
+            jq -n --arg body "@$LOGIN that did not work. $MESSAGE" '{body: $body}' |
+              gh api "repos/$REPO/issues/$ISSUE/comments" --input - >/dev/null
+          fi

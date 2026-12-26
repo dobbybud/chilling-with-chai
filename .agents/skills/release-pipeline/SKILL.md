@@ -2,7 +2,7 @@
 name: release-pipeline
 description: >-
   Run parallel issue fixers, deploy combined PRs to Staging, validate multiplayer
-  gameplay across all 8 Chilling with Chai games, surgically reject culprit PRs
+  gameplay across all Chilling with Chai games, reject or hold culprit PRs
   without blocking healthy PRs, and promote validated releases to Production.
   Use whenever the user asks to fix multiple issues in parallel, validate all games
   on Staging or Production, reject a Staging release/PR selectively, or promote a
@@ -13,6 +13,13 @@ description: >-
 
 Full specification: [`docs/RELEASE_PROCESS.md`](../../../docs/RELEASE_PROCESS.md).
 
+## Who You Are
+Set `CWC_TEAM`, or pass `--team` before the command: `masala` (Claude), `ginger` (Antigravity) or `cardamom` (third team). Every team fixes issues and deploys Staging. Only `ginger` publishes to Production.
+
+Always go through `release_pipeline.py`. The deploy scripts refuse to run on their own because they need its locks. Exit codes: `0` done or nothing to do, `1` failed, `2` bad usage, `3` busy (stop and leave it for the next run).
+
+**Admin's decisions, never yours:** `/allow-staging`, `--as-admin`, `resume-publishing`, and marking PRs for publishing.
+
 ## 1. Validate All Games (Multiplayer HTTP + Live SSE)
 ```bash
 python3 scripts/release_pipeline.py validate --target staging --upload-receipt
@@ -22,21 +29,27 @@ python3 scripts/validate_gameplay.py --in-process
 ```
 
 ## 2. Run Multi-Agent Parallel Fix & Staging QA Workflow
-Invoke `run_workflow` with `ScriptPath: "/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/fix_and_stage_workflow.py"` and `Args: {"max_parallel": 3, "deploy_staging": true, "auto_reject_suspects": true}` (or CLI `plan-fixes` / `prepare-worktrees`). Only selects from owner-prioritized issues (`P0`/`P1`/`prioritized`/`needs-rework`).
+Invoke `run_workflow` with `ScriptPath: "/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/fix_and_stage_workflow.py"` and `Args: {"max_parallel": 3, "deploy_staging": true, "auto_reject_suspects": true}` (or CLI `plan-fixes` / `prepare-worktrees`). Only selects your own unfinished claims and unclaimed owner-prioritized issues (`P0`/`P1`/`prioritized`/`needs-rework`), and claims them before any work starts. Add `"team"` to `Args` for a team other than `ginger`.
 
 ## 3. Combine PRs & Validate on Staging
 ```bash
-python3 scripts/release_pipeline.py stage
+python3 scripts/release_pipeline.py --team <team> stage
 ```
+Deploys every ready PR of every team at its latest commit, and only when a PR, a commit or `main` changed. Left out: drafts, PRs without a claimed issue, rejected or held commits, conflicts (the older PR wins), and outside contributors' commits the owner has not allowed.
 
-## 4. Surgical Rejection (Tag & Notify ONLY Culprit PRs)
+## 4. Send Back or Hold ONLY Culprit PRs
 ```bash
-python3 scripts/release_pipeline.py diagnose --report /tmp/cwc-staging-val.json
-python3 scripts/release_pipeline.py reject --prs 12,14 --reason "..." --report /tmp/cwc-staging-val.json --redeploy-staging
+python3 scripts/release_pipeline.py --team <team> diagnose --report /tmp/cwc-staging-val.json --isolate
+# Your own PRs
+python3 scripts/release_pipeline.py --team <team> reject --prs 12 --reason "..." --report /tmp/cwc-staging-val.json --redeploy-staging
+# Anyone else's PRs: leaves that commit out of Staging until a new one is pushed
+python3 scripts/release_pipeline.py --team <team> hold --prs 14 --reason "..." --report /tmp/cwc-staging-val.json
 ```
+Contributors' PRs always stay open. A second rejection adds `needs-human`.
 
-## 5. Promote Owner-Approved PRs to Production
+## 5. Publish Owner-Approved PRs (Team Ginger Only)
 Invoke `run_workflow` with `ScriptPath: "/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/promote_prod_workflow.py"` or run:
 ```bash
-python3 scripts/release_pipeline.py promote --wait
+python3 scripts/release_pipeline.py --team ginger promote --wait
 ```
+Order: exact approved commits merged onto `main` in a temporary worktree → unit tests → Green at 0% traffic validated → switch → live site validated (back to Blue on failure) → `main` moved to the live commit. A failed release leaves the queue and is never retried. A failure after the switch pauses publishing until the owner resumes it.
