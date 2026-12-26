@@ -153,7 +153,8 @@ The same release is never retried automatically. GitHub emails Admin when a run 
 
 1. The admin view: publishing may be paused, or the last release may have failed and taken the PR off the queue.
 2. Staging: nothing is published while its checks are running or have failed. The mark stays, but the 5-minute wait does not start again by itself.
-3. **Actions, Publish**: the log of the last run says what it waited for. When the cause is gone, use **Run workflow** instead of waiting for the timer.
+3. **Actions, Publish after a mark**: if there is no run for the mark, the site could not add the label. Check that Production's `GITHUB_TOKEN` has `Pull requests` read and write (see [Access](#access)). The mark still counts.
+4. **Actions, Publish**: the log of the last run says what it waited for. When the cause is gone, use **Run workflow** instead of waiting for the timer.
 
 **Backup:** if GitHub Actions is down and Admin asks for it, Team Ginger runs `python3 scripts/release_pipeline.py --team ginger promote --wait` on a signed-in computer. Admin first has to allow that push in the rule that protects `main`.
 
