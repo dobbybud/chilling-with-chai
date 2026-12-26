@@ -1,0 +1,32 @@
+name: Publish after a mark
+
+# Admin marks a PR in the admin view, which adds the `publish-soon` label to it. This waits
+# 5 minutes, starting over with every new mark, so PRs marked together go out as one release.
+# The label is only a signal: the Publish workflow publishes nothing Admin did not mark.
+#
+# No code from the PR is checked out or run here, and only people with access to the
+# repository can add labels.
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.event.label.name == 'publish-soon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # On the job, so that adding any other label does not stop a wait.
+    concurrency:
+      group: publish-after-mark
+      cancel-in-progress: true
+    permissions:
+      actions: write # starts the Publish workflow
+    steps:
+      - name: Wait 5 minutes for more marks
+        run: sleep 300
+      - name: Start publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/dispatches" -f ref=main

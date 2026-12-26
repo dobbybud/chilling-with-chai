@@ -115,7 +115,7 @@ The view follows each issue through Prioritized, Claimed, PR, Staging, Approved 
 
 ## 6. Publish
 
-`.github/workflows/publish.yml` checks every 15 minutes for PRs Admin marked, and ends at once when there are none. To start it right away: **Actions, Publish, Run workflow**.
+Publishing starts by itself 5 minutes after Admin's last mark, so PRs marked together go out as one release (`.github/workflows/publish-after-mark.yml`). As a backup, `.github/workflows/publish.yml` also looks for marked PRs on a timer, and ends at once when there are none. To start it right away: **Actions, Publish, Run workflow**.
 
 The unit tests run first, in a job without any access to Production. The second job signs in and publishes only if its build is exactly the one that was tested. There, the game checks that come with the release run in a container that cannot see the logins. Then it runs `promote`:
 

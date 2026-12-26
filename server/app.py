@@ -2396,7 +2396,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
                     return
-                self._send_json(200, build_admin_analytics_payload(days=30))
+                payload = build_admin_analytics_payload(days=30)
+                payload["publishStarts"] = feedback_service.start_publishing(pr_num)
+                self._send_json(200, payload)
                 return
 
             if action == "unapprove_pr":
@@ -2526,7 +2528,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
                     return
-                self._send_json(200, build_admin_analytics_payload(days=30))
+                payload = build_admin_analytics_payload(days=30)
+                payload["publishStarts"] = feedback_service.start_publishing(max(new_numbers))
+                self._send_json(200, payload)
                 return
 
             if action == "reject_release":
