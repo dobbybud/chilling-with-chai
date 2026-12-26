@@ -1,0 +1,125 @@
+"""Shared rules for issue claims and issue links.
+
+Used by both the release scripts and the admin view, so the "who owns this issue"
+and "which issues does this PR fix" answers can never disagree.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, Iterable, List, Sequence, Set, Tuple
+
+CLAIM_LABEL_PREFIX = "claimed:"
+PAUSED_LABEL = "paused"
+TEAMS: Dict[str, str] = {
+    "masala": "Team Masala",
+    "ginger": "Team Ginger",
+    "cardamom": "Team Cardamom",
+}
+# GitHub author_association values that mean "can push to this repository".
+WRITE_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+MAX_ISSUES_PER_PR = 3
+
+_KEYWORD_LINK_RE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+((?:#\d+\b)(?:\s*(?:,|&|\band\b|,\s*and\b)\s*#\d+\b)*)",
+    re.I,
+)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+
+
+def label_names(labels: Any) -> List[str]:
+    """Return clean label names from either GitHub label objects or plain strings."""
+    names = [str(lb.get("name") if isinstance(lb, dict) else lb).strip() for lb in (labels or []) if lb]
+    return [n for n in names if n]
+
+
+def _unique_positive(values: Iterable[Any]) -> List[int]:
+    out: List[int] = []
+    for raw in values:
+        num = int(raw)
+        if num > 0 and num not in out:
+            out.append(num)
+    return out
+
+
+def declared_issue_numbers(title: str = "", body: str = "") -> List[int]:
+    """Issues a PR explicitly says it fixes (`Fixes #N`), in order. No guessing from names."""
+    found: List[str] = []
+    for text in (_HTML_COMMENT_RE.sub(" ", str(body or "")), str(title or "")):
+        for match in _KEYWORD_LINK_RE.finditer(text):
+            found.extend(re.findall(r"#(\d+)", match.group(1)))
+    return _unique_positive(found)
+
+
+def linked_issue_numbers(branch: str = "", title: str = "", body: str = "") -> List[int]:
+    """Declared issues, or a best-effort guess from the branch or title when none are declared."""
+    declared = declared_issue_numbers(title, body)
+    if declared:
+        return declared
+    for pattern, text in ((r"issue[-_/]?(\d+)\b", branch), (r"#(\d+)\b", title)):
+        match = re.search(pattern, str(text or ""), re.I)
+        if match:
+            return _unique_positive([match.group(1)])
+    return []
+
+
+def issue_claim(labels: Any, assignees: Sequence[Any] = ()) -> Dict[str, Any]:
+    """Work out who holds an issue.
+
+    A person's claim beats a team's. An assignee counts as a person's claim only when
+    there is no `claimed:` tag. `conflict` is true when equal claims disagree.
+    """
+    names = label_names(labels)
+    owners = sorted(
+        {n[len(CLAIM_LABEL_PREFIX):].strip().lower() for n in names if n.lower().startswith(CLAIM_LABEL_PREFIX)} - {""}
+    )
+    people = [o for o in owners if o not in TEAMS]
+    holders = people or owners
+    if not holders:
+        holders = sorted(
+            {str(a.get("login") if isinstance(a, dict) else a).strip().lower() for a in (assignees or []) if a} - {""}
+        )
+    owner = holders[0] if holders else ""
+    return {
+        "owner": owner,
+        "kind": "" if not owner else ("team" if owner in TEAMS else "person"),
+        "label": TEAMS.get(owner, f"@{owner}" if owner else ""),
+        "paused": bool(owner) and PAUSED_LABEL in {n.lower() for n in names},
+        "conflict": len(holders) > 1,
+    }
+
+
+def pr_claim_problems(
+    declared: Sequence[int],
+    claims: Dict[int, Dict[str, Any]],
+    author: str,
+    author_association: str,
+) -> Tuple[str, List[str]]:
+    """Check the rule "every PR is for issues its opener explicitly claimed".
+
+    `claims` maps issue number -> `issue_claim()` result (missing = not an open issue).
+    Returns (claim owner, reasons). An empty reasons list means the PR may be staged.
+    """
+    if not declared:
+        return "", ["it does not link an issue. Add a line such as `Fixes #123` to the description"]
+    problems: List[str] = []
+    if len(declared) > MAX_ISSUES_PER_PR:
+        problems.append(f"it links {len(declared)} issues and the limit is {MAX_ISSUES_PER_PR}. Split it into smaller PRs")
+    owners: Set[str] = set()
+    for num in declared:
+        claim = claims.get(num)
+        if claim is None:
+            problems.append(f"issue #{num} is not an open issue")
+        elif not claim.get("owner"):
+            problems.append(f"issue #{num} is not claimed. Comment `/claim` on it first")
+        elif claim.get("conflict"):
+            problems.append(f"issue #{num} has more than one claim. Keep one `{CLAIM_LABEL_PREFIX}` tag")
+        else:
+            owners.add(str(claim["owner"]))
+            if claim["kind"] == "person" and claim["owner"] != str(author or "").lower():
+                problems.append(f"issue #{num} is claimed by {claim['label']}, who did not open this PR")
+            elif claim["kind"] == "team" and str(author_association or "").upper() not in WRITE_ASSOCIATIONS:
+                problems.append(f"issue #{num} is claimed by {claim['label']}, who did not open this PR")
+    if len(owners) > 1:
+        problems.append("its issues are claimed by different owners. One owner must hold all of them")
+    return (next(iter(owners)) if len(owners) == 1 else ""), problems

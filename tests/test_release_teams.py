@@ -1,0 +1,723 @@
+"""Release rules for several teams: claims, Staging selection, deploy locks, publishing order.
+
+GitHub and Cloud Storage are in-memory fakes, git runs for real in a temporary repository, and
+the deploy scripts run with stand-ins for gcloud and curl. Nothing here can reach a real service.
+"""
+
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import server.app as app_mod
+from scripts import release_pipeline as pipeline
+from scripts import release_support as support
+from scripts import validate_gameplay
+from server.claims import declared_issue_numbers, issue_claim, linked_issue_numbers, pr_claim_problems
+from server.github_feedback import GitHubFeedbackService
+from server.store import ArcadeStore
+
+REPO = "org/repo"
+REPO_DIR = Path(__file__).resolve().parent.parent
+SHA_A, SHA_B, SHA_C = "a" * 40, "b" * 40, "c" * 40
+
+
+def make_pr(number, sha=SHA_A, body="Fixes #1", association="OWNER", author="siva", **extra):
+    return {
+        "number": number, "title": f"PR {number}", "body": body, "headRefName": f"fix/issue-{number}",
+        "headSha": sha, "sameRepo": True, "baseRefName": "main", "author": {"login": author},
+        "authorAssociation": association, "isDraft": False, "state": "open", "merged": False, "labels": [], "url": "",
+        **extra,
+    }
+
+
+def make_issue(number, *labels, **extra):
+    return {"number": number, "title": f"Issue {number}", "state": "open", "labels": [{"name": n} for n in labels],
+            "assignees": [], "body": "", **extra}
+
+
+class FakeServices:
+    """In-memory GitHub REST API and Cloud Storage; every other command runs for real."""
+
+    def __init__(self):
+        self.issues, self.prs, self.comments, self.refs = {}, {}, {}, {"heads/main": SHA_C}
+        self.objects, self.generation, self.real_run = {}, 0, support.run
+        self.before_label = None
+        self.next_id = 100
+
+    def gh_api(self, path, method="GET", payload=None):
+        path, _, _query = path.replace(f"repos/{REPO}/", "").partition("?")
+        if path == "labels":
+            return {}
+        if path == "git/ref/heads/main":
+            return {"object": {"sha": self.refs["heads/main"]}}
+        if path.startswith("git/refs/") and method == "DELETE":
+            raise support.GitHubError("Reference does not exist", 422)
+        if path.startswith("issues/comments/") and method == "DELETE":
+            gone = int(path.rpartition("/")[2])
+            self.comments = {n: [c for c in items if c["id"] != gone] for n, items in self.comments.items()}
+            return None
+        if path == "pulls":
+            return [self.raw_pr(p) for p in self.prs.values() if p["state"] == "open"]
+        if path == "issues":
+            return [i for i in self.issues.values() if i["state"] == "open"]
+        match = re.match(r"(issues|pulls)/(\d+)(?:/(\w+))?(?:/(.+))?$", path)
+        kind, number, sub, rest = match.group(1), int(match.group(2)), match.group(3), match.group(4)
+        if sub == "comments":
+            if method == "POST":
+                self.next_id += 1
+                comment = {"id": self.next_id, "body": payload["body"], "author_association": "OWNER"}
+                self.comments.setdefault(number, []).append(comment)
+                return comment
+            return self.comments.get(number, [])
+        target = self.prs.get(number) if kind == "pulls" or number in self.prs else self.issues[number]
+        if sub == "labels":
+            if method == "DELETE":
+                target["labels"] = [l for l in target["labels"] if l["name"] != rest.replace("%3A", ":")]
+                return None
+            target["labels"] += [{"name": n} for n in payload["labels"]]
+            if self.before_label:
+                self.before_label()
+            return {}
+        if method == "PATCH":
+            target.update(payload)
+        return self.raw_pr(target) if kind == "pulls" else target
+
+    @staticmethod
+    def raw_pr(p):
+        return {
+            "number": p["number"], "title": p["title"], "body": p["body"], "state": p["state"], "merged": p["merged"],
+            "draft": p["isDraft"], "labels": p["labels"], "user": p["author"], "author_association": p["authorAssociation"],
+            "head": {"ref": p["headRefName"], "sha": p["headSha"], "repo": {"full_name": REPO}}, "base": {"ref": p["baseRefName"]},
+        }
+
+    def put(self, url, data):
+        self.generation += 1
+        self.objects[url] = (str(self.generation), json.dumps(data))
+
+    def get(self, url):
+        return json.loads(self.objects[url][1]) if url in self.objects else None
+
+    def run(self, cmd, **kwargs):
+        if cmd[0] != "gcloud":
+            return self.real_run(cmd, **kwargs)
+
+        def done(code=0, out="", err=""):
+            return subprocess.CompletedProcess(cmd, code, out, err)
+
+        url = next(a for a in cmd if a.startswith("gs://")).partition("#")[0]
+        want = next((a.split("=")[1] for a in cmd if a.startswith("--if-generation-match=")), None)
+        have = self.objects.get(url, ("0", ""))[0]
+        if "describe" in cmd:
+            return done(0, have) if have != "0" else done(1, "", "ERROR: not found: 404")
+        if "cat" in cmd:
+            return done(0, self.objects[url][1])
+        if want is not None and want != have:
+            return done(1, "", "HTTPError 412: precondition failed")
+        if "rm" in cmd:
+            del self.objects[url]
+        else:
+            self.put(url, json.loads(kwargs["stdin"]))
+        return done()
+
+
+class FakeServicesCase(unittest.TestCase):
+    def setUp(self):
+        self.svc = FakeServices()
+        for target, value in (("gh_api", self.svc.gh_api), ("run", self.svc.run), ("CLAIM_SETTLE_SECONDS", 0)):
+            p = patch.object(support, target, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def cli(self, *argv, team="masala"):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = pipeline.main(["--repo", REPO, "--team", team, *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def labels(self, number):
+        source = self.svc.prs if number in self.svc.prs else self.svc.issues
+        return [l["name"] for l in source[number]["labels"]]
+
+
+class TestClaimRules(unittest.TestCase):
+    def test_reads_every_linked_issue(self):
+        self.assertEqual(declared_issue_numbers("", "Fixes #16\nCloses #17, #18 and #19"), [16, 17, 18, 19])
+        self.assertEqual(declared_issue_numbers("Tidy up (Fixes #4)", "<!-- Fixes #99 -->\nSee #5"), [4])
+        self.assertEqual(linked_issue_numbers("fix/issue-7", "Tidy up", ""), [7])
+        self.assertEqual(declared_issue_numbers("Tidy up", ""), [])
+
+    def test_person_beats_team_and_assignee_counts(self):
+        self.assertEqual(issue_claim(["claimed:masala", "claimed:dev-a"])["owner"], "dev-a")
+        self.assertEqual(issue_claim([], [{"login": "Dev-A"}])["owner"], "dev-a")
+        self.assertEqual(issue_claim(["claimed:ginger", "paused"], [{"login": "x"}])["owner"], "ginger")
+        self.assertTrue(issue_claim(["claimed:ginger", "paused"])["paused"])
+        self.assertTrue(issue_claim(["claimed:ginger", "claimed:masala"])["conflict"])
+
+    def test_pr_must_be_for_issues_its_opener_claimed(self):
+        claims = {1: issue_claim(["claimed:masala"]), 2: issue_claim([]), 3: issue_claim(["claimed:dev-a"]),
+                  4: issue_claim(["claimed:ginger"])}
+
+        def ok(declared, author="siva", association="OWNER"):
+            return pr_claim_problems(declared, claims, author, association)[1] == []
+
+        self.assertTrue(ok([1]))
+        self.assertTrue(ok([3], author="Dev-A", association="NONE"))
+        self.assertFalse(ok([]))
+        self.assertFalse(ok([2]))
+        self.assertFalse(ok([1, 2]))
+        self.assertFalse(ok([1, 4]))
+        self.assertFalse(ok([99]))
+        self.assertFalse(ok([1], author="stranger", association="CONTRIBUTOR"))
+        self.assertFalse(ok([3]))
+
+
+class TestClaiming(FakeServicesCase):
+    def test_claim_is_exclusive(self):
+        self.svc.issues[1] = make_issue(1)
+        self.assertEqual(self.cli("claim", "--issues", "1", "--files", "server/app.py")[0], 0)
+        self.assertEqual(self.labels(1), ["claimed:masala"])
+        self.assertIn("server/app.py", self.svc.comments[1][0]["body"])
+        code, out = self.cli("claim", "--issues", "1", team="ginger")
+        self.assertEqual(code, 1)
+        self.assertIn("Team Masala", out)
+        self.assertEqual(self.labels(1), ["claimed:masala"])
+
+    def test_contributor_claims_are_limited_and_cannot_use_a_team_name(self):
+        self.svc.issues = {n: make_issue(n) for n in (1, 2, 3)}
+        flags = ("claim", "--as-person", "--max-open", "2", "--issues")
+        self.assertEqual([self.cli(*flags, n, team="Dev-A")[0] for n in "123"], [0, 0, 1])
+        self.assertEqual(self.labels(1), ["claimed:dev-a"])
+        self.assertEqual(self.cli(*flags, "3", team="Masala")[0], 1)
+        self.assertEqual(self.labels(3), [])
+
+    def test_team_backs_off_when_a_person_claims_at_the_same_moment(self):
+        self.svc.issues[1] = make_issue(1)
+        self.svc.before_label = lambda: self.svc.issues[1]["labels"].append({"name": "claimed:dev-a"})
+        self.assertEqual(self.cli("claim", "--issues", "1")[0], 1)
+        self.assertEqual(self.labels(1), ["claimed:dev-a"])
+        self.assertEqual(self.svc.comments[1], [])
+
+    def test_earliest_claim_wins_a_race_and_release_clears_it(self):
+        self.svc.issues[1] = make_issue(1)
+        rival = {"id": 5, "body": "<!-- claim:ginger -->\nClaimed by Team Ginger.", "author_association": "OWNER"}
+        self.svc.comments[1] = [{**rival, "id": 4, "author_association": "NONE"}, rival]  # the first is a forgery
+        code, out = self.cli("claim", "--issues", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("Team Ginger", out)
+        self.assertEqual((self.labels(1), len(self.svc.comments[1])), ([], 2))
+        self.assertEqual(self.cli("release-claim", "--issues", "1", team="ginger")[0], 0)
+        self.assertEqual(self.cli("claim", "--issues", "1")[0], 0)
+
+    def test_only_the_owner_pauses_or_releases(self):
+        self.svc.issues[1] = make_issue(1, "claimed:masala")
+        self.assertEqual(self.cli("release-claim", "--issues", "1", team="ginger")[0], 1)
+        self.assertEqual(self.cli("pause", "--issues", "1", team="ginger")[0], 1)
+        self.assertEqual(self.cli("pause", "--issues", "1")[0], 0)
+        self.assertIn("paused", self.labels(1))
+        self.assertEqual(self.cli("release-claim", "--issues", "1")[0], 0)
+        self.assertEqual(self.labels(1), [])
+
+    def test_plan_skips_what_others_hold_and_puts_own_paused_work_first(self):
+        issues = [
+            make_issue(1, "P0", "claimed:ginger"), make_issue(2, "P0", assignees=[{"login": "dev-a"}]),
+            make_issue(3, "P0", "help wanted"), make_issue(4, "P1"), make_issue(5, "claimed:masala", "paused"),
+            make_issue(6, "P0"), make_issue(7, "P0"),
+        ]
+        prs = [make_pr(20, body="Fixes #6\nFixes #7")]
+        chosen = pipeline.select_issues_for_parallel_fix(issues, prs, max_parallel=5, team="masala")
+        self.assertEqual([i["number"] for i in chosen], [5, 4])
+        self.assertEqual(pipeline.select_issues_for_parallel_fix(issues, prs, explicit_issues=[1], team="masala"), [])
+
+    def test_no_new_work_while_five_prs_wait(self):
+        self.svc.issues = {1: make_issue(1, "P0")}
+        self.svc.prs = {n: make_pr(n, body=f"Fixes #{n + 100}") for n in range(10, 15)}
+        self.assertIn('"count": 0', self.cli("plan-fixes", "--json")[1])
+
+
+class TestStagingSelection(FakeServicesCase):
+    def screen(self, pr, issues=None, comments=()):
+        issues = issues or {1: make_issue(1, "claimed:masala")}
+        ready, left_out = support.screen_prs([pr], issues, {pr["number"]: list(comments)})
+        return "ready" if ready else left_out[0]["reason"]
+
+    def test_reasons_for_leaving_a_pr_out(self):
+        self.assertEqual(self.screen(make_pr(9)), "ready")
+        self.assertEqual(self.screen(make_pr(9, body="")), "claim")
+        self.assertEqual(self.screen(make_pr(9), {1: make_issue(1)}), "claim")
+        self.assertEqual(self.screen(make_pr(9, isDraft=True)), "draft")
+        self.assertEqual(self.screen(make_pr(9, baseRefName="dev")), "base")
+        self.assertEqual(self.screen(make_pr(9, labels=[{"name": "release-rejected"}])), "label")
+
+    def test_outside_code_needs_admin_for_that_exact_commit(self):
+        issues = {1: make_issue(1, "claimed:dev-a")}
+        pr = make_pr(9, author="dev-a", association="CONTRIBUTOR")
+
+        def allow(sha, who):
+            return self.screen(pr, issues, [{"body": f"/allow-staging {sha}", "author_association": who}])
+
+        self.assertEqual(self.screen(pr, issues), "outside")
+        self.assertEqual(allow(SHA_A, "OWNER"), "ready")
+        self.assertEqual(allow(SHA_B, "OWNER"), "outside")
+        self.assertEqual(allow(SHA_A[:7], "OWNER"), "outside")
+        self.assertEqual(allow(SHA_A, "CONTRIBUTOR"), "outside")
+
+    def test_hold_covers_one_commit_and_only_counts_from_builders(self):
+        hold = {"body": f"<!-- staging-hold:{SHA_A} -->", "author_association": "OWNER"}
+        self.assertEqual(self.screen(make_pr(9), comments=[hold]), "hold")
+        self.assertEqual(self.screen(make_pr(9, sha=SHA_B), comments=[hold]), "ready")
+        self.assertEqual(self.screen(make_pr(9), comments=[{**hold, "author_association": "NONE"}]), "ready")
+
+    def test_author_is_told_once(self):
+        self.svc.prs[9] = make_pr(9, body="")
+        for _ in range(2):
+            _ready, left_out, comments = support.load_screened_prs(REPO)
+            support.notify_left_out(REPO, left_out, comments)
+        self.assertEqual(len(self.svc.comments[9]), 1)
+
+    def test_rebuild_only_when_something_changed(self):
+        ok = {"status": "validated", "ok": True}
+
+        def needs(ready, staged, validation=ok, conflicted=None, base=SHA_C, main=SHA_C):
+            return pipeline.compute_staging_sync_state(ready, staged, validation, conflicted, base, main)["needsSync"]
+
+        self.assertFalse(needs({1: SHA_A}, {1: SHA_A}))
+        self.assertTrue(needs({1: SHA_B}, {1: SHA_A}))
+        self.assertTrue(needs({1: SHA_A}, {1: SHA_A}, main=SHA_B))
+        self.assertFalse(needs({1: SHA_A, 2: SHA_B}, {1: SHA_A}, conflicted={2: SHA_B}))
+        self.assertTrue(needs({1: SHA_A, 2: SHA_C}, {1: SHA_A}, conflicted={2: SHA_B}))
+        self.assertFalse(needs({1: SHA_A}, {1: SHA_A}, validation={"status": "validated", "ok": False}))
+        self.assertFalse(needs({}, {}, main=SHA_B))
+
+
+class TestLocksAndQueue(FakeServicesCase):
+    def test_lock_blocks_a_second_deploy_and_is_released(self):
+        with support.deploy_lock(support.STAGING_LOCK, "Team Masala", "Staging"):
+            with self.assertRaises(support.LockBusy) as busy:
+                with support.deploy_lock(support.STAGING_LOCK, "Team Ginger", "Staging"):
+                    self.fail("two deploys at once")
+            self.assertIn("Team Masala", str(busy.exception))
+        self.assertIsNone(self.svc.get(support.STAGING_LOCK))
+
+    def test_expired_lock_is_taken_over_and_old_holder_cannot_remove_it(self):
+        with support.deploy_lock(support.STAGING_LOCK, "Team Masala", "Staging"):
+            self.svc.put(support.STAGING_LOCK, {"token": "other", "expiresAt": time.time() + 60})
+        self.assertEqual(self.svc.get(support.STAGING_LOCK)["token"], "other")
+        self.svc.put(support.STAGING_LOCK, {"token": "old", "expiresAt": 1})
+        with support.deploy_lock(support.STAGING_LOCK, "Team Ginger", "Staging"):
+            self.assertEqual(self.svc.get(support.STAGING_LOCK)["owner"], "Team Ginger")
+
+    def test_clearing_the_queue_keeps_a_newer_approval(self):
+        url = f"{support.PROD_BUCKET}/promotion_approval.json"
+        self.svc.put(url, {"status": "approved", "approvedPrs": [{"number": 1, "sha": SHA_B}, {"number": 2, "sha": SHA_A}]})
+        support.remove_approvals(support.PROD_BUCKET, {1: SHA_A, 2: SHA_A})
+        self.assertEqual([p["number"] for p in self.svc.get(url)["approvedPrs"]], [1])
+        support.remove_approvals(support.PROD_BUCKET, {1: ""})
+        self.assertEqual(self.svc.get(url)["status"], "idle")
+
+
+class TestReject(FakeServicesCase):
+    def setUp(self):
+        super().setUp()
+        self.svc.issues = {1: make_issue(1, "claimed:masala"), 2: make_issue(2, "claimed:masala"), 3: make_issue(3, "claimed:dev-a")}
+        self.svc.prs = {
+            9: make_pr(9, body="Fixes #1, #2"),
+            10: make_pr(10, body="Fixes #3", author="dev-a", association="CONTRIBUTOR"),
+        }
+
+    def test_every_linked_issue_goes_back_and_second_time_needs_admin(self):
+        self.assertEqual(self.cli("reject", "--prs", "9", "--reason", "Buttons overlap")[0], 0)
+        self.assertEqual(self.svc.prs[9]["state"], "closed")
+        for num in (1, 2):
+            self.assertIn("needs-rework", self.labels(num))
+            self.assertNotIn("needs-human", self.labels(num))
+        self.svc.prs[9]["state"] = "open"
+        self.cli("reject", "--prs", "9", "--reason", "Still overlap")
+        self.assertIn("needs-human", self.labels(1))
+
+    def test_other_owners_prs_are_protected(self):
+        self.assertEqual(self.cli("reject", "--prs", "9", "--reason", "Broken", team="ginger")[0], 1)
+        self.assertEqual(self.svc.prs[9]["state"], "open")
+        self.assertEqual(self.cli("hold", "--prs", "9", "--reason", "Broken", team="ginger")[0], 0)
+        self.assertEqual(support.load_screened_prs(REPO)[1][0]["reason"], "hold")
+
+    def test_contributor_pr_stays_open(self):
+        self.assertEqual(self.cli("reject", "--prs", "10", "--reason", "Wrong colour", "--as-admin")[0], 0)
+        self.assertEqual(self.svc.prs[10]["state"], "open")
+        self.assertNotIn("release-rejected", self.labels(10))
+        self.assertIn(f"staging-hold:{SHA_A}", self.svc.comments[10][-1]["body"])
+
+
+def git(cwd, *args):
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    return subprocess.run(["git", *identity, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class TestPublishing(FakeServicesCase):
+    """The whole promote command against a real git repository, with only the deploy script faked."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.origin, self.clone = Path(tmp.name) / "origin.git", Path(tmp.name) / "clone"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.clone)], check=True, capture_output=True)
+        for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+            git(self.clone, "config", key, value)
+        git(self.clone, "checkout", "-q", "-b", "main")
+        self.base = self.commit("game.txt", "one\n")
+        git(self.clone, "push", "-q", "origin", "main")
+        self.shas = {}
+        for num, name, text in ((11, "game.txt", "two\n"), (12, "other.txt", "x\n"), (13, "game.txt", "three\n")):
+            git(self.clone, "checkout", "-q", "--detach", self.base)
+            self.shas[num] = self.commit(name, text)
+            git(self.clone, "push", "-q", "origin", f"HEAD:refs/pull/{num}/head")
+            self.svc.issues[num + 100] = make_issue(num + 100, "claimed:masala")
+            self.svc.prs[num] = make_pr(num, sha=self.shas[num], body=f"Fixes #{num + 100}")
+        git(self.clone, "checkout", "-q", "main")
+
+        self.deploys, self.deploy_code, self.main_during_deploy = [], 0, ""
+        fake_run = self.svc.run
+
+        def run(cmd, **kwargs):
+            if cmd[0].endswith("deploy_blue_green.sh"):
+                self.deploys.append(git(cmd[cmd.index("--source") + 1], "rev-parse", "HEAD"))
+                self.main_during_deploy = self.main()
+                return subprocess.CompletedProcess(cmd, self.deploy_code)
+            return fake_run(cmd, **kwargs)
+
+        self.staged = dict(self.shas)
+        health = lambda *_a, **_k: {
+            "gameplayValidation": {"status": "validated", "ok": True},
+            "stagedPrs": [{"number": n, "sha": s} for n, s in self.staged.items()],
+        }
+        for target in (
+            patch.object(support, "run", run), patch.object(support, "REPO_ROOT", self.clone),
+            patch.object(pipeline, "_fetch_json", health), patch.object(pipeline, "cmd_stage", lambda _a: 0),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def commit(self, name, text):
+        (self.clone / name).write_text(text)
+        git(self.clone, "add", name)
+        git(self.clone, "commit", "-q", "-m", name)
+        return git(self.clone, "rev-parse", "HEAD")
+
+    def main(self):
+        return git(self.origin, "rev-parse", "main")
+
+    def approve(self, *numbers, sha=None):
+        self.svc.put(f"{support.PROD_BUCKET}/promotion_approval.json", {
+            "status": "approved",
+            "approvedPrs": [{"number": n, "sha": sha or self.shas[n], "approvedAt": int(time.time() * 1000)} for n in numbers],
+        })
+
+    def queue(self):
+        return [p["number"] for p in self.svc.get(f"{support.PROD_BUCKET}/promotion_approval.json")["approvedPrs"]]
+
+    def status(self):
+        return self.svc.get(support.RELEASE_STATUS)
+
+    def promote(self, *args, team="ginger"):
+        return self.cli("promote", *args, team=team)
+
+    def test_main_moves_last_and_to_the_exact_live_commit(self):
+        self.approve(11, 12)
+        self.assertEqual(self.promote()[0], 0)
+        self.assertEqual(self.main_during_deploy, self.base)
+        self.assertEqual(self.main(), self.deploys[0])
+        for num in (11, 12):
+            git(self.origin, "merge-base", "--is-ancestor", self.shas[num], "main")
+            self.assertEqual(self.svc.issues[num + 100]["state"], "closed")
+        self.assertEqual(self.queue(), [])
+        self.assertEqual((self.status()["state"], self.status()["paused"]), ("published", False))
+        self.assertIsNone(self.svc.get(support.PRODUCTION_LOCK))
+
+    def test_failure_before_the_switch_changes_nothing_and_is_not_retried(self):
+        self.approve(11)
+        self.deploy_code = 1
+        self.assertEqual(self.promote()[0], 1)
+        self.assertEqual(self.main(), self.base)
+        self.assertEqual(self.queue(), [])
+        self.assertEqual((self.status()["state"], self.status()["paused"]), ("failed", False))
+        self.promote()
+        self.assertEqual(len(self.deploys), 1)
+
+    def test_failure_after_the_switch_pauses_until_admin_resumes(self):
+        self.approve(11)
+        self.deploy_code = pipeline.EXIT_ROLLED_BACK
+        self.promote()
+        self.assertTrue(self.status()["paused"])
+        self.assertEqual(self.main(), self.base)
+        self.approve(12)
+        self.deploy_code = 0
+        self.assertIn("paused", self.promote()[1])
+        self.assertEqual(len(self.deploys), 1)
+        self.cli("resume-publishing", team="ginger")
+        self.assertEqual(self.promote()[0], 0)
+
+    def test_only_the_reviewed_commit_is_published(self):
+        self.approve(11, sha=SHA_A)
+        self.assertEqual(self.promote()[0], 1)
+        self.assertEqual((self.deploys, self.queue()), ([], []))
+        self.approve(12)
+        del self.staged[12]
+        self.promote()
+        self.assertEqual((self.deploys, self.queue()), ([], [12]))
+
+    def test_older_pr_wins_a_conflict(self):
+        self.approve(11, 13)
+        self.assertEqual(self.promote()[0], 0)
+        self.assertEqual(git(self.origin, "show", "main:game.txt"), "two")
+        self.assertIn("conflicts in game.txt", self.svc.comments[13][-1]["body"])
+
+    def test_live_release_that_cannot_reach_main_pauses(self):
+        self.approve(11)
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        code, _ = self.promote()
+        self.assertEqual(code, 1)
+        self.assertEqual((self.status()["state"], self.status()["paused"]), ("published", True))
+
+    def test_who_and_what_may_be_published(self):
+        self.approve(11)
+        self.assertEqual(self.promote(team="masala")[0], 1)
+        self.assertEqual(self.promote("--prs", "12")[0], 1)
+        self.svc.put(support.RELEASE_STATUS, {"state": "publishing", "paused": False})
+        self.assertIn("stopped halfway", self.promote()[1])
+        self.assertTrue(self.status()["paused"])
+        self.assertEqual(self.deploys, [])
+
+
+class TestDeployScripts(unittest.TestCase):
+    """Run the real shell scripts with stand-ins for gcloud, curl and the gameplay checks."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin, self.source, self.log = self.tmp / "bin", self.tmp / "source", self.tmp / "log"
+        self.bin.mkdir()
+        (self.source / "scripts").mkdir(parents=True)
+        # Fails for any base URL containing FAIL_ON.
+        (self.source / "scripts" / "validate_gameplay.py").write_text(
+            "import os, sys\nurl = sys.argv[sys.argv.index('--base-url') + 1]\n"
+            "open(os.environ['LOG'], 'a').write('validate ' + url + '\\n')\n"
+            "sys.exit(1 if os.environ.get('FAIL_ON') and os.environ['FAIL_ON'] in url else 0)\n"
+        )
+        git(self.source, "init", "-q")
+        git(self.source, "add", ".")
+        git(self.source, "commit", "-q", "-m", "x")
+        self.sha = git(self.source, "rev-parse", "HEAD")
+        self.stub("gcloud", 'echo "gcloud $*" >> "$LOG"\n'
+                  'case "$*" in\n'
+                  '  *"--format=json"*) echo \'{"status":{"traffic":[{"revisionName":"rev-1","percent":100},{"tag":"green","url":"https://green.test"}]}}\' ;;\n'
+                  '  *"value(status.url)"*) echo https://staging.test ;;\n'
+                  '  *"green=100"*) exit "${SWITCH_CODE:-0}" ;;\n'
+                  '  *"blue=100"*) exit "${ROLLBACK_CODE:-0}" ;;\n'
+                  'esac\n')
+        self.stub("curl", 'case "$*" in\n'
+                  '  *arcade/games*) echo \'{"games":[1,2,3,4,5,6,7,8,9]}\' ;;\n'
+                  f'  *) echo \'{{"status":"ok","gitSha":"{self.sha}"}}\' ;;\nesac\n')
+        self.stub("sleep", "exit 0\n")
+        (self.bin / "python3").symlink_to(sys.executable)
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/bash\n" + body)
+        path.chmod(0o755)
+
+    def script(self, name, *args, **env):
+        # A closed PATH: only the stand-ins and the system's basic tools are reachable.
+        res = subprocess.run(
+            ["/bin/bash", str(REPO_DIR / "scripts" / name), *args], cwd=self.source, capture_output=True, text=True,
+            env={"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp), "LOG": str(self.log), **env},
+        )
+        return res.returncode, self.log.read_text() if self.log.exists() else "", res.stdout + res.stderr
+
+    def publish(self, **env):
+        return self.script("deploy_blue_green.sh", "--source", str(self.source), "--skip-tests", CWC_PRODUCTION_LOCK="held", **env)
+
+    def test_scripts_refuse_to_run_outside_the_pipeline(self):
+        for name in ("deploy_staging.sh", "deploy_blue_green.sh"):
+            code, log, _ = self.script(name)
+            self.assertEqual((code, log), (2, ""), name)
+
+    def test_publish_checks_green_then_switches_then_checks_live(self):
+        code, log, out = self.publish()
+        self.assertEqual(code, 0, out)
+        order = [log.index(x) for x in ("--no-traffic", "validate https://green.test", "green=100", "validate https://chillinwithchai.fun")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("blue=100", log)
+
+    def test_green_failure_never_switches(self):
+        code, log, _ = self.publish(FAIL_ON="green.test")
+        self.assertNotIn(code, (0, 20, 21))
+        self.assertNotIn("green=100", log)
+
+    def test_any_failure_after_the_switch_rolls_back(self):
+        for env, expected in (
+            ({"FAIL_ON": "chillinwithchai"}, 20), ({"SWITCH_CODE": "1"}, 20),
+            ({"FAIL_ON": "chillinwithchai", "ROLLBACK_CODE": "1"}, 21),
+        ):
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                code, log, _ = self.publish(**env)
+                self.assertEqual(code, expected)
+                self.assertIn("blue=100", log)
+
+    def test_live_site_serving_another_commit_rolls_back(self):
+        self.stub("curl", 'case "$*" in *arcade/games*) echo \'{"games":[1,2,3,4,5,6]}\' ;; *) echo \'{"status":"ok","gitSha":"old"}\' ;; esac\n')
+        self.assertEqual(self.publish()[0], 20)
+
+    def test_staging_records_commits_and_uses_the_deployed_checks(self):
+        code, log, out = self.script(
+            "deploy_staging.sh", "--source", str(self.source), "--skip-tests", "--base-sha", SHA_C,
+            "--pr-shas", f"3:{SHA_A},4:{SHA_B}", "--skipped", f"5:{SHA_C}:conflict",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"STAGING_PR_NUMBERS=3,4@STAGING_PR_SHAS=3:{SHA_A},4:{SHA_B}@STAGING_SKIPPED_PRS=5:{SHA_C}:conflict", log)
+        self.assertIn(f"STAGING_BASE_SHA={SHA_C}", log)
+        self.assertIn("validate https://staging.test", log)
+        self.assertIn("#5 (conflict)", out)
+
+
+class TestValidationRetries(unittest.TestCase):
+    def run_flaky(self, failures):
+        calls = []
+
+        def validator(_client, report, _timeout, _verbose):
+            calls.append(1)
+            report.add("flag-quest", "round", len(calls) > failures, "boom" if len(calls) <= failures else "ok")
+
+        with patch.dict(validate_gameplay.GAME_VALIDATORS, {"flag-quest": ("trivia", validator)}), patch.object(
+            validate_gameplay, "verify_preflight", lambda *_: {}
+        ), patch.object(validate_gameplay, "verify_postflight", lambda *_: None):
+            report = validate_gameplay.run_validation_suite("http://test", ["flag-quest"], verbose=False)
+        return report.to_dict()
+
+    def test_flaky_game_passes_and_is_reported(self):
+        payload = self.run_flaky(2)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["flakyGames"], ["flag-quest"])
+        self.assertIn("boom", payload["games"][0]["firstError"])
+
+    def test_broken_game_still_fails(self):
+        payload = self.run_flaky(3)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["failedGames"], ["flag-quest"])
+
+
+class TestSharedStaging(FakeServicesCase):
+    def stage(self, health):
+        self.svc.issues = {1: make_issue(1, "claimed:masala")}
+        self.svc.prs = {9: make_pr(9)}
+        with patch.object(pipeline, "_health", lambda _url: health), patch.object(
+            support, "combined_build", side_effect=support.PipelineError("reached the build")
+        ):
+            return self.cli("stage")
+
+    def test_waits_for_players_but_not_for_leftover_connections(self):
+        self.assertEqual(self.stage({"status": "ok", "recentPlayers": 2})[0], pipeline.EXIT_BUSY)
+        self.assertIn("reached the build", self.stage({"status": "ok", "recentPlayers": 0, "activePlayers": 3, "activeSse": 34})[1])
+        self.assertIsNone(self.svc.get(support.STAGING_LOCK))
+
+    def test_asset_versions_follow_file_content(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app_mod, "PUBLIC_DIR", Path(tmp)):
+            asset, page = Path(tmp) / "app.js", '<script src="/app.js?v=27"></script><script src="/gone.js?v=1"></script>'
+            asset.write_text("one")
+            first = app_mod.stamp_asset_versions(page)
+            self.assertEqual(first, app_mod.stamp_asset_versions(page))
+            asset.write_text("longer")
+            self.assertNotEqual(first, app_mod.stamp_asset_versions(page))
+            self.assertNotIn("v=27", first)
+            self.assertIn("/gone.js?v=1", first)
+
+
+class TestAdminView(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = ArcadeStore(Path(tmp.name) / "arcade.json")
+
+    def test_approvals_survive_a_new_staging_revision(self):
+        self.store.approve_pr_for_promotion("rev-1", 3, "owner@example.com", sha=SHA_A)
+        self.store.approve_pr_for_promotion("rev-2", 4, "owner@example.com", sha=SHA_B)
+        approved = self.store.get_promotion_approval()["approvedPrs"]
+        self.assertEqual([(p["number"], p["sha"]) for p in approved], [(3, SHA_A), (4, SHA_B)])
+
+    def test_release_status_and_resume(self):
+        self.assertEqual(self.store.get_release_status()["state"], "idle")
+        self.store.release_status_path.write_text(json.dumps({"state": "failed", "paused": True, "prs": [{"number": 3, "sha": SHA_A}]}))
+        self.assertTrue(self.store.get_release_status()["paused"])
+        self.store.resume_publishing()
+        self.assertFalse(self.store.get_release_status()["paused"])
+        self.assertEqual(self.store.get_release_status()["prs"][0]["number"], 3)
+
+    def test_payload_shows_claims_groups_and_changed_commits(self):
+        def http(_method, url, headers=None, payload=None, timeout=6.0):
+            if "/pulls?state=open" in url:
+                def raw(num, sha, body):
+                    return {"number": num, "title": f"PR {num}", "body": body, "user": {"login": "siva"},
+                            "author_association": "OWNER", "head": {"ref": f"b{num}", "sha": sha}, "labels": []}
+                return 200, [raw(3, SHA_B, "Fixes #1\nFixes #2"), raw(4, SHA_A, "No issue"), raw(5, SHA_C, "Fixes #1")]
+            if "/issues?state=open" in url:
+                return 200, [make_issue(1, "claimed:masala"), make_issue(2, "claimed:masala", "paused")]
+            return 200, []
+
+        svc = GitHubFeedbackService(store_ref=self.store, http_fn=http)
+        self.store.approve_pr_for_promotion("rev", 3, "owner@example.com", sha=SHA_A)
+        env = {"APP_ENV": "staging", "STAGING_PR_NUMBERS": "3", "STAGING_PR_SHAS": f"3:{SHA_A}",
+               "STAGING_SKIPPED_PRS": f"5:{SHA_C}:conflict"}
+        with patch.object(app_mod, "store", self.store), patch.object(app_mod, "feedback_service", svc), patch.dict(os.environ, env):
+            data = app_mod.build_admin_analytics_payload(force_refresh=True)
+            self.assertEqual(app_mod.get_health_payload()["stagedPrs"], [{"number": 3, "sha": SHA_A}])
+        prs = {p["number"]: p for p in data["deployment"]["openPrs"]}
+        self.assertEqual(prs[3]["linkedIssueNumbers"], [1, 2])
+        self.assertTrue(prs[3]["stagingOutdated"] and prs[3]["approvalStale"] and not prs[3]["approved"])
+        self.assertEqual(prs[3]["claimProblems"], [])
+        self.assertTrue(prs[4]["claimProblems"])
+        self.assertEqual(prs[5]["skippedReason"], "conflict")
+        claims = {i["number"]: i["claim"] for i in data["feedback"]["issues"]}
+        self.assertEqual(claims[1]["label"], "Team Masala")
+        self.assertTrue(claims[2]["paused"])
+
+    def test_rejecting_a_contributors_pr_keeps_it_open_and_returns_every_issue(self):
+        calls = []
+
+        def http(method, url, headers=None, payload=None, timeout=6.0):
+            calls.append((method, url.rpartition("/repos/org/repo/")[2], payload))
+            if method == "GET" and url.endswith("/pulls/9"):
+                return 200, {"number": 9, "title": "Fix", "body": "Fixes #1\nFixes #2", "author_association": "CONTRIBUTOR",
+                             "labels": [], "user": {"login": "dev-a"}, "head": {"ref": "x", "sha": SHA_A}}
+            if method == "GET" and "/comments" in url:
+                return 200, [{"body": "### 🔁 Rejected on Staging"}] if "/issues/2/" in url else []
+            if method == "GET":
+                return 200, make_issue(int(url.rsplit("/", 1)[-1]))
+            return 200, {}
+
+        svc = GitHubFeedbackService(store_ref=self.store, http_fn=http)
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_testtoken123456", "GITHUB_REPO": REPO}):
+            status, res = svc.reject_pull_request(9, "Wrong colour")
+        self.assertEqual((status, res["issueNumbers"], res["closed"]), (200, [1, 2], False))
+        self.assertFalse([c for c in calls if c[0] == "PATCH" and c[1] == "pulls/9"])
+        labels = {c[1]: c[2]["labels"] for c in calls if c[0] == "PATCH"}
+        self.assertNotIn("release-rejected", labels["issues/9"])
+        self.assertNotIn("needs-human", labels["issues/1"])
+        self.assertIn("needs-human", labels["issues/2"])
+        self.assertTrue(any(f"staging-hold:{SHA_A}" in (c[2] or {}).get("body", "") for c in calls))
+
+
+if __name__ == "__main__":
+    unittest.main()

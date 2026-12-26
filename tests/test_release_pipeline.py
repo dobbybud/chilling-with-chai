@@ -13,7 +13,6 @@ from scripts.release_pipeline import (
     GAME_FILE_SIGNATURES,
     attribute_failures_to_prs,
     compute_staging_sync_state,
-    filter_stageable_prs,
     select_issues_for_parallel_fix,
 )
 from scripts.validate_gameplay import (
@@ -28,7 +27,7 @@ from server.store import ArcadeStore, _default_games
 
 class TestReleasePipelineAndGameplayValidation(unittest.TestCase):
     def test_in_process_all_games_multiplayer_validation(self):
-        """All 8 published games pass full multiplayer HTTP+SSE validation in-process."""
+        """All published games pass full multiplayer HTTP+SSE validation in-process."""
         with InProcessArcadeClient(timeout=8.0) as client:
             report = run_validation_suite(
                 client.base_url,
@@ -174,22 +173,11 @@ class TestReleasePipelineAndGameplayValidation(unittest.TestCase):
         selected = select_issues_for_parallel_fix(open_issues, open_prs, max_parallel=3)
         self.assertEqual([i["number"] for i in selected], [5, 3, 6])
 
-    def test_filter_stageable_prs_excludes_rejected_and_do_not_stage(self):
-        prs = [
-            {"number": 11, "labels": []},
-            {"number": 12, "labels": [{"name": "release-rejected"}]},
-            {"number": 13, "labels": [{"name": "enhancement"}]},
-            {"number": 14, "labels": [{"name": "do-not-stage"}]},
-        ]
-        stageable, excluded = filter_stageable_prs(prs)
-        self.assertEqual([p["number"] for p in stageable], [11, 13])
-        self.assertEqual([p["number"] for p in excluded], [12, 14])
-
     def test_compute_staging_sync_state_detects_rejected_pr_needing_staging_rollback(self):
         # PR #42 was rejected by owner -> stageable is [41, 43], but Staging still has [41, 42, 43]
         state = compute_staging_sync_state(
-            stageable_pr_nums=[41, 43],
-            staged_pr_nums=[41, 42, 43],
+            ready_prs=[41, 43],
+            staged_prs=[41, 42, 43],
             gameplay_validation={"status": "validated", "ok": True, "stale": False},
         )
         self.assertTrue(state["needsSync"])
@@ -198,8 +186,8 @@ class TestReleasePipelineAndGameplayValidation(unittest.TestCase):
 
         # Once Staging rebuilds with [41, 43] and passes validation -> needsSync becomes False
         synced = compute_staging_sync_state(
-            stageable_pr_nums=[41, 43],
-            staged_pr_nums=[41, 43],
+            ready_prs=[41, 43],
+            staged_prs=[41, 43],
             gameplay_validation={"status": "validated", "ok": True, "stale": False},
         )
         self.assertFalse(synced["needsSync"])

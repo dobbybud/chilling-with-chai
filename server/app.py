@@ -1,5 +1,6 @@
 """Zero-dependency Python 3 server for the Community Game Arcade (HTTP + SSE)."""
 
+import hashlib
 import html
 import json
 import mimetypes
@@ -79,6 +80,7 @@ from server.game_logic import (
     trivia_update_mode,
     unlock_answer,
 )
+from server.claims import pr_claim_problems
 from server.github_feedback import feedback_service
 from server.live_validator import validate_new_answer_realtime
 from server.prompts import create_shuffled_deck
@@ -138,6 +140,35 @@ def _parse_pr_numbers(raw: str) -> List[int]:
     return sorted(nums)
 
 
+def _parse_staged_prs(raw: str) -> List[Dict]:
+    """Parse `3:sha,5:sha:conflict` into [{number, sha, reason}]."""
+    out: List[Dict] = []
+    for part in str(raw or "").split(","):
+        number, _, rest = part.strip().partition(":")
+        sha, _, reason = rest.partition(":")
+        if number.isdigit() and int(number) > 0:
+            entry = {"number": int(number), "sha": sha[:64]}
+            if reason:
+                entry["reason"] = reason[:40]
+            out.append(entry)
+    return out
+
+
+def _clean_staged_prs(raw) -> List[Dict]:
+    """Keep only well-formed entries from another server's health payload."""
+    if not isinstance(raw, list):
+        return []
+    return [
+        {
+            "number": int(p["number"]),
+            "sha": str(p.get("sha") or "").strip()[:64],
+            **({"reason": str(p["reason"])[:40]} if p.get("reason") else {}),
+        }
+        for p in raw
+        if isinstance(p, dict) and str(p.get("number") or "").isdigit()
+    ]
+
+
 def get_deploy_git_info() -> Dict:
     single_pr = (os.environ.get("STAGING_PR_NUMBER") or os.environ.get("DEPLOY_PR_NUMBER") or "").strip()[:20]
     multi_prs = (os.environ.get("STAGING_PR_NUMBERS") or os.environ.get("DEPLOY_PR_NUMBERS") or "").strip()[:200]
@@ -148,6 +179,9 @@ def get_deploy_git_info() -> Dict:
         "gitSha": (os.environ.get("STAGING_GIT_SHA") or os.environ.get("DEPLOY_GIT_SHA") or "").strip()[:64],
         "prNumber": resolved_single,
         "stagedPrNumbers": staged_prs,
+        "stagedPrs": _parse_staged_prs(os.environ.get("STAGING_PR_SHAS") or ""),
+        "skippedPrs": _parse_staged_prs(os.environ.get("STAGING_SKIPPED_PRS") or ""),
+        "baseSha": (os.environ.get("STAGING_BASE_SHA") or "").strip()[:64],
     }
 
 
@@ -203,6 +237,8 @@ def get_effective_staging_info(force_refresh: bool = False) -> Dict:
         cur_rev = (os.environ.get("K_REVISION") or "local").strip()
         return {
             "stagedPrNumbers": list(git_info["stagedPrNumbers"]),
+            "stagedPrs": git_info["stagedPrs"],
+            "skippedPrs": git_info["skippedPrs"],
             "revision": cur_rev,
             "gitRef": git_info["gitRef"],
             "gitSha": git_info["gitSha"],
@@ -227,6 +263,8 @@ def get_effective_staging_info(force_refresh: bool = False) -> Dict:
     gp_val = sh.get("gameplayValidation") if isinstance(sh.get("gameplayValidation"), dict) else None
     return {
         "stagedPrNumbers": staged_prs,
+        "stagedPrs": _clean_staged_prs(sh.get("stagedPrs")),
+        "skippedPrs": _clean_staged_prs(sh.get("skippedPrs")),
         "revision": str(sh.get("revision") or "").strip(),
         "gitRef": str(sh.get("gitRef") or "").strip(),
         "gitSha": str(sh.get("gitSha") or "").strip(),
@@ -243,6 +281,7 @@ rooms: Dict[str, Dict] = {}
 subscribers: Dict[str, List[Tuple[str, "queue.Queue"]]] = {}
 sse_ip_counts: Dict[str, int] = {}
 SERVER_STARTED_AT = time.time()
+RECENT_PLAY_SECONDS = 15 * 60
 is_draining = False
 
 
@@ -270,6 +309,14 @@ def get_health_payload() -> Dict:
             if not r.get("isPreview") and (bool(r.get("players")) or bool(subscribers.get(code)))
         )
         active_players = sum(len(r.get("players") or []) for r in rooms.values() if not r.get("isPreview"))
+        # Someone actually playing: activeSse keeps counting connections for a while after they close,
+        # and activePlayers includes people who left without saying so.
+        recent_cutoff = int((time.time() - RECENT_PLAY_SECONDS) * 1000)
+        recent_players = sum(
+            len(r.get("players") or [])
+            for r in rooms.values()
+            if not r.get("isPreview") and int(r.get("updatedAt") or 0) >= recent_cutoff
+        )
         active_sse = sum(sse_ip_counts.values())
         unique_ips = len(sse_ip_counts)
     current_rev = os.environ.get("K_REVISION") or "local"
@@ -277,14 +324,7 @@ def get_health_payload() -> Dict:
     git_info = get_deploy_git_info()
     promo = store.get_promotion_approval()
     approved_rev = promo.get("revision") or ""
-    if staging_env:
-        promo_pending = (
-            promo.get("status") == "approved"
-            and bool(approved_rev)
-            and approved_rev == current_rev
-        )
-    else:
-        promo_pending = promo.get("status") == "approved" and bool(approved_rev)
+    promo_pending = promo.get("status") == "approved" and bool(approved_rev)
     promo_pr_nums = (
         sorted(
             {
@@ -313,10 +353,14 @@ def get_health_payload() -> Dict:
         "gitSha": git_info["gitSha"],
         "prNumber": git_info["prNumber"],
         "stagedPrNumbers": git_info["stagedPrNumbers"],
+        "stagedPrs": git_info["stagedPrs"],
+        "skippedPrs": git_info["skippedPrs"],
+        "baseSha": git_info["baseSha"],
         "draining": bool(is_draining),
         "activeRooms": active_rooms,
         "activePlayers": active_players,
         "activeSse": active_sse,
+        "recentPlayers": recent_players,
         "uniqueLiveIps": unique_ips,
         "uptimeSeconds": int(max(0, time.time() - SERVER_STARTED_AT)),
         "promotionPending": promo_pending,
@@ -326,9 +370,23 @@ def get_health_payload() -> Dict:
         "promotionPrNumber": promo_pr_single,
         "promotionPrNumbers": promo_pr_nums,
     }
+    if not staging_env:
+        release = store.get_release_status()
+        payload["release"] = {key: release[key] for key in ("state", "paused", "gitSha", "updatedAt")}
     if staging_env:
         payload["gameplayValidation"] = _build_staging_validation_snapshot(git_info["gitSha"], current_rev)
     return payload
+
+
+def _open_pr_shas() -> Dict[int, str]:
+    """Latest commit of each open PR, read fresh from GitHub. Empty when GitHub is unavailable."""
+    try:
+        res = feedback_service.list_open_pull_requests(limit=50, force_refresh=True)
+    except Exception:
+        return {}
+    if not res.get("githubOk"):
+        return {}
+    return {int(p["number"]): str(p.get("sha") or "") for p in res.get("pullRequests") or []}
 
 
 def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -> Dict:
@@ -386,7 +444,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
         closed_issues_list = []
 
     try:
-        fb = feedback_service.list_open_issues(limit=30, force_refresh=force_refresh)
+        fb = feedback_service.list_open_issues(limit=100, force_refresh=force_refresh)
         fb_issues = fb.get("issues") or []
         bugs_cnt = sum(1 for i in fb_issues if i.get("kind") == "bug")
         feat_cnt = sum(1 for i in fb_issues if i.get("kind") != "bug")
@@ -462,6 +520,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
                     "updatedAt": pr.get("updatedAt") or "",
                     "labels": list(pr.get("labels") or []),
                     "linkedIssueNumber": int(pr.get("linkedIssueNumber") or 0),
+                    "linkedIssueNumbers": list(pr.get("linkedIssueNumbers") or []),
                 }
             )
     except Exception:
@@ -485,9 +544,29 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
         health["promotionPrNumbers"] = active_approved_pr_nums
         health["promotionPrNumber"] = str(active_approved_pr_nums[0]) if active_approved_pr_nums else ""
 
+    try:
+        claims = feedback_service.open_issue_claims()
+    except Exception:
+        claims = None
+    staged_shas = {p["number"]: p["sha"] for p in staging_info.get("stagedPrs") or []}
+    skipped_reasons = {p["number"]: p for p in staging_info.get("skippedPrs") or []}
+    release_status = store.get_release_status()
+    publishing_prs = {p["number"] for p in release_status["prs"]} if release_status["state"] == "publishing" else set()
+
     open_prs_list: List[Dict] = []
     for pr in open_prs_raw:
         num = int(pr["number"])
+        head_sha = str(pr.get("sha") or "")
+        staged_sha = staged_shas.get(num, "")
+        approved_sha = str((approved_pr_meta.get(num) or {}).get("sha") or "")
+        skipped = skipped_reasons.get(num) or {}
+        claim_problems: List[str] = []
+        if claims is not None:
+            _, claim_problems = pr_claim_problems(
+                pr.get("declaredIssueNumbers") or [], claims, pr.get("author") or "", pr.get("authorAssociation") or ""
+            )
+        # An approval covers one commit, so a newer commit has to be reviewed again.
+        approval_stale = num in approved_pr_set and bool(approved_sha and head_sha and approved_sha != head_sha)
         open_prs_list.append(
             {
                 "number": num,
@@ -500,8 +579,15 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
                 "updatedAt": pr.get("updatedAt") or "",
                 "labels": list(pr.get("labels") or []),
                 "linkedIssueNumber": int(pr.get("linkedIssueNumber") or 0),
+                "linkedIssueNumbers": list(pr.get("linkedIssueNumbers") or []),
                 "onStaging": num in staged_pr_set,
-                "approved": num in approved_pr_set,
+                "stagedSha": staged_sha,
+                "stagingOutdated": num in staged_pr_set and bool(staged_sha and head_sha and staged_sha != head_sha),
+                "skippedReason": skipped.get("reason", "") if skipped.get("sha") == head_sha else "",
+                "approved": num in approved_pr_set and not approval_stale,
+                "approvalStale": approval_stale,
+                "publishing": num in publishing_prs,
+                "claimProblems": claim_problems,
             }
         )
 
@@ -522,6 +608,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
                         "updatedAt": "",
                         "labels": [],
                         "linkedIssueNumber": 0,
+                        "linkedIssueNumbers": [],
                         "onStaging": True,
                         "approved": num in approved_pr_set,
                     }
@@ -561,6 +648,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
             "stagingGitSha": staging_info["gitSha"],
             "stagingReachable": staging_info["reachable"],
             "stagingValidation": staging_info.get("gameplayValidation"),
+            "release": release_status,
             "openPrs": open_prs_list,
             "mergedPrs": merged_prs_list,
             "promotion": promo,
@@ -1374,6 +1462,31 @@ def _replace_head_meta(html_text: str, pattern: str, replacement: str) -> str:
     return re.sub(pattern, lambda _m: replacement, html_text, count=1, flags=re.IGNORECASE | re.DOTALL)
 
 
+_ASSET_REF_RE = re.compile(r'((?:href|src)="/([\w.-]+\.(?:css|js)))(?:\?v=[^"]*)?"')
+_asset_versions: Dict[Tuple[str, int, int], str] = {}
+
+
+def stamp_asset_versions(page_html: str) -> str:
+    """Give each script and stylesheet a version taken from its content.
+
+    Browsers then fetch a file exactly when it changed, and PRs never have to edit the same
+    version numbers in index.html, which made every pair of UI changes conflict.
+    """
+
+    def stamp(match: "re.Match[str]") -> str:
+        path = PUBLIC_DIR / match.group(2)
+        try:
+            info = path.stat()
+            key = (match.group(2), info.st_mtime_ns, info.st_size)
+            if key not in _asset_versions:
+                _asset_versions[key] = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+        except OSError:
+            return match.group(0)
+        return f'{match.group(1)}?v={_asset_versions[key]}"'
+
+    return _ASSET_REF_RE.sub(stamp, page_html)
+
+
 def render_seo_index_html(
     base_html: str,
     pathname: str,
@@ -1989,10 +2102,12 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             if not index_path.is_file():
                 self.send_error(404, "Not found")
                 return
-            rendered = render_seo_index_html(
-                index_path.read_text(encoding="utf-8"),
-                pathname=pathname,
-                query=parsed.query,
+            rendered = stamp_asset_versions(
+                render_seo_index_html(
+                    index_path.read_text(encoding="utf-8"),
+                    pathname=pathname,
+                    query=parsed.query,
+                )
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2165,6 +2280,13 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                     pass
                 pr_branch = str(body.get("branch") or "").strip()
                 pr_sha = str(body.get("sha") or "").strip()
+                # Approve exactly what is running on Staging, not whatever was pushed since.
+                staged_sha = {p["number"]: p["sha"] for p in staging_info.get("stagedPrs") or []}.get(pr_num, "")
+                if staged_sha:
+                    if _open_pr_shas().get(pr_num, staged_sha) != staged_sha:
+                        self._send_json(409, {"error": f"PR #{pr_num} has new commits that are not on Staging yet. Review it again after the next Staging deploy."})
+                        return
+                    pr_sha = staged_sha
                 pr_title = str(body.get("title") or "").strip()
                 try:
                     store.approve_pr_for_promotion(
@@ -2268,6 +2390,20 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                             }
                             for n in target_nums
                         ]
+                staged_shas = {p["number"]: p["sha"] for p in staging_info.get("stagedPrs") or [] if p["sha"]}
+                if staged_shas and approved_prs:
+                    head_shas = _open_pr_shas()
+                    approved_prs = [
+                        {**p, "sha": staged_shas[int(p["number"])]}
+                        for p in approved_prs
+                        if isinstance(p, dict)
+                        and str(p.get("number") or "").isdigit()
+                        and int(p["number"]) in staged_shas
+                        and head_shas.get(int(p["number"]), staged_shas[int(p["number"])]) == staged_shas[int(p["number"])]
+                    ]
+                    if not approved_prs:
+                        self._send_json(409, {"error": "Every staged PR has newer commits. Review them again after the next Staging deploy."})
+                        return
                 try:
                     store.approve_promotion(
                         rev,
@@ -2330,6 +2466,11 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 self._send_json(200, payload)
                 return
 
+            if action == "resume_publishing":
+                store.resume_publishing()
+                self._send_json(200, build_admin_analytics_payload(days=30))
+                return
+
             if action == "cancel":
                 store.cancel_promotion()
                 self._send_json(200, build_admin_analytics_payload(days=30))
@@ -2337,7 +2478,7 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             self._send_json(
                 400,
                 {
-                    "error": "Unsupported promotion action. Use 'approve', 'approve_all', 'approve_pr', 'unapprove_pr', 'reject_pr', 'reject_release', or 'cancel'."
+                    "error": "Unsupported promotion action. Use 'approve', 'approve_all', 'approve_pr', 'unapprove_pr', 'reject_pr', 'reject_release', 'resume_publishing', or 'cancel'."
                 },
             )
             return

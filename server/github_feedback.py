@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from server.claims import WRITE_ASSOCIATIONS, declared_issue_numbers, issue_claim, linked_issue_numbers
 from server.security import check_kids_friendly, sanitize_creator_input
 
 DEFAULT_GITHUB_REPO = "sivaedupuganti/chilling-with-chai"
@@ -527,6 +528,11 @@ RELEASE_REJECTED_LABEL_META = {
     "color": "b60205",
     "description": "Excluded from Staging/Prod release — targeted PR rework required",
 }
+NEEDS_HUMAN_LABEL = "needs-human"
+NEEDS_HUMAN_LABEL_META = {
+    "color": "5319e7",
+    "description": "Rejected more than once — needs Admin review",
+}
 MERGE_CONFLICT_LABEL = "merge-conflict"
 MERGE_CONFLICT_LABEL_META = {
     "color": "fbca04",
@@ -547,23 +553,13 @@ def extract_issue_priority(labels: List[str]) -> str:
     return ""
 
 
-def _extract_linked_issue_number(branch: str = "", title: str = "", body: str = "") -> int:
-    """Best-effort extraction of the primary GitHub issue number linked to a PR."""
-    for pat, text in (
-        (r"(?:fixes|closes|resolves)\s+#(\d+)\b", body or ""),
-        (r"issue[-_/]?(\d+)\b", branch or ""),
-        (r"#(\d+)\b", title or ""),
-        (r"(?:fixes|closes|resolves)\s+#(\d+)\b", title or ""),
-    ):
-        m = re.search(pat, str(text), re.I)
-        if m:
-            try:
-                val = int(m.group(1))
-                if val > 0:
-                    return val
-            except (TypeError, ValueError):
-                pass
-    return 0
+def _pr_issue_fields(branch: str, title: str, body: str) -> Dict[str, Any]:
+    linked = linked_issue_numbers(branch, title, body)
+    return {
+        "linkedIssueNumber": linked[0] if linked else 0,
+        "linkedIssueNumbers": linked,
+        "declaredIssueNumbers": declared_issue_numbers(title, body),
+    }
 
 
 def normalize_github_issue(raw: Dict, repo: str) -> Dict:
@@ -605,6 +601,7 @@ def normalize_github_issue(raw: Dict, repo: str) -> Dict:
         "priority": priority,
         "isPrioritized": bool(priority),
         "needsRework": REWORK_LABEL in low_labels,
+        "claim": issue_claim(labels, raw.get("assignees") or []),
         "game": game_name,
         "votes": votes,
         "comments": int(raw.get("comments") or 0),
@@ -960,7 +957,9 @@ class GitHubFeedbackService:
                         "url": str(raw.get("html_url") or f"https://github.com/{repo}/pull/{num}").strip(),
                         "updatedAt": str(raw.get("updated_at") or "").strip(),
                         "labels": labels[:6],
-                        "linkedIssueNumber": _extract_linked_issue_number(branch_ref, pr_title, raw_body),
+                        "author": str((raw.get("user") or {}).get("login") or "").strip()[:80],
+                        "authorAssociation": str(raw.get("author_association") or "").strip()[:40],
+                        **_pr_issue_fields(branch_ref, pr_title, raw_body),
                     }
                 )
             with self._lock:
@@ -1058,7 +1057,9 @@ class GitHubFeedbackService:
                         "mergedAt": merged_at,
                         "updatedAt": str(raw.get("updated_at") or "").strip(),
                         "labels": labels[:6],
-                        "linkedIssueNumber": _extract_linked_issue_number(branch_ref, pr_title, raw_body),
+                        "author": str((raw.get("user") or {}).get("login") or "").strip()[:80],
+                        "authorAssociation": str(raw.get("author_association") or "").strip()[:40],
+                        **_pr_issue_fields(branch_ref, pr_title, raw_body),
                     }
                 )
             prs.sort(key=lambda p: p.get("mergedAt") or "", reverse=True)
@@ -1196,6 +1197,11 @@ class GitHubFeedbackService:
             if self._cache_issues and self._cache_repo == repo:
                 return [dict(i) for i in self._cache_issues], False
         return [], False
+
+    def open_issue_claims(self) -> Optional[Dict[int, Dict[str, Any]]]:
+        """Claim of every open issue, or None when GitHub could not be read."""
+        issues, github_ok = self._fetch_open_github_issues()
+        return {int(i["number"]): i["claim"] for i in issues} if github_ok else None
 
     def sync_local_issues_to_github(self, gh_issues: Optional[List[Dict]] = None) -> int:
         """Push any unsynced local fallback feedback issues to GitHub and deduplicate existing ones."""
@@ -1432,14 +1438,20 @@ class GitHubFeedbackService:
             }
         )
 
-        issue_num = _extract_linked_issue_number(pr_branch, pr_title, pr_body)
-        if issue_num <= 0:
+        issue_nums = linked_issue_numbers(pr_branch, pr_title, pr_body)
+        if not issue_nums:
             try:
                 fallback_issue = int(linked_issue_number or 0)
             except (TypeError, ValueError):
                 fallback_issue = 0
             if fallback_issue > 0 and fallback_issue != pr_num:
-                issue_num = fallback_issue
+                issue_nums = [fallback_issue]
+
+        # A contributor's PR stays open so they can push a fix to it. Builders open a new PR.
+        association = str(pr_data.get("author_association") or "").upper()
+        if association and association not in WRITE_ASSOCIATIONS:
+            close_pr = False
+        pr_sha = str(head.get("sha") or "").strip().lower()
 
         self._ensure_repo_label(repo, REWORK_LABEL, REWORK_LABEL_META)
         self._ensure_repo_label(repo, RELEASE_REJECTED_LABEL, RELEASE_REJECTED_LABEL_META)
@@ -1450,7 +1462,8 @@ class GitHubFeedbackService:
             if lbl
         ]
         next_pr_labels = list(existing_pr_labels)
-        for req_lbl in (RELEASE_REJECTED_LABEL, REWORK_LABEL):
+        # The rejected label blocks a PR for good. A PR that stays open is blocked by commit instead.
+        for req_lbl in (RELEASE_REJECTED_LABEL, REWORK_LABEL) if close_pr else (REWORK_LABEL,):
             if not any(lbl.lower() == req_lbl for lbl in next_pr_labels):
                 next_pr_labels.append(req_lbl)
         self._github_request(
@@ -1467,7 +1480,8 @@ class GitHubFeedbackService:
 
         val_block = f"\n\n**Staging Gameplay Validation Details:**\n{clean_val_summary}" if clean_val_summary else ""
 
-        if issue_num > 0:
+        requeued_issues: List[int] = []
+        for issue_num in issue_nums:
             i_status, issue_data = self._github_request(
                 "GET", f"/repos/{repo}/issues/{issue_num}", require_token=True, timeout=6.0
             )
@@ -1483,6 +1497,18 @@ class GitHubFeedbackService:
                     next_labels.append("prioritized")
                 if not any(lbl.lower() == REWORK_LABEL for lbl in next_labels):
                     next_labels.append(REWORK_LABEL)
+                # A second rejection waits for Admin instead of going back to the automatic fixers.
+                n_status, notes = self._github_request(
+                    "GET", f"/repos/{repo}/issues/{issue_num}/comments?per_page=100", require_token=True, timeout=6.0
+                )
+                if (
+                    n_status == 200
+                    and isinstance(notes, list)
+                    and any("Rejected on Staging" in str(n.get("body") or "") for n in notes if isinstance(n, dict))
+                    and not any(lbl.lower() == NEEDS_HUMAN_LABEL for lbl in next_labels)
+                ):
+                    self._ensure_repo_label(repo, NEEDS_HUMAN_LABEL, NEEDS_HUMAN_LABEL_META)
+                    next_labels.append(NEEDS_HUMAN_LABEL)
 
                 p_status, p_data = self._github_request(
                     "PATCH",
@@ -1504,9 +1530,12 @@ class GitHubFeedbackService:
                     f"{clean_feedback}"
                     f"{val_block}\n\n"
                     f"---\n"
-                    f"*PR #{pr_num} (`{pr_branch or 'unknown'}`) was tagged `{RELEASE_REJECTED_LABEL}` during Staging review"
-                    + (" and closed" if close_pr else "")
-                    + ". Please address the feedback above in a new independent PR from `main` and deploy to Staging for validation.*"
+                    + (
+                        f"*PR #{pr_num} (`{pr_branch or 'unknown'}`) was tagged `{RELEASE_REJECTED_LABEL}` and closed. "
+                        "Please address the feedback above in a new PR from `main`.*"
+                        if close_pr
+                        else f"*PR #{pr_num} stays open. Please push the fix to it.*"
+                    )
                 )
                 c_status, c_data = self._github_request(
                     "POST",
@@ -1521,8 +1550,10 @@ class GitHubFeedbackService:
                         "error": f"Failed to post feedback on issue #{issue_num}: {msg}"
                     }
 
-                target_issue_num = issue_num
-                issue_url = str(issue_data.get("html_url") or f"https://github.com/{repo}/issues/{issue_num}")
+                requeued_issues.append(issue_num)
+                if not target_issue_num:
+                    target_issue_num = issue_num
+                    issue_url = str(issue_data.get("html_url") or f"https://github.com/{repo}/issues/{issue_num}")
 
         if target_issue_num <= 0:
             self._ensure_repo_label(repo, "prioritized", PRIORITY_LABEL_META.get("prioritized"))
@@ -1565,7 +1596,7 @@ class GitHubFeedbackService:
             f"### ❌ Excluded from Staging Release (`{RELEASE_REJECTED_LABEL}`)\n\n"
             f"{mention_line}"
             f"**Reviewed by:** {reviewer}\n"
-            f"**Re-queued on Issue:** #{target_issue_num}{kept_note}\n\n"
+            f"**Re-queued on Issue:** {', '.join(f'#{n}' for n in (requeued_issues or [target_issue_num]))}{kept_note}\n\n"
             f"**Required Changes / Reason:**\n"
             f"{clean_feedback}"
             f"{val_block}\n\n"
@@ -1574,8 +1605,9 @@ class GitHubFeedbackService:
                 "*Closing this PR so the parallel issue fixer can address the feedback on a fresh branch "
                 "and open a new PR for Staging validation.*"
                 if close_pr
-                else "*This PR has been tagged `release-rejected` and excluded from Staging builds until rework is pushed.*"
+                else "*This PR stays open. Push a fix and the new commit is picked up for Staging automatically.*"
             )
+            + (f"\n<!-- staging-hold:{pr_sha} -->" if not close_pr and pr_sha else "")
         )
         self._github_request(
             "POST",
@@ -1623,6 +1655,7 @@ class GitHubFeedbackService:
             "ok": True,
             "prNumber": pr_num,
             "issueNumber": target_issue_num,
+            "issueNumbers": requeued_issues or [target_issue_num],
             "issueUrl": issue_url,
             "createdIssue": created_issue,
             "closed": closed,

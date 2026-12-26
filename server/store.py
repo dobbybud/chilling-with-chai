@@ -2071,12 +2071,9 @@ class ArcadeStore:
         by_clean = str(approved_by or "").strip()[:120]
         with self.lock:
             current = self.get_promotion_approval()
-            # Reset stale approvals when Staging moves to a new revision
-            existing_prs = (
-                list(current.get("approvedPrs") or [])
-                if current.get("status") == "approved" and current.get("revision") == rev
-                else []
-            )
+            # Each approval names the exact commit that was reviewed, so approvals stay valid when
+            # Staging is rebuilt. Publishing re-checks the commit and drops any that changed.
+            existing_prs = list(current.get("approvedPrs") or []) if current.get("status") == "approved" else []
             existing_prs = [p for p in existing_prs if int(p.get("number") or 0) != num]
             existing_prs.append(
                 {
@@ -2125,6 +2122,47 @@ class ArcadeStore:
         payload = self._idle_promotion()
         with self.lock:
             return self._write_promotion_approval(payload)
+
+    # --- Production release progress (/data/release_status.json, written by the release pipeline) ---
+    @property
+    def release_status_path(self) -> Path:
+        return self.path.parent / "release_status.json"
+
+    def get_release_status(self) -> Dict:
+        """Latest release state: idle, publishing, published or failed, and whether publishing is paused."""
+        try:
+            raw = json.loads(self.release_status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+        state = str(raw.get("state") or "idle")
+        if state not in ("idle", "publishing", "published", "failed"):
+            state = "idle"
+        prs = [
+            {"number": int(p["number"]), "sha": str(p.get("sha") or "").strip()[:64]}
+            for p in (raw.get("prs") or [])
+            if isinstance(p, dict) and str(p.get("number") or "").isdigit()
+        ]
+        return {
+            "state": state,
+            "paused": bool(raw.get("paused")),
+            "message": str(raw.get("message") or "").strip()[:400],
+            "prs": prs,
+            "gitSha": str(raw.get("gitSha") or "").strip()[:64],
+            "updatedAt": int(raw.get("updatedAt") or 0),
+        }
+
+    def resume_publishing(self) -> Dict:
+        """Admin's go-ahead after a failed release. The failed PRs still have to be marked again."""
+        with self.lock:
+            status = {**self.get_release_status(), "paused": False}
+            p = self.release_status_path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(status, indent=2), encoding="utf-8")
+            os.replace(tmp, p)
+            return status
 
     # --- Staging Multiplayer Gameplay Validation Receipt (/data/staging_validation.json) ---
     @property

@@ -636,55 +636,53 @@
     const sortIcon = (col) =>
       adminState.sortBy === col ? (adminState.sortDir === "asc" ? " ▲" : " ▼") : "";
 
-    const extractIssueNumberForPr = (pr) => {
-      if (Number(pr?.linkedIssueNumber || 0) > 0) return Number(pr.linkedIssueNumber);
-      const branchMatch = String(pr?.branch || "").match(/issue[-_/]?(\d+)/i);
-      if (branchMatch) return Number(branchMatch[1]);
-      const titleMatch = String(pr?.title || "").match(/#(\d+)/);
-      if (titleMatch) return Number(titleMatch[1]);
-      const summaryMatch = String(pr?.summary || "").match(/(?:fixes|closes|resolves)\s+#(\d+)/i);
-      if (summaryMatch) return Number(summaryMatch[1]);
-      return 0;
+    const issueNumbersForPr = (pr) => {
+      const linked = Array.isArray(pr?.linkedIssueNumbers) ? pr.linkedIssueNumbers.map(Number).filter((n) => n > 0) : [];
+      if (linked.length > 0) return linked;
+      return Number(pr?.linkedIssueNumber || 0) > 0 ? [Number(pr.linkedIssueNumber)] : [];
     };
 
     const prByIssueNum = new Map();
-    const matchedPrNums = new Set();
     openPrs.forEach((pr) => {
-      const linkedIssue = extractIssueNumberForPr(pr);
-      if (linkedIssue > 0 && !prByIssueNum.has(linkedIssue)) {
-        prByIssueNum.set(linkedIssue, pr);
-      }
+      issueNumbersForPr(pr).forEach((num) => {
+        if (!prByIssueNum.has(num)) prByIssueNum.set(num, pr);
+      });
     });
 
     const pipelineRows = [];
+    const rowByPrNum = new Map();
     const pendingIssues = [];
 
     openIssues.forEach((issue) => {
       const num = Number(issue.number || 0);
       const pr = num > 0 ? prByIssueNum.get(num) || null : null;
-      if (pr) matchedPrNums.add(Number(pr.number));
       const isPrio = Boolean(issue.isPrioritized || issue.priority);
-      if (isPrio || pr) {
-        pipelineRows.push({ issue, pr });
+      const shared = pr ? rowByPrNum.get(Number(pr.number)) : null;
+      if (shared) {
+        // One PR can fix several issues: show them as one row, because they ship together.
+        shared.otherIssues.push(issue);
+      } else if (isPrio || pr || issue.claim?.owner) {
+        const row = { issue, pr, otherIssues: [] };
+        pipelineRows.push(row);
+        if (pr) rowByPrNum.set(Number(pr.number), row);
       } else {
         pendingIssues.push(issue);
       }
     });
 
-    openPrs.forEach((pr) => {
-      if (!matchedPrNums.has(Number(pr.number))) {
-        pipelineRows.push({ issue: null, pr });
-      }
-    });
+    // Work is tracked by issue, so a PR without an open issue is a mistake to fix, not a row.
+    const orphanPrs = openPrs.filter((pr) => !rowByPrNum.has(Number(pr.number)));
 
     const stageOf = (row) => {
+      if (row.pr?.publishing) return "publishing";
       if (row.pr?.approved) return "publish";
       if (row.pr?.onStaging) return "staging";
       if (row.pr) return "pr";
+      if (row.issue?.claim?.owner) return "claimed";
       return "prioritized";
     };
 
-    const stageRank = { publish: 0, staging: 1, pr: 2, prioritized: 3 };
+    const stageRank = { publishing: 0, publish: 1, staging: 2, pr: 3, claimed: 4, prioritized: 5 };
     const priorityRank = (issue) => {
       if (!issue) return 99;
       const p = String(issue.priority || "").toUpperCase();
@@ -736,6 +734,8 @@
 
     const stageCounts = {
       all: pipelineRows.length,
+      publishing: pipelineRows.filter((r) => r.stage === "publishing").length,
+      claimed: pipelineRows.filter((r) => r.stage === "claimed").length,
       publish: pipelineRows.filter((r) => r.stage === "publish").length,
       staging: pipelineRows.filter((r) => r.stage === "staging").length,
       pr: pipelineRows.filter((r) => r.stage === "pr").length,
@@ -767,11 +767,12 @@
     const doneItems = [];
 
     mergedPrs.forEach((pr) => {
-      const linkedNum = extractIssueNumberForPr(pr);
-      const linkedIssue = linkedNum > 0 ? closedByNum.get(linkedNum) || null : null;
-      if (linkedIssue) pairedClosedNums.add(linkedNum);
+      const linkedNums = issueNumbersForPr(pr).filter((n) => closedByNum.has(n));
+      const linkedIssue = linkedNums.length > 0 ? closedByNum.get(linkedNums[0]) : null;
+      linkedNums.forEach((n) => pairedClosedNums.add(n));
       doneItems.push({
         issue: linkedIssue,
+        otherIssues: linkedNums.slice(1).map((n) => closedByNum.get(n)),
         pr,
         title: linkedIssue?.title || pr.title,
         summary: linkedIssue?.summary || pr.summary || "",
@@ -832,15 +833,18 @@
     };
 
     const renderStageStepper = (stage) => {
-      const stepIdx = stage === "publish" ? 4 : stage === "staging" ? 3 : stage === "pr" ? 2 : 1;
       const steps = [
-        { idx: 1, label: "Prioritized" },
-        { idx: 2, label: "PR" },
-        { idx: 3, label: "Staging" },
-        { idx: 4, label: "Publish" },
+        { idx: 1, key: "prioritized", label: "Prioritized" },
+        { idx: 2, key: "claimed", label: "Claimed" },
+        { idx: 3, key: "pr", label: "PR" },
+        { idx: 4, key: "staging", label: "Staging" },
+        stage === "publishing"
+          ? { idx: 5, key: "publishing", label: "Publishing" }
+          : { idx: 5, key: "publish", label: "Approved" },
       ];
+      const stepIdx = steps.find((st) => st.key === stage)?.idx || 1;
       return `
-        <div class="admin-stepper ${stage === "publish" ? "is-ready-ship" : ""}" aria-label="Release stage: ${esc(steps[stepIdx - 1].label)}">
+        <div class="admin-stepper ${stage === "publish" || stage === "publishing" ? "is-ready-ship" : ""}" aria-label="Release stage: ${esc(steps[stepIdx - 1].label)}">
           ${steps
             .map(
               (st, idx) => `
@@ -855,7 +859,63 @@
       `;
     };
 
-    const unapprovedStagedCount = stagedOpenPrs.filter((p) => !p.approved).length;
+    const unapprovedStagedCount = stagedOpenPrs.filter((p) => !p.approved && !p.stagingOutdated).length;
+    const release = dep.release || {};
+
+    const renderClaimChip = (issue) => {
+      const claim = issue?.claim || {};
+      if (!claim.owner) return "";
+      return `<span class="admin-meta-chip" title="Who is working on this issue">🙋 ${esc(claim.label || claim.owner)}${claim.paused ? " · paused" : ""}</span>`;
+    };
+
+    const SKIP_LABELS = {
+      conflict: "Left out of Staging: conflicts with another PR",
+      claim: "Left out of Staging: issue not claimed by its author",
+      outside: "Waiting for your OK to run on Staging",
+      hold: "Left out of Staging: this commit failed a check",
+      label: "Left out of Staging by its label",
+      draft: "Draft, not deployed to Staging",
+      base: "Left out of Staging: does not target main",
+    };
+
+    const renderPrNotes = (pr) => {
+      if (!pr) return "";
+      const notes = [];
+      if (pr.approvalStale) notes.push("New commits since you approved it. Please review again");
+      else if (pr.stagingOutdated) notes.push("New commits are not on Staging yet");
+      if (pr.skippedReason) notes.push(SKIP_LABELS[pr.skippedReason] || "Left out of Staging");
+      (pr.claimProblems || []).forEach((p) => notes.push(`Not deployed: ${p}`));
+      return notes.map((n) => `<div class="admin-pr-note">⚠️ ${esc(n)}</div>`).join("");
+    };
+
+    const renderReleaseStatus = () => {
+      if (release.paused) {
+        return `<div class="admin-release-alert" role="alert">
+          <div><strong>⏸ Publishing is paused.</strong> ${esc(release.message || "The last release failed.")}</div>
+          <button type="button" class="btn btn-ghost btn-xs" data-admin-resume-publish="true" ${isPromoBusy ? "disabled" : ""}>Resume publishing</button>
+        </div>`;
+      }
+      if (release.state === "failed") {
+        return `<div class="admin-release-alert" role="status"><div><strong>Last release failed.</strong> ${esc(release.message)}</div></div>`;
+      }
+      return "";
+    };
+
+    const renderOrphanPrs = () =>
+      orphanPrs.length === 0
+        ? ""
+        : `<div class="admin-release-alert" role="status">
+             <div>
+               <strong>${orphanPrs.length} PR${orphanPrs.length === 1 ? "" : "s"} without an open issue.</strong>
+               ${orphanPrs.length === 1 ? "It is" : "They are"} not deployed to Staging until the description links a claimed issue.
+               <ul>${orphanPrs
+                 .map(
+                   (pr) =>
+                     `<li><a href="${esc(pr.url)}" target="_blank" rel="noopener">PR #${esc(pr.number)}</a> ${esc(pr.title)}</li>`
+                 )
+                 .join("")}</ul>
+             </div>
+           </div>`;
     const isPromoBusy = adminState.busyKey === "promo-bulk";
     const stagingVal = dep.stagingValidation || null;
 
@@ -876,6 +936,7 @@
     };
 
     const renderReleasesView = () => `
+        ${renderReleaseStatus()}
         <!-- Environment Flow Strip: Staging Preview → Hourly Rollout → Production -->
         <div class="admin-env-strip">
           <div class="admin-env-card ${stagedOpenPrs.length > 0 ? "is-active-stage" : ""}">
@@ -923,7 +984,9 @@
             </div>
             <div class="admin-env-main">
               ${
-                isPendingProd
+                release.state === "publishing"
+                  ? `<strong>🚀 Publishing ${(release.prs || []).map((p) => `#${esc(p.number)}`).join(", ")}</strong>`
+                  : isPendingProd
                   ? `<strong>✅ ${approvedPrNumbers.length} of ${Math.max(approvedPrNumbers.length, stagedOpenPrs.length)} queued</strong>`
                   : stagedOpenPrs.length > 0
                   ? `<strong>0 of ${stagedOpenPrs.length} queued</strong>`
@@ -1016,24 +1079,27 @@
           <div class="admin-panel-head">
             <div>
               <h2>Release Pipeline <span class="admin-count-pill">${pipelineRows.length}</span></h2>
-              <p class="admin-panel-sub">Prioritized issues, open PRs, changes on Staging, and PRs approved for the next hourly publish.</p>
+              <p class="admin-panel-sub">Every issue being worked on: who claimed it, its PR, and how far it is on the way to Production.</p>
             </div>
             ${
               pipelineRows.length > 0
                 ? `<div class="admin-filter-pills" role="group" aria-label="Filter pipeline by stage">
                      <button type="button" class="admin-filter-pill ${activeFilter === "all" ? "is-active" : ""}" data-pipeline-filter="all">All (${stageCounts.all})</button>
-                     ${stageCounts.publish > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "publish" ? "is-active" : ""}" data-pipeline-filter="publish">Publish (${stageCounts.publish})</button>` : ""}
+                     ${stageCounts.publishing > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "publishing" ? "is-active" : ""}" data-pipeline-filter="publishing">Publishing (${stageCounts.publishing})</button>` : ""}
+                     ${stageCounts.publish > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "publish" ? "is-active" : ""}" data-pipeline-filter="publish">Approved (${stageCounts.publish})</button>` : ""}
                      ${stageCounts.staging > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "staging" ? "is-active" : ""}" data-pipeline-filter="staging">Staging (${stageCounts.staging})</button>` : ""}
                      ${stageCounts.pr > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "pr" ? "is-active" : ""}" data-pipeline-filter="pr">PR Open (${stageCounts.pr})</button>` : ""}
+                     ${stageCounts.claimed > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "claimed" ? "is-active" : ""}" data-pipeline-filter="claimed">Claimed (${stageCounts.claimed})</button>` : ""}
                      ${stageCounts.prioritized > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "prioritized" ? "is-active" : ""}" data-pipeline-filter="prioritized">Prioritized (${stageCounts.prioritized})</button>` : ""}
                    </div>`
                 : ""
             }
           </div>
+          ${renderOrphanPrs()}
 
           ${
             visiblePipelineRows.length === 0
-              ? `<div class="admin-empty">No active items in the release pipeline. Prioritize a new or older issue to queue it for the hourly parallel auto-fixer.</div>`
+              ? `<div class="admin-empty">No active items in the release pipeline. Prioritize a new or older issue so a team can claim it.</div>`
               : `<div class="admin-table-wrap">
                    <table class="admin-table admin-releases-table">
                      <thead>
@@ -1046,7 +1112,7 @@
                      </thead>
                      <tbody>
                        ${visiblePipelineRows
-                         .map(({ issue, pr, stage }) => {
+                         .map(({ issue, pr, stage, otherIssues }) => {
                            const num = Number(issue?.number || 0);
                            const prio = String(issue?.priority || "");
                            const isPrio = Boolean(issue?.isPrioritized || prio);
@@ -1059,8 +1125,7 @@
                            const isIssueBusy = num > 0 && adminState.busyKey === `issue-${num}`;
                            const isPrBusy = pr && adminState.busyKey === `pr-${pr.number}`;
 
-                           const itemCell = issue
-                             ? `<div class="admin-rel-meta">
+                           const itemCell = `<div class="admin-rel-meta">
                                   ${
                                     num > 0
                                       ? `<a href="${esc(issue.url)}" target="_blank" rel="noopener"><strong>#${esc(num)}</strong> ↗</a>`
@@ -1069,20 +1134,21 @@
                                   <span class="admin-fb-kind ${issue.kind === "bug" ? "is-bug" : "is-feat"}">${issue.kind === "bug" ? "🐞 Bug" : "✨ Idea"}</span>
                                   ${needsRework && !pr ? `<span class="admin-prio-pill is-rework">🔁 Rework requested</span>` : ""}
                                   ${issue.game ? `<span class="admin-meta-chip">${esc(issue.game)}</span>` : ""}
+                                  ${renderClaimChip(issue)}
                                   <span class="admin-muted">👍 ${esc(issue.votes || 1)}</span>
                                 </div>
                                 <div class="admin-rel-title">${esc(issue.title)}</div>
+                                ${otherIssues
+                                  .map(
+                                    (other) =>
+                                      `<div class="admin-rel-also">Also fixes <a href="${esc(other.url)}" target="_blank" rel="noopener">#${esc(other.number)}</a> ${esc(other.title)}</div>`
+                                  )
+                                  .join("")}
                                 ${
                                   issue.summary || pr?.summary
                                     ? `<div class="admin-rel-summary">${esc(issue.summary || pr.summary)}</div>`
                                     : ""
-                                }`
-                             : `<div class="admin-rel-meta">
-                                  <a href="${esc(pr.url)}" target="_blank" rel="noopener"><strong>PR #${esc(pr.number)}</strong> ↗</a>
-                                  <span class="admin-meta-chip">Direct PR</span>
-                                </div>
-                                <div class="admin-rel-title">${esc(pr.title)}</div>
-                                ${pr.summary ? `<div class="admin-rel-summary">${esc(pr.summary)}</div>` : ""}`;
+                                }`;
 
                            const prioCell = issue
                              ? canLabel
@@ -1122,11 +1188,16 @@
                                         ${pr.draft ? `<span class="admin-meta-chip">Draft</span>` : `<span class="admin-meta-chip">Ready</span>`}
                                         ${needsRework ? `<span class="admin-meta-chip">🔁 Rework PR</span>` : ""}
                                         ${pr.branch ? `<code class="admin-branch-code">${esc(pr.branch)}</code>` : ""}
-                                      </div>`
+                                      </div>
+                                      ${renderPrNotes(pr)}`
                                    : `<span class="admin-muted">${
-                                       needsRework
-                                         ? "Re-queued for hourly auto-fixer with admin feedback"
-                                         : "Queued for hourly auto-fixer"
+                                       issue.claim?.paused
+                                         ? `Paused. ${esc(issue.claim.label)} will come back to it`
+                                         : issue.claim?.owner
+                                         ? `${esc(issue.claim.label)} is working on it`
+                                         : needsRework
+                                         ? "Sent back with your feedback, waiting for a team"
+                                         : "Waiting for a team to claim it"
                                      }</span>`
                                }
                              </div>
@@ -1137,7 +1208,9 @@
                              : "";
 
                            const actionCell =
-                             stage === "publish"
+                             stage === "publishing"
+                               ? `<span class="admin-safe-deploy-pill">🚀 Going live</span>`
+                               : stage === "publish"
                                ? `<div class="admin-rel-cell-stack">
                                     <span class="admin-safe-deploy-pill">✅ Queued for Rollout</span>
                                     <div class="admin-rel-btn-row">
@@ -1148,7 +1221,7 @@
                                : stage === "staging"
                                ? `<div class="admin-rel-cell-stack">
                                     <div class="admin-rel-btn-row">
-                                      <button type="button" class="btn btn-teal btn-sm" data-approve-pr="${esc(pr.number)}" ${isPrBusy ? "disabled" : ""}>${isPrBusy ? "Marking…" : "Mark Publish"}</button>
+                                      <button type="button" class="btn btn-teal btn-sm" data-approve-pr="${esc(pr.number)}" ${isPrBusy || pr.stagingOutdated ? "disabled" : ""}>${isPrBusy ? "Marking…" : "Mark Publish"}</button>
                                       ${rejectBtnHtml}
                                     </div>
                                     ${dep.stagingUrl ? `<a class="admin-muted-link" href="${esc(dep.stagingUrl)}" target="_blank" rel="noopener">Test on Staging ↗</a>` : ""}
@@ -1251,7 +1324,9 @@
                                         <span class="admin-safe-deploy-pill">✓ Done</span>
                                         ${
                                           item.issue?.number
-                                            ? `<a href="${esc(item.issue.url)}" target="_blank" rel="noopener"><strong>#${esc(item.issue.number)}</strong></a>`
+                                            ? [item.issue, ...(item.otherIssues || [])]
+                                                .map((i) => `<a href="${esc(i.url)}" target="_blank" rel="noopener"><strong>#${esc(i.number)}</strong></a>`)
+                                                .join(" ")
                                             : ""
                                         }
                                         ${
@@ -1309,7 +1384,7 @@
             <h1>${isReleasesTab ? "Issues &amp; Releases" : "Arcade Analytics"}</h1>
             <p class="admin-sub">${
               isReleasesTab
-                ? `Prioritize → Parallel Auto-Fix (:00) → Staging Validation → Prod Rollout (:30)${updatedStr ? ` · Updated ${esc(updatedStr)}` : ""}`
+                ? `Prioritize → Claim → PR → Staging → Your approval → Production${updatedStr ? ` · Updated ${esc(updatedStr)}` : ""}`
                 : `Signed in as <strong>${esc(adminState.config?.user?.email || "Admin")}</strong>`
             }</p>
           </div>
@@ -2011,6 +2086,25 @@
       repaint();
     };
 
+    const handleResumePublishing = async () => {
+      if (!confirm("Resume publishing? Do this after checking that Production is healthy. The PRs in the failed release have to be approved again.")) return;
+      adminState.busyKey = "promo-bulk";
+      adminState.error = "";
+      repaint();
+      const res = await apiJson("/api/analytics/promotion", {
+        method: "POST",
+        body: JSON.stringify({ action: "resume_publishing" }),
+      });
+      adminState.busyKey = "";
+      if (res.ok) {
+        adminState.data = res.data;
+        showAdminToast("Publishing is on again.");
+      } else {
+        adminState.error = res.data?.error || "Could not resume publishing.";
+      }
+      repaint();
+    };
+
     const handleCancelPublish = async () => {
       adminState.busyKey = "promo-bulk";
       adminState.error = "";
@@ -2096,6 +2190,7 @@
     document.getElementById("btn-admin-publish")?.addEventListener("click", handleApprovePublish);
     document.querySelectorAll("[data-admin-publish]").forEach((el) => el.addEventListener("click", handleApprovePublish));
     document.getElementById("btn-admin-cancel-publish")?.addEventListener("click", handleCancelPublish);
+    document.querySelectorAll("[data-admin-resume-publish]").forEach((el) => el.addEventListener("click", handleResumePublishing));
     document.querySelectorAll("[data-admin-cancel-publish]").forEach((el) => el.addEventListener("click", handleCancelPublish));
     document.querySelectorAll("[data-approve-pr]").forEach((el) =>
       el.addEventListener("click", () => handleApproveSinglePr(el.dataset.approvePr))

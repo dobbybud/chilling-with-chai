@@ -1,7 +1,7 @@
 ---
 name: multiplayer-qa
 description: >-
-  Run and interpret live multiplayer gameplay QA across all 8 Chilling with Chai games
+  Run and interpret live multiplayer gameplay QA across all Chilling with Chai games
   (HTTP + concurrent SSE streams) plus optional browser visual/console verification on
   Staging, Green previews, Production, or locally. Use when validating a PR, Staging
   deployment, or Green preview, or when bisecting gameplay regressions.
@@ -11,9 +11,11 @@ description: >-
 
 ## 1. Automated All-Games Multiplayer Suite (`scripts/validate_gameplay.py`)
 
-Zero-dependency multi-client HTTP + live SSE verifier covering all 8 published games
+Zero-dependency multi-client HTTP + live SSE verifier covering every published game
 (`great-minds`, `starshot`, `melody-movie-maestro`, `trivia-showdown` Solo Sprint + Team Blitz,
-`flag-quest`, `quick-bluff`, `english-codenames`, `telugu-codenames`, plus `bubble-hop` if published).
+`flag-quest`, `quick-bluff`, `english-codenames`, `telugu-codenames`, `imposter-word`, plus `bubble-hop` if published).
+A failed game is run again up to twice. If it then passes, it counts as passed and is listed in
+`flakyGames`: file an issue for it, and reject nobody.
 
 ```bash
 # Fast zero-socket verification (Gate 1 inside fixer branch / CI sandbox)
@@ -37,18 +39,17 @@ python3 scripts/validate_gameplay.py --base-url https://great-minds-staging-4tmq
 
 When a PR modifies frontend UI/CSS, delegate a quick check to the `browser` subagent against
 Staging (`https://great-minds-staging-4tmq3f3fcq-uc.a.run.app`):
-1. Open Staging Arcade Hub; verify all 8 game cards render cleanly with **zero** uncaught console errors.
+1. Open Staging Arcade Hub; verify all game cards render cleanly with **zero** uncaught console errors.
 2. Toggle light & dark themes (`html[data-theme="dark"]`) to verify button/badge contrast.
 3. Spot-check the specific screen/game affected by the PR, then leave any test room cleanly.
 
 ## 3. Bisecting Multi-PR Failures on Staging
 
 When a combined Staging deploy fails Gate 2 and multiple PRs touched shared files (`game_logic.py`, `app.py`):
-1. Run `python3 scripts/release_pipeline.py diagnose --report <report.json> --json`.
-2. If more than one suspect PR has overlapping files, test each suspect branch individually in a
-   throwaway git worktree (`git worktree add --detach /tmp/cwc-bisect-<N> origin/<branch>`)
-   using `python3 scripts/validate_gameplay.py --in-process --games <failed_games>` to prove
-   which exact PR introduced the regression before calling `release_pipeline.py reject`.
+1. Run `python3 scripts/release_pipeline.py --team <team> diagnose --report <report.json> --isolate --json`. It runs the failed
+   games on `main` alone, then on `main` plus each suspect alone.
+2. Act only on `isolation.culprits`: `reject` your own PR, `hold` anyone else's. If `isolation.mainPasses`
+   is `false`, no PR is to blame.
 
 ## 4. Adding a Validator for Every New Game (Enforced Automatically)
 

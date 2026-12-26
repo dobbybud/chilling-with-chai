@@ -5,6 +5,9 @@ Run via `run_workflow(ScriptPath="/Users/sivaedupuganti/agyexplore/GreatMinds/sc
 Manual Step 2 Respected:
   - Exits immediately with 0 agents spawned if no individual PRs are owner-approved in
     Production /admin#releases (`promotionPending != true` or `promotionPrNumbers` empty).
+  - Also exits idle while publishing is paused after a failed release (only the owner resumes it)
+    or while another release is running.
+  - Runs as Team Ginger, the only team that publishes.
   - Promotes ONLY the owner-approved PR subset via `prod-release-captain` (Gates 2, 3, and 4)
     and refreshes Staging with any remaining healthy unmerged PRs.
 """
@@ -37,14 +40,26 @@ with urllib.request.urlopen(req, timeout=10.0) as resp:
 
 pending = bool(prod_health.get("promotionPending"))
 approved_prs = prod_health.get("promotionPrNumbers") or []
-log(f"Production rev={prod_health.get('revision')}, promotionPending={pending}, approvedPrs={approved_prs}")
+release = prod_health.get("release") or {}
+log(
+    f"Production rev={prod_health.get('revision')}, promotionPending={pending}, approvedPrs={approved_prs}, "
+    f"release={release.get('state')}, paused={bool(release.get('paused'))}"
+)
 
-if not pending or not approved_prs:
+idle_reason = ""
+if release.get("paused"):
+    idle_reason = "Publishing is paused after a failed release. The owner resumes it at https://chillinwithchai.fun/admin#releases."
+elif release.get("state") == "publishing":
+    idle_reason = "Another release is running."
+elif not pending or not approved_prs:
+    idle_reason = "No owner-approved PRs queued at https://chillinwithchai.fun/admin#releases."
+
+if idle_reason:
     print(
         json.dumps(
             {
                 "status": "idle",
-                "message": "No owner-approved PRs queued at https://chillinwithchai.fun/admin#releases.",
+                "message": idle_reason,
                 "promotedPrs": [],
             },
             indent=2,
@@ -70,9 +85,10 @@ else:
         f"Repository: {repo}\n"
         f"Owner-approved PR subset to promote: {approved_prs}\n"
         f"Current live Production revision (Blue): {prod_health.get('revision')}\n\n"
-        f"Execute `python3 scripts/release_pipeline.py --repo {repo} promote{wait_flag}` "
-        f"(with `BypassSandbox: true`). Verify Gate 2 receipt, Gate 3 Green 8-game validation, "
-        f"Gate 4 post-cutover health, and Staging refresh for remaining healthy PRs. "
+        f"Execute `python3 scripts/release_pipeline.py --repo {repo} --team ginger promote{wait_flag}` "
+        f"exactly once (with `BypassSandbox: true`). Never retry a failed release and never run "
+        f"`resume-publishing`. Report the Gate 3 result on Green, the Gate 4 result on the live site, "
+        f"whether main moved, and the Staging refresh. "
         f"Return structured JSON via `finish`."
     )
     res = await agent(

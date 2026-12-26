@@ -1,149 +1,131 @@
-# Chilling with Chai — Release Process & Multiplayer Validation Gate
+# Chilling with Chai — Release Process
 
-This document defines the end-to-end release lifecycle for **Chilling with Chai**: contributing fixes directly or via parallel issue fixers, combining healthy PRs on isolated Staging, running the mandatory all-games multiplayer gameplay validation gate, surgically rejecting only faulty PRs when needed, and promoting verified changes to Production with zero downtime.
+How an issue becomes a live change when several teams and contributors work at the same time. The rules here are built into `scripts/release_pipeline.py`, so following the commands follows the process.
 
-For system architecture and the New Game Blueprint, see [`docs/DESIGN.md`](./DESIGN.md). For contributor setup, see [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+Architecture and the New Game Blueprint: [`docs/DESIGN.md`](./DESIGN.md). Contributor setup: [`CONTRIBUTING.md`](../CONTRIBUTING.md). Agent rules: [`AGENTS.md`](../AGENTS.md).
 
----
+## Who does what
 
-## Manual Human Gates (Exactly 2)
+| Who | Does |
+| --- | --- |
+| **Admin** (repository owner) | Prioritizes issues, reviews on Staging, approves or sends back, resumes publishing after a failure |
+| **Team Masala** (Claude) | Fixes issues, deploys Staging |
+| **Team Ginger** (Antigravity) | Fixes issues, deploys Staging, and is the only **Publisher** |
+| **Team Cardamom** (open place) | Fixes issues, deploys Staging |
+| **Contributors** | Claim an issue with `/claim`, open a PR |
 
-Both manual steps happen in **`https://chillinwithchai.fun/admin#releases`**:
+Each team sets its name once: `export CWC_TEAM=masala` (or `ginger`, `cardamom`).
 
-1. **Manual Step 1 — Issue Prioritization:** The owner selects issues from reported player issues by adding `P0`, `P1`, `urgent`, `priority:high`, or `prioritized`. Automated fixers never work on unprioritized issues or issues labeled `needs-human`.
-2. **Manual Step 2 — Staging Playtest & Per-PR Approval/Rejection:** After Gate 2 passes on Staging, the owner playtests Staging and per-PR clicks **Mark Publish** (approve for Prod) or **Reject** (roll back **only** the selected PR(s); unselected healthy PRs remain in the next Staging rollout).
-
-> **GitHub Token Requirement for `/admin#releases` Reject:** Cloud Run Production's fine-grained `GITHUB_TOKEN` needs **`Issues: Read and write`** and **`Pull requests: Read and write`** (plus optional **`Contents: Read and write`** to auto-delete rejected `fix/issue-*` branches). Without `Pull requests: Read and write`, feedback posts to the issue but closing the PR returns `403 Resource not accessible by personal access token`.
-
----
-
-## The 4 Quality Gates
-
-| Gate | Where It Runs | What It Enforces |
-| --- | --- | --- |
-| **Gate 1** | Local / fixer branch before opening PR | `python3 -m unittest discover -s tests -q`, `python3 scripts/validate_gameplay.py --in-process`, and `git merge-tree --write-tree` compatibility check against open healthy PR branches. |
-| **Gate 2** | Isolated Staging (`great-minds-staging`) | Combined deploy of all healthy open PRs (excluding `release-rejected`/`do-not-stage`), live HTTPS + concurrent SSE validation across **every** published game returned by `/api/arcade/games`, and `staging_validation.json` receipt upload. |
-| **Gate 3** | Isolated Production Green (0% traffic) | Builds from a clean temp worktree off `origin/main` (`--from-origin-main`), stages `green` with `--no-traffic`, and runs full live multiplayer validation against Green before switching traffic. |
-| **Gate 4** | Live Production (`chillinwithchai.fun`) | Post-cutover watchdog verifies `/api/health` and `/api/arcade/games`, automatically rolling 100% traffic back to tagged `blue` (~2s) on any failure. |
-
----
-
-## Architecture Overview
+## The flow
 
 ```mermaid
 flowchart LR
-    Triage["1. Triage Issues<br/>/admin#releases<br/>(P0 / P1 / prioritized / needs-rework)"]
-    Fix["2. Parallel Issue Fixers<br/>Isolated worktrees / branch clones<br/>fix/issue-N -> PR #A, #B, #C"]
-    Stage["3. Combined Staging Deploy<br/>deploy_staging.sh --all-open-prs<br/>Excludes release-rejected PRs"]
-    Val["4. All-Games Multiplayer Gate<br/>scripts/validate_gameplay.py<br/>All 8 games + live SSE + privacy"]
-    Decision{"All 8 games<br/>PASS & Admin<br/>Approves?"}
-    Reject["5a. Surgical Release Rejection<br/>Tag & notify ONLY culprit PR(s)<br/>Re-queue ONLY their issues<br/>Good PRs stay untouched"]
-    Redeploy["Rebuild Staging<br/>with remaining healthy PRs"]
-    Prod["5b. Blue/Green Prod Rollout<br/>Merge approved PRs -> main<br/>Stage Green -> Validate Green<br/>100% cutover (2s Blue rollback)"]
-
-    Triage --> Fix --> Stage --> Val --> Decision
-    Decision -- "No (Fail / Rework)" --> Reject --> Redeploy --> Val
-    Decision -- "Yes (Validated)" --> Prod
+    A["Admin prioritizes"] --> B["Team or person claims"] --> C["PR: Fixes #N"] --> D["Shared Staging<br/>all ready PRs"]
+    D --> E{"Admin review"}
+    E -- "send back" --> B
+    E -- "mark publish" --> F["Green build tested<br/>no players on it"] --> G["Switch live, test again"] --> H["main moves to<br/>the live commit"]
+    G -- "fails" --> I["Back to Blue,<br/>publishing pauses"]
 ```
 
----
+Admin's two steps happen at `https://chillinwithchai.fun/admin#releases`. Everything else is automatic.
 
-## Stage 1 — Triage & Prioritization
+## 1. Claim an issue
 
-1. Players submit bugs or ideas via **Help Me Improve** (creates/upvotes GitHub Issues).
-2. The owner reviews open issues in **Production Release Manager (`/admin#releases`)** and assigns a priority label (`P0`, `P1`, or `prioritized`). Previously rejected PRs automatically re-queue their linked issue with `needs-rework` + `prioritized` at the top of the queue.
-
----
-
-## Stage 2 — Parallel Issue Fixers (Human or Agent)
-
-### Direct Human Contributors
-Follow [`CONTRIBUTING.md`](../CONTRIBUTING.md): branch independently from `origin/main` (`fix/issue-<N>`), pass Gate 1 locally, and open a PR referencing `Fixes #<N>`. Your PR automatically enters the next combined Staging deploy (Gate 2) unless labeled `release-rejected` or `do-not-stage`.
-
-### Autonomous Multi-Agent Workflow (Antigravity)
-The 6 specialist agents in `.agents/agents/` (`issue-triager`, `issue-fixer`, `pr-reviewer`, `staging-qa-validator`, `failure-triager`, `prod-release-captain`) use the checked-in rules in [`AGENTS.md`](../AGENTS.md) and skills in `.agents/skills/`:
-- **Phase 1 (`issue-triager`):** Strictly filters ONLY owner-prioritized issues (Manual Step 1) and picks up to 3 conflict-free issues.
-- **Phase 2 (Parallel `issue-fixer` ↔ `pr-reviewer`):** Fans out in parallel (`parallel(...)`), giving each fixer an isolated `workspace="branch"` clone (with automatic fallback to `release_pipeline.py prepare-worktrees` under `.worktrees/issue-<N>` if VCS branching is unavailable), running Gate 1 (`unittest` + `validate_gameplay.py --in-process` + `git merge-tree`), getting peer review from `pr-reviewer` before pushing, and opening independent draft PRs (`Fixes #<N>`).
-- **Phase 3 (`staging-qa-validator`):** Deploys all healthy open PRs together onto Staging, runs Gate 2 (live 8-game multiplayer validation + `staging_validation.json` upload), and runs a browser visual/console check when `public/` files changed.
-- **Phase 4 (`failure-triager`, conditional):** On Gate 2 failure, bisects & rolls back ONLY the proven culprit PR(s) while rebuilding Staging cleanly with the healthy remaining PRs.
-
-Interactive entrypoints: [`scripts/workflows/fix_and_stage_workflow.py`](../scripts/workflows/fix_and_stage_workflow.py) and [`scripts/workflows/promote_prod_workflow.py`](../scripts/workflows/promote_prod_workflow.py).
-
-### CLI Worktrees
 ```bash
-python3 scripts/release_pipeline.py plan-fixes --max-parallel 3
-python3 scripts/release_pipeline.py prepare-worktrees --max-parallel 3
-python3 scripts/release_pipeline.py cleanup-worktrees
+python3 scripts/release_pipeline.py plan-fixes                  # what this team may pick up
+python3 scripts/release_pipeline.py claim --issues 16,17 --files "server/game_logic.py"
+python3 scripts/release_pipeline.py prepare-worktrees           # claims and creates .worktrees/issue-N
+python3 scripts/release_pipeline.py pause --issues 16           # out of budget: keep it, come back later
+python3 scripts/release_pipeline.py resume --issues 16
+python3 scripts/release_pipeline.py release-claim --issues 16   # dropped for good
 ```
 
----
+- A claim is a `claimed:<team or login>` tag. If two teams try at the same moment, the earliest claim comment wins and the other backs off.
+- A person's claim beats a team's. An assignee without a tag counts as a person's claim.
+- Claims do not expire. A paused issue stays with its team, which returns to it first. Only the owner or Admin releases a claim.
+- `plan-fixes` skips issues held by others, `needs-human`, and `help wanted` / `good first issue` (left for contributors). It offers no new issues while 5 PRs wait for review.
+- Contributors use `/claim` and `/unclaim` comments (`.github/workflows/claim.yml`).
 
-## Stage 3 — Combined Staging Deploy
+## 2. Open a PR
 
-```bash
-python3 scripts/release_pipeline.py stage
-# Or directly:
-./scripts/deploy_staging.sh --all-open-prs
-./scripts/deploy_staging.sh --prs 11,12,13
-```
-
-- Automatically excludes PRs labeled `release-rejected` or `do-not-stage`.
-- Skips any PR with a merge conflict without blocking healthy PRs.
-- Runs unit tests on the combined tree before deploying to `great-minds-staging`.
-
----
-
-## Stage 4 — Mandatory All-Games Multiplayer Gameplay Validation Gate
-
-Every Staging deploy (and every Production Green build before cutover) runs **[`scripts/validate_gameplay.py`](../scripts/validate_gameplay.py)** across **every** published game returned by `/api/arcade/games` (currently all 8 core games plus any newly published game—failing loudly if a new game lacks a registered validator in `GAME_VALIDATORS`) over real HTTP + concurrent SSE streams, then uploads `staging_validation.json` to Staging's GCS bucket so `/admin#releases` shows a live status badge.
+Every PR, including docs, scripts and reverts, has `Fixes #N` for one to three issues, all claimed by whoever opened it. Do not change the `?v=` numbers in `public/index.html`: the server sets them from each file's content. Run the local checks first:
 
 ```bash
-python3 scripts/release_pipeline.py validate --target staging --upload-receipt
-python3 scripts/validate_gameplay.py --local
+python3 -m unittest discover -s tests -q
 python3 scripts/validate_gameplay.py --in-process
 ```
 
----
-
-## Stage 5a — Per-PR Rejection & Rollback (Other PRs Continue into Next Staging Rollout)
-
-Approval and rejection are **per-PR**, never all-or-nothing. When specific PR(s) fail validation or owner review, **ONLY those selected PR(s)** are tagged, notified, closed, and rolled back from Staging. All other healthy PRs stay untouched and are automatically included in the next Staging rollout:
+## 3. Deploy to Staging
 
 ```bash
-# Attribute failed checks to suspect PRs by changed-file overlap
-python3 scripts/release_pipeline.py diagnose --report /tmp/cwc-staging-val.json
-
-# Reject & roll back ONLY selected PR(s) and rebuild/re-validate Staging with remaining healthy PRs
-python3 scripts/release_pipeline.py reject \
-  --prs 12,14 \
-  --reason "Staging multiplayer validation failed on Codenames" \
-  --report /tmp/cwc-staging-val.json \
-  --redeploy-staging
+python3 scripts/release_pipeline.py stage
 ```
 
-Also available directly in Production `/admin#releases` per PR row (**Mark Publish** / **Hold** / **Reject**) or in batch via **Reject PRs…**. Whenever selected PR(s) are rejected in `/admin#releases`, `scripts/release_pipeline.py status` sets `stagingNeedsSync: true` (`removedFromStaging: [...]`) so the next hourly `:00` cycle automatically rolls them back out of Staging and re-validates only the remaining healthy PRs.
+One command for every team. It takes the Staging lock, merges the exact latest commit of every ready PR onto `main`, runs the tests, deploys, and checks all published games with the checks from the deployed code.
 
----
+- **Left out, with a comment saying why:** PRs without a claimed issue, PRs that conflict with an older one, and outside contributors' commits Admin has not allowed. Drafts and PRs labeled `release-rejected` or `do-not-stage` are left out silently.
+- **Outside contributors:** Admin comments `/allow-staging <full commit id>`. A new commit needs a new OK, because their code runs with Staging's access.
+- **Does nothing** when no PR, commit or `main` changed. Exit code 3 means another team is deploying or someone is playing on Staging; try again on the next run.
+- A failed game is run up to two more times. If it then passes, it is listed as flaky in the report. File an issue for it.
 
-## Stage 5b — Validated Production Rollout (Zero-Downtime Blue/Green)
+### When Staging fails
 
 ```bash
-python3 scripts/release_pipeline.py promote
-python3 scripts/release_pipeline.py promote --wait
+python3 scripts/release_pipeline.py diagnose --report <file> --isolate   # main alone, then each suspect alone
+python3 scripts/release_pipeline.py reject --prs 12 --reason "..."       # your own PR
+python3 scripts/release_pipeline.py hold --prs 14 --reason "..."         # someone else's PR
 ```
 
-Verifies Staging's `gameplayValidation` passed (not stale), merges only approved non-rejected PRs to `main`, builds & tests in an isolated temp worktree off `origin/main` (`deploy_blue_green.sh --from-origin-main`), stages Production **Green** at 0% traffic, runs `scripts/validate_gameplay.py` against Green (Gate 3), flips 100% traffic to Green (keeping Blue tagged at 0% for ~2s rollback), runs post-cutover health + catalog verification with automatic rollback to Blue on failure (Gate 4), clears promoted PRs from `promotion_approval.json`, and refreshes Staging if remaining unapproved open PRs exist.
+`hold` keeps one commit out of Staging until its owner pushes a new one. `reject` returns every linked issue for rework and closes the PR; contributors' PRs stay open. A second rejection adds `needs-human` and waits for Admin.
 
----
+## 4. Review on Staging
 
-## Scheduled Antigravity Automations (Hourly Staggered Cadence)
+Admin marks PRs one by one in **Issues & Releases**. An approval covers the exact commit that was on Staging. It survives later Staging deploys, and stops counting if the PR gets new commits.
 
-Two staggered hourly automations run the pipeline continuously without ever touching your local checkout. In unattended scheduled runs they orchestrate the 6 checked-in `.agents/agents/*.md` specialist subagents directly via `invoke_subagent` / `send_message` (no interactive `run_workflow` approval prompt needed; [`scripts/workflows/fix_and_stage_workflow.py`](../scripts/workflows/fix_and_stage_workflow.py) and [`scripts/workflows/promote_prod_workflow.py`](../scripts/workflows/promote_prod_workflow.py) remain available for interactive `run_workflow` runs):
+The view follows each issue through Prioritized, Claimed, PR, Staging, Approved and Publishing. It reads GitHub, Staging and the release status file, so nobody updates it by hand.
 
-1. **`Hourly Parallel Issue Fixer & Staging Validator` (`hourly-parallel-issue-fixer`)** — top of every hour (`CRON_TZ=America/Los_Angeles 0 * * * *`):
-   - Runs a fast 1-second check (`scripts/release_pipeline.py status --json`). If 0 owner-prioritized issues are waiting and `stagingNeedsSync == false`, exits immediately.
-   - Otherwise orchestrates `issue-triager` → parallel `issue-fixer` (`Workspace="branch"` with automatic `.worktrees/issue-<N>` fallback) ↔ `pr-reviewer` → `staging-qa-validator` → conditional `failure-triager`.
-2. **`Hourly Validated Blue/Green Prod Promoter` (`hourly-prod-blue-green-promoter`)** — half past every hour (`CRON_TZ=America/Los_Angeles 30 * * * *`):
-   - Checks `https://chillinwithchai.fun/api/health`. If no individual PRs are owner-approved in `/admin#releases` (Manual Step 2), exits immediately.
-   - Otherwise invokes `prod-release-captain` enforcing Gate 2 (Staging receipt), Gate 3 (isolated Green 8-game validation), Gate 4 (post-cutover auto-rollback watchdog), and Staging refresh for remaining healthy PRs.
+## 5. Publish (Team Ginger only)
 
+```bash
+python3 scripts/release_pipeline.py --team ginger promote --dry-run
+python3 scripts/release_pipeline.py --team ginger promote --wait
+```
+
+1. Take the Production lock. Stop if publishing is paused or Staging has not passed its checks.
+2. Re-check every approval: same commit, still claimed, still on Staging. Anything that changed leaves the queue with a comment.
+3. Build `main` plus the approved commits. Nothing is pushed yet.
+4. Deploy it as **Green** with no players, and run all checks.
+5. Move players to Green (waiting up to 10 minutes for live games), then run all checks on the live site.
+6. Move `main` to exactly the live commit. GitHub marks the PRs merged, issues close, and Staging refreshes.
+
+| Fails | Result |
+| --- | --- |
+| Before the switch | Players and `main` are untouched. The PRs leave the queue and need a new approval |
+| After the switch | Traffic returns to the previous version. Publishing pauses until Admin clicks **Resume publishing** |
+| `main` cannot be moved after a good release | Production stays on the new version. Publishing pauses so Admin can fix `main` |
+
+The same release is never retried automatically.
+
+**Emergency rollback:** `./scripts/deploy_blue_green.sh --rollback`
+
+## Shared files in Cloud Storage
+
+| File | Purpose |
+| --- | --- |
+| `locks/staging.json`, `locks/production.json` | Deploy locks. They expire after 2 hours if a run crashes |
+| `promotion_approval.json` | Approved PRs with their commits |
+| `staging_validation.json` | Result of the last Staging checks |
+| `release_status.json` (Production) | Current or last release, and whether publishing is paused |
+
+## Access
+
+- **Builders:** GitHub write access, and deploy rights to the Staging service and bucket only.
+- **Publisher:** also Production deploy rights, and permission to push to `main`.
+- **Production's `GITHUB_TOKEN`:** `Issues` and `Pull requests` read and write, plus optional `Contents` read and write to delete rejected `fix/` branches.
+
+## Antigravity schedule
+
+- **Hourly at :00**, `fix_and_stage_workflow.py`: checks `status --json` first and stops at once when there is nothing to do.
+- **Hourly at :30**, `promote_prod_workflow.py`: checks `/api/health` first and stops at once when nothing is approved or publishing is paused.
+
+Scheduled prompts saved in Antigravity should only call these commands with `--team ginger`, and start from the latest `main`.

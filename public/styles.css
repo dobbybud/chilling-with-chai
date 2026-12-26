@@ -8828,11 +8828,10 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
   color: #be123c;
 }
 
-/* 4-step Release Pipeline Stepper */
+/* Release Pipeline Stepper */
 .admin-stepper {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 3px;
 }
 
@@ -8930,6 +8929,52 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
 .admin-muted-link:hover {
   color: var(--primary);
   text-decoration: underline;
+}
+
+.admin-pr-note,
+.admin-rel-also {
+  font-size: 0.76rem;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.admin-pr-note {
+  color: #9a3412;
+}
+
+.admin-rel-also {
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.admin-rel-also a,
+.admin-release-alert a {
+  color: var(--primary);
+}
+
+.admin-release-alert {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--ink);
+  background: rgba(249, 115, 22, 0.1);
+  border: 1px solid rgba(249, 115, 22, 0.35);
+}
+
+.admin-release-alert ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+html[data-theme="dark"] .admin-pr-note {
+  color: #fdba74;
 }
 
 /* Pending Issues Triage List */

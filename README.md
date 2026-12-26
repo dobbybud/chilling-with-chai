@@ -118,32 +118,26 @@ Production hosts the single owner-only Admin dashboard (secured via Google Sign-
 
 See [`docs/RELEASE_PROCESS.md`](./docs/RELEASE_PROCESS.md) for the complete parallel issue-fixer, Staging validation gate, surgical PR rejection, and Production promotion workflow.
 
-Staging runs on a dedicated Cloud Run service (`great-minds-staging`, backed by the isolated `gs://great-minds-party-8472-staging-data` bucket) so open PRs can be previewed and validated together across **all 8 multiplayer games** without touching Production:
+Staging runs on a dedicated Cloud Run service (`great-minds-staging`, backed by the isolated `gs://great-minds-party-8472-staging-data` bucket) so open PRs can be previewed and validated together across **every published game** without touching Production:
 
 ```bash
-python3 scripts/validate_gameplay.py --in-process      # Fast zero-socket multiplayer validation (all 8 games)
+python3 scripts/validate_gameplay.py --in-process      # Fast zero-socket multiplayer validation (all games)
 python3 scripts/validate_gameplay.py --local           # Full HTTP+SSE validation on ephemeral local server
-python3 scripts/release_pipeline.py plan-fixes         # List prioritized issues ready for parallel fixing
-python3 scripts/release_pipeline.py stage              # Combine healthy open PRs -> Staging -> validate all 8 games
-python3 scripts/release_pipeline.py reject --prs 12 --reason "..." --redeploy-staging  # Reject ONLY culprit PR(s)
-python3 scripts/release_pipeline.py promote            # Staging gate -> merge approved PRs -> Green gate -> Prod
-./scripts/deploy_staging.sh --all-open-prs             # Merge, preview & validate all healthy open PRs on Staging
-./scripts/deploy_staging.sh --prs 4,7 --skip-tests     # Preview & validate a specific subset of open PRs
+export CWC_TEAM=masala                                 # masala, ginger or cardamom
+python3 scripts/release_pipeline.py plan-fixes         # Issues this team may pick up
+python3 scripts/release_pipeline.py claim --issues 16  # Claim before starting work
+python3 scripts/release_pipeline.py stage              # Deploy every ready PR to the shared Staging site and check all games
+python3 scripts/release_pipeline.py --team ginger promote --wait  # Publish the commits Admin approved (Team Ginger only)
 ```
 
 ### Zero-Downtime Blue/Green Production Rollout (`great-minds`)
 
 Production runs on Google Cloud Run (`great-minds` in `us-central1`) with a persistent GCS bucket mounted at `/data` (`ARCADE_DATA_DIR`). Active rooms persist atomically to `/data/rooms/<CODE>.json`, and `SIGTERM` triggers a graceful flush + silent SSE reconnect so live games continue seamlessly across revision cutovers.
 
-Use [`scripts/deploy_blue_green.sh`](./scripts/deploy_blue_green.sh):
+Publishing runs through `release_pipeline.py promote`, which calls [`scripts/deploy_blue_green.sh`](./scripts/deploy_blue_green.sh). See [`docs/RELEASE_PROCESS.md`](./docs/RELEASE_PROCESS.md).
 
 ```bash
-./scripts/deploy_blue_green.sh                   # Run tests, tag Blue, stage & smoke-test Green, hand off & switch 100%
-./scripts/deploy_blue_green.sh --wait            # Wait until activeRooms == 0 (between games) before flipping traffic
-./scripts/deploy_blue_green.sh --stage-only      # Deploy & verify Green preview URL with 0% live traffic
-./scripts/deploy_blue_green.sh --promote         # Promote an already-staged Green revision to 100%
-./scripts/deploy_blue_green.sh --rollback        # Instant ~2-second rollback to Blue
-./scripts/deploy_blue_green.sh --clear-promotion # Clear queued 6 PM publish approvals on Production
+./scripts/deploy_blue_green.sh --rollback        # Instant ~2-second rollback to Blue (the only command to run by hand)
 ```
 
 Check live service health and active room counts anytime:
@@ -197,8 +191,9 @@ Players can open the **Help Me Improve** drawer from the top bar without leaving
 │   └── qr.js                   # Offline QR code generator
 ├── scripts/
 │   ├── deploy_blue_green.sh    # Zero-downtime Cloud Run Blue/Green deploy, Green Gate 3 & Gate 4 auto-rollback
-│   ├── deploy_staging.sh       # Isolated Staging preview deployment script (single branch or combined PRs)
-│   ├── release_pipeline.py     # Release orchestrator (plan-fixes, worktrees, stage, diagnose, reject, promote)
+│   ├── deploy_staging.sh       # Staging deploy step, called by release_pipeline.py stage
+│   ├── release_pipeline.py     # Release orchestrator (claims, stage, diagnose, hold, reject, promote)
+│   ├── release_support.py      # GitHub, claims, deploy locks and combined builds for the pipeline
 │   ├── validate_gameplay.py    # All-games multiplayer HTTP+SSE validation suite (auto-discovers published games)
 │   └── workflows/              # Interactive multi-agent workflow scripts (fix_and_stage, promote_prod)
 ├── .agents/                    # Checked-in workspace skills & 6 specialist agents for automated triage/QA

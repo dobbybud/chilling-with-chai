@@ -12,6 +12,7 @@ data/arcade.json
 data/starshot_verified.json
 data/promotion_approval.json
 data/staging_validation.json
+data/release_status.json
 data/rooms/
 data/*.tmp
 .worktrees/
