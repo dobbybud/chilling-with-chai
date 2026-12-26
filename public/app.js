@@ -1449,7 +1449,10 @@
     const me = getMe();
     const joinUrl = buildJoinUrl(room.code);
     const qrSvg = window.renderQRSvg ? window.renderQRSvg(joinUrl, 200) : "";
-    const canStart = room.players.length >= 2;
+    const minPlayers = room.minPlayers || 2;
+    const canStart = room.players.length >= minPlayers;
+    const startBlockReason =
+      minPlayers === 1 ? "Join as a player to start" : `Need at least ${minPlayers} players (${room.players.length}/${minPlayers})`;
     const isTriviaModeSwitch = room.template === "trivia" && Boolean(room.settings?.allowModeSwitch);
     const isTeamBlitz = room.template === "trivia" && Boolean(room.settings?.lightningMode);
     const timerOptions = isTeamBlitz
@@ -1675,7 +1678,7 @@
                    </div>
                    <div class="lobby-settings-actions">
                      <button id="btn-start-game" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"}>
-                       ${canStart ? "Start Game →" : "Need at least 2 players"}
+                       ${canStart ? "Start Game →" : startBlockReason}
                      </button>
                    </div>
                  </div>
