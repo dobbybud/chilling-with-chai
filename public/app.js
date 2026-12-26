@@ -1580,11 +1580,16 @@
                      <button id="btn-start-game" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"}>
                        ${canStart ? "Start Game →" : "Need at least 2 players"}
                      </button>
-                     <button type="button" class="btn btn-switch-game-lobby" data-open-switch-game="true">
-                       <span aria-hidden="true">🔄</span> Try Another Game
-                     </button>
+                   </div>
+                 </div>
+                 <div class="panel-card switch-game-panel">
+                   <div>
+                     <h2>Try Another Game</h2>
                      <p class="switch-game-hint">Everyone stays in room <strong>${esc(room.code)}</strong> — no QR re-scan needed.</p>
                    </div>
+                   <button type="button" class="btn btn-switch-game-lobby" data-open-switch-game="true">
+                     <span aria-hidden="true">🔄</span> Choose a Game
+                   </button>
                  </div>`
               : `<div class="panel-card lobby-waiting-card">
                    <div class="lobby-waiting-head">

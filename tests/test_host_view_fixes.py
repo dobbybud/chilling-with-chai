@@ -68,6 +68,15 @@ class TestHostViewFixesIssue49(unittest.TestCase):
         self.assertIn('html[data-theme="dark"] .btn-switch-game-pill', self.css)
         self.assertIn('html[data-theme="dark"] .btn-switch-game-lobby', self.css)
 
+    def test_switch_game_is_a_separate_panel_from_settings(self):
+        """Issue #53: Try Another Game sits in its own panel, not among the current game's settings."""
+        settings = self.js.index('<div class="lobby-settings-actions">')
+        panel = self.js.index('<div class="panel-card switch-game-panel">')
+        button = self.js.index('class="btn btn-switch-game-lobby"')
+        self.assertLess(settings, panel)
+        self.assertLess(panel, button)
+        self.assertNotIn("switch-game", self.js[settings:panel].replace('class="panel-card switch-game-panel"', ""))
+
     def test_mobile_share_actions_avoid_orphan_grid_slot(self):
         """On mobile <= 640px, Copy Join Link spans full width for a balanced layout."""
         self.assertIn(".share-link-actions #btn-copy-link", self.css)
@@ -75,8 +84,8 @@ class TestHostViewFixesIssue49(unittest.TestCase):
 
     def test_asset_cache_bust_bumped(self):
         """index.html references bumped versions for styles.css and app.js."""
-        self.assertIn('/styles.css?v=25', self.html)
-        self.assertIn('/app.js?v=27', self.html)
+        self.assertIn('/styles.css?v=26', self.html)
+        self.assertIn('/app.js?v=28', self.html)
 
 
 if __name__ == "__main__":
