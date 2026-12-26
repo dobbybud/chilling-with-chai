@@ -72,6 +72,7 @@ from server.game_logic import (
     start_round,
     submit_answer,
     submit_vote,
+    switch_room_game,
     trivia_randomize_teams,
     trivia_set_scribe,
     trivia_set_team,
@@ -1265,6 +1266,50 @@ def handle_action(data: Dict, user: Optional[Dict] = None) -> Tuple[int, Dict]:
             broadcast_room(room, event="game_reset")
             return 200, {"ok": True}
 
+        if action_type == "switch_game":
+            if client_id != room["hostId"]:
+                return 403, {"type": "error", "message": "Only the host can switch games."}
+            game_id = str(data.get("gameId") or "").strip()
+            if not game_id:
+                return 400, {"type": "error", "message": "Select a game to switch to."}
+            game_record = store.get_game(game_id)
+            if not game_record or not game_record.get("published"):
+                return 404, {"type": "error", "message": "Game not found or not published."}
+            game_config = game_record.get("live")
+            if not game_config:
+                return 404, {"type": "error", "message": "Game configuration not available."}
+            prev_game_id = str(room.get("gameId") or "")
+            if not room.get("isPreview"):
+                store.record_funnel_event(
+                    "replay",
+                    attribution=room.get("attribution"),
+                    game_id=game_id,
+                )
+                store.record_game_activity(
+                    game_id,
+                    rooms=1,
+                    players=len(room.get("players") or []),
+                )
+            room["_funnelCompleted"] = False
+            switch_room_game(room, game_config)
+            room_snapshots.mark_dirty(room.get("code") or code)
+            broadcast_room(
+                room,
+                event="game_switched",
+                payload={
+                    "gameId": game_id,
+                    "gameTitle": room.get("gameTitle"),
+                    "fromGameId": prev_game_id,
+                },
+            )
+            return 200, {
+                "ok": True,
+                "type": "game_switched",
+                "code": room.get("code") or code,
+                "gameId": game_id,
+                "room": serialize_room_for_client(room, client_id),
+            }
+
     return 400, {"type": "error", "message": f"Unknown action: {action_type}"}
 
 
@@ -2296,6 +2341,20 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 return
             store.record_game_activity(gid, rooms=1, players=1)
             self._send_json(200, {"ok": True})
+            return
+
+        # --- Room switch-game REST endpoint (keep everyone in room) ---
+        switch_match = re.match(r"^/api/rooms/([A-Za-z0-9]{2,8})/switch-game$", pathname)
+        if switch_match:
+            client_ip = self._client_ip()
+            if not self._check_rate_limit("action", client_ip, 1800, 60, strike=False):
+                return
+            room_code = switch_match.group(1).upper()
+            payload = dict(body)
+            payload["type"] = "switch_game"
+            payload["code"] = room_code
+            status, resp = handle_action(payload, user=self._current_user())
+            self._send_json(status, resp)
             return
 
         # --- Room actions ---

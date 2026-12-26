@@ -363,6 +363,14 @@
       launchConfetti(90);
     }
     if (eventName === "scored") window.soundFX.scored();
+    if (eventName === "game_switched") {
+      state.draftAnswer = "";
+      state.selectedGroupId = null;
+      state.lastTickSec = null;
+      closeSwitchGameModal();
+      window.soundFX.join();
+      showToast(`Switched to ${room.gameTitle || "new game"}! Everyone is still in.`);
+    }
     if (eventName === "game_finished") {
       window.soundFX.win();
       launchConfetti(180);
@@ -1570,6 +1578,9 @@
                    <button id="btn-start-game" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"}>
                      ${canStart ? "Start Game →" : "Need at least 2 players"}
                    </button>
+                   <button type="button" class="btn btn-ghost btn-sm btn-switch-game-lobby" data-open-switch-game="true">
+                     🔄 Try Another Game
+                   </button>
                  </div>`
               : `<div class="panel-card lobby-waiting-card">
                    <div class="lobby-waiting-head">
@@ -2191,6 +2202,7 @@
     const modalOpen =
       !document.getElementById("rules-modal")?.classList.contains("hidden") ||
       !document.getElementById("rename-modal")?.classList.contains("hidden") ||
+      !document.getElementById("switch-game-modal")?.classList.contains("hidden") ||
       window.ChaiFeedback?.isDrawerOpen?.();
     if (modalOpen) return;
 
@@ -2539,7 +2551,7 @@
         ${renderLeaderboard(room)}
         <div class="host-controls">
           <button id="btn-replay-confetti" class="btn btn-ghost">🎉 Celebrate</button>
-          ${room.isHost ? `<button id="btn-play-again" class="btn btn-gold btn-lg">Play Again</button>` : ""}
+          ${room.isHost ? `<button type="button" id="btn-switch-game" class="btn btn-teal" data-open-switch-game="true">🔄 Try Another Game</button><button id="btn-play-again" class="btn btn-gold btn-lg">Play Again</button>` : ""}
         </div>
       </section>
     `;
@@ -2616,6 +2628,7 @@
               ${
                 room.isHost
                   ? `<button id="cn-shuffle-btn" class="btn btn-ghost btn-sm">🔀 Shuffle Teams</button>
+                     <button type="button" class="btn btn-ghost btn-sm" data-open-switch-game="true">🔄 Try Another Game</button>
                      <button id="cn-start-btn" class="btn btn-gold btn-lg" ${canStart ? "" : "disabled"} title="${esc(startBlockReason || "Start Codenames")}">
                        ${canStart ? "Start Game →" : esc(startBlockReason)}
                      </button>`
@@ -2776,7 +2789,8 @@
              ${
                room.isHost
                  ? `<button id="cn-new-board" class="btn btn-gold btn-sm">New Board →</button>
-                    <button id="cn-back-lobby" class="btn btn-ghost btn-sm">Teams Lobby</button>`
+                    <button id="cn-back-lobby" class="btn btn-ghost btn-sm">Teams Lobby</button>
+                    <button type="button" class="btn btn-teal btn-sm" data-open-switch-game="true">🔄 Try Another Game</button>`
                  : `<span class="pill pill-round">Waiting for host...</span>`
              }
            </div>
@@ -4618,6 +4632,25 @@
       }
     });
 
+    const switchGameModal = document.getElementById("switch-game-modal");
+    const switchGameList = document.getElementById("switch-game-list");
+    switchGameModal?.querySelectorAll("[data-close-switch-game]").forEach((el) =>
+      el.addEventListener("click", () => closeSwitchGameModal())
+    );
+    document.addEventListener("click", (e) => {
+      const openBtn = e.target.closest?.("[data-open-switch-game]");
+      if (openBtn) {
+        e.preventDefault();
+        openSwitchGameModal();
+        return;
+      }
+      const pickBtn = e.target.closest?.("[data-switch-game-id]");
+      if (pickBtn) {
+        const gameId = pickBtn.getAttribute("data-switch-game-id");
+        if (gameId) submitSwitchGame(gameId, pickBtn);
+      }
+    });
+
     document.getElementById("btn-theme")?.addEventListener("click", () => {
       applyTheme(state.theme === "dark" ? "light" : "dark", true);
     });
@@ -4653,8 +4686,75 @@
       if (e.key === "Escape") {
         rulesModal?.classList.add("hidden");
         renameModal?.classList.add("hidden");
+        closeSwitchGameModal();
       }
     });
+  }
+
+  function closeSwitchGameModal() {
+    document.getElementById("switch-game-modal")?.classList.add("hidden");
+  }
+
+  async function openSwitchGameModal() {
+    if (!state.room || !state.room.isHost) return;
+    const modal = document.getElementById("switch-game-modal");
+    const listEl = document.getElementById("switch-game-list");
+    if (!modal || !listEl) return;
+
+    modal.classList.remove("hidden");
+    if (!state.arcadeGames || state.arcadeGames.length === 0) {
+      listEl.innerHTML = `<div class="switch-game-empty">Loading games…</div>`;
+      await loadArcadeGames();
+    }
+    const currentId = state.room.gameId || "";
+    const games = (state.arcadeGames || []).filter(
+      (g) => g.id !== currentId && g.template && g.template !== "bubble-pop"
+    );
+    if (!games.length) {
+      listEl.innerHTML = `<div class="switch-game-empty">No other multiplayer games are available right now.</div>`;
+      return;
+    }
+    listEl.innerHTML = games
+      .map(
+        (g) => `
+          <button type="button" class="switch-game-card" data-switch-game-id="${esc(g.id)}">
+            <span class="switch-game-icon" aria-hidden="true">${esc(g.icon || "🎮")}</span>
+            <span class="switch-game-meta">
+              <span class="switch-game-name">${esc(g.title)}</span>
+              <span class="switch-game-tagline">${esc(g.tagline || "")}</span>
+              <span class="switch-game-cap">Up to ${esc(g.maxPlayers || 40)} players</span>
+            </span>
+          </button>
+        `
+      )
+      .join("");
+  }
+
+  async function submitSwitchGame(gameId, btnEl) {
+    if (!state.roomCode || !state.clientId) return;
+    const listEl = document.getElementById("switch-game-list");
+    listEl?.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      const { ok, data } = await apiFetch(
+        `/api/rooms/${encodeURIComponent(state.roomCode)}/switch-game`,
+        {
+          method: "POST",
+          body: JSON.stringify({ clientId: state.clientId, gameId }),
+        }
+      );
+      if (!ok) {
+        showToast(data?.message || data?.error || "Could not switch game.", true);
+        listEl?.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+        return;
+      }
+      closeSwitchGameModal();
+      if (data && data.room) {
+        applyRoomState(data.room, "game_switched");
+      }
+    } catch {
+      showToast("Connection hiccup — could not switch game.", true);
+      listEl?.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    }
   }
 
   const ATTRIBUTION_STORAGE_KEY = "chai_attribution_v1";
