@@ -1,0 +1,58 @@
+name: Deploy Staging
+
+# Runs the shared `stage` command on GitHub, so no team needs its own computer or a Google Cloud key.
+# Start it from the Actions tab, or: gh api -X POST repos/OWNER/REPO/actions/workflows/stage.yml/dispatches
+# with {"ref": "main", "inputs": {"team": "masala"}}.
+#
+# Google Cloud only accepts this file on `main`, and the account it signs in as can only change Staging.
+on:
+  workflow_dispatch:
+    inputs:
+      team:
+        description: Team that is deploying
+        type: choice
+        options: [masala, ginger, cardamom]
+        default: masala
+
+permissions:
+  contents: read
+  id-token: write # signs in to Google Cloud without a stored key
+  issues: write # tells authors why a PR was left out
+  pull-requests: write
+
+concurrency:
+  group: staging
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      IMAGE_HOST: us-central1-docker.pkg.dev
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: great-minds-party-8472
+          workload_identity_provider: projects/357576762111/locations/global/workloadIdentityPools/github/providers/stage-workflow
+          service_account: staging-deployer@great-minds-party-8472.iam.gserviceaccount.com
+      - name: Deploy
+        env:
+          CWC_TEAM: ${{ inputs.team }}
+          GH_TOKEN: ${{ github.token }}
+          STAGING_IMAGE: ${{ env.IMAGE_HOST }}/great-minds-party-8472/staging/chilling-with-chai
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gcloud auth configure-docker "$IMAGE_HOST" --quiet
+          code=0
+          python3 scripts/release_pipeline.py stage || code=$?
+          if [[ "$code" == 3 ]]; then
+            echo "::notice::Staging is busy. Nothing was deployed. Try again later."
+            exit 0
+          fi
+          exit "$code"

@@ -61,6 +61,8 @@ python3 scripts/validate_gameplay.py --in-process
 python3 scripts/release_pipeline.py stage
 ```
 
+A team without its own Google Cloud access starts the same command on GitHub: **Actions, Deploy Staging, Run workflow** (`.github/workflows/stage.yml`).
+
 One command for every team. It takes the Staging lock, merges the exact latest commit of every ready PR onto `main`, runs the tests, deploys, and checks all published games with the checks from the deployed code.
 
 - **Left out, with a comment saying why:** PRs without a claimed issue, PRs that conflict with an older one, and outside contributors' commits Admin has not allowed. Drafts and PRs labeled `release-rejected` or `do-not-stage` are left out silently.
@@ -120,6 +122,8 @@ The same release is never retried automatically.
 ## Access
 
 - **Builders:** GitHub write access, and deploy rights to the Staging service and bucket only.
+- **Deploy Staging workflow:** signs in without a stored key as `staging-deployer`, which can only change the Staging service, its bucket and its image repository. Google Cloud accepts it only from that workflow file on `main`.
+- **Staging runs as its own account** (`great-minds-staging-runner`) with its own session secret and invite code, so code under review cannot reach Production's data or sign an approval.
 - **Publisher:** also Production deploy rights, and permission to push to `main`.
 - **Production's `GITHUB_TOKEN`:** `Issues` and `Pull requests` read and write, plus optional `Contents` read and write to delete rejected `fix/` branches.
 
