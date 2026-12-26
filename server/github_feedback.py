@@ -30,6 +30,7 @@ from server.claims import (
     declared_issue_numbers,
     issue_claim,
     linked_issue_numbers,
+    pr_association,
     staging_verification,
 )
 from server.security import check_kids_friendly, sanitize_creator_input
@@ -991,7 +992,7 @@ class GitHubFeedbackService:
                         "updatedAt": str(raw.get("updated_at") or "").strip(),
                         "labels": labels[:6],
                         "author": str((raw.get("user") or {}).get("login") or "").strip()[:80],
-                        "authorAssociation": str(raw.get("author_association") or "").strip()[:40],
+                        "authorAssociation": pr_association(raw)[:40],
                         **_pr_issue_fields(branch_ref, pr_title, raw_body),
                     }
                 )
@@ -1091,7 +1092,7 @@ class GitHubFeedbackService:
                         "updatedAt": str(raw.get("updated_at") or "").strip(),
                         "labels": labels[:6],
                         "author": str((raw.get("user") or {}).get("login") or "").strip()[:80],
-                        "authorAssociation": str(raw.get("author_association") or "").strip()[:40],
+                        "authorAssociation": pr_association(raw)[:40],
                         **_pr_issue_fields(branch_ref, pr_title, raw_body),
                     }
                 )
@@ -1481,7 +1482,7 @@ class GitHubFeedbackService:
                 issue_nums = [fallback_issue]
 
         # A contributor's PR stays open so they can push a fix to it. Builders open a new PR.
-        association = str(pr_data.get("author_association") or "").upper()
+        association = pr_association(pr_data).upper()
         if association and association not in WRITE_ASSOCIATIONS:
             close_pr = False
         pr_sha = str(head.get("sha") or "").strip().lower()

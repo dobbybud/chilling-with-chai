@@ -9,10 +9,12 @@ Architecture and the New Game Blueprint: [`docs/DESIGN.md`](./DESIGN.md). Contri
 | Who | Does |
 | --- | --- |
 | **Admin** (repository owner) | Prioritizes issues, reviews what an agent has validated on Staging, approves or sends back, resumes publishing after a failure |
-| **Team Masala** (Claude) | Fixes issues, deploys Staging |
-| **Team Ginger** (Antigravity) | Fixes issues, deploys Staging, and is the only **Publisher** |
+| **Team Masala** | Fixes issues, deploys Staging |
+| **Team Ginger** | Fixes issues, deploys Staging, and is the only **Publisher** |
 | **Team Cardamom** (open place) | Fixes issues, deploys Staging |
 | **Contributors** | Claim an issue with `/claim`, open a PR |
+
+Teams show up only by their names. `release_pipeline.py` runs `claim`, `pause`, `resume`, `release-claim`, `open-issue`, `open-pr` and `verify` in a GitHub workflow (`.github/workflows/team.yml`), so issues, PRs and comments come from `github-actions` whichever agent did the work. Commits use the team's name as author. Commits, PRs, issues and comments carry no tool names, tool links or co-author lines.
 
 Each team sets its name once: `export CWC_TEAM=masala` (or `ginger`, `cardamom`).
 
@@ -49,6 +51,12 @@ python3 scripts/release_pipeline.py release-claim --issues 16   # dropped for go
 - Contributors use `/claim` and `/unclaim` comments (`.github/workflows/claim.yml`).
 
 ## 2. Open a PR
+
+```bash
+git config user.name "Team Masala"                                        # your team's name
+git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+python3 scripts/release_pipeline.py open-pr --head fix/issue-16 --title "..." --body-file pr.md
+```
 
 Every PR, including docs, scripts and reverts, has `Fixes #N` for one to three issues, all claimed by whoever opened it. Do not change the `?v=` numbers in `public/index.html`: the server sets them from each file's content. Run the local checks first:
 
@@ -143,9 +151,9 @@ The same release is never retried automatically.
 - **Publisher:** also Production deploy rights, and permission to push to `main`.
 - **Production's `GITHUB_TOKEN`:** `Issues` and `Pull requests` read and write, plus optional `Contents` read and write to delete rejected `fix/` branches.
 
-## Antigravity schedule
+## Team Ginger schedule
 
 - **Hourly at :00**, `fix_and_stage_workflow.py`: checks `status --json` first and stops at once when there is nothing to do.
 - **Hourly at :30**, `promote_prod_workflow.py`: checks `/api/health` first and stops at once when nothing is approved or publishing is paused.
 
-Scheduled prompts saved in Antigravity should only call these commands with `--team ginger`, and start from the latest `main`.
+Its scheduled prompts should only call these commands with `--team ginger`, and start from the latest `main`.

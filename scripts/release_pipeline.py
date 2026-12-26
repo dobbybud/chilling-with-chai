@@ -6,6 +6,7 @@
   stage                 Deploy every ready PR to Staging together and validate it
   validate              Run the multiplayer gameplay checks and optionally upload the receipt
   diagnose              Find which PR broke a check (`--isolate` tests main and each suspect alone)
+  open-issue, open-pr   Open an issue, or a PR for issues this team claimed
   verify                Record whether PRs on Staging do what their issue asked for
   hold                  Leave one commit of a PR out of Staging and tell its author why
   reject                Send PRs back for rework
@@ -27,6 +28,7 @@ import re
 import sys
 import tempfile
 import time
+import uuid
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -480,7 +482,11 @@ def cmd_prepare_worktrees(args: argparse.Namespace) -> int:
             print(f"ℹ️  Keeping existing worktree {wt_path}", file=sys.stderr)
             prepared.append({"number": num, "branch": item["branch"], "worktree": str(wt_path), "title": item["title"]})
             continue
-        ok, message = support.claim_issue(args.repo, num, owner, item["branch"])
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            ok, message = support.claim_issue(args.repo, num, owner, item["branch"])
+        else:
+            code, message = _on_github(args.repo, owner, "claim", [f"--issues={num}", f"--branch={item['branch']}"])
+            ok = code == 0
         print(message, file=sys.stderr)
         if not ok:
             continue
@@ -743,6 +749,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print("\n".join(f"  PR #{p['number']} for {p['issues']}: {p['title']}" for p in waiting) or "No PRs are waiting for validation.")
         return 0
     team, notes = _need_owner(args), args.notes.strip()
+    if team not in TEAMS:
+        raise PipelineError(f"Only a team can record a validation: {', '.join(TEAMS)}")
     if args.passed == args.failed or len(notes) < 20:
         raise PipelineError("verify needs --passed or --failed, and --notes saying what you tried and what you saw")
     numbers = _parse_int_list(args.prs)
@@ -750,26 +758,30 @@ def cmd_verify(args: argparse.Namespace) -> int:
     missing = [n for n in numbers if n not in found]
     if missing:
         raise PipelineError(f"These PRs are not waiting for validation on Staging: {missing}")
+    result = "passed" if args.passed else "failed"
     for num in numbers:
         pr = found[num]
-        if args.passed:
-            support.add_comment(
-                args.repo, num,
-                f"<!-- staging-verified:{pr['sha']} -->\n### Validated on Staging by {TEAMS.get(team, team)}\n\n{notes}",
-            )
-            print(f"✅ PR #{num} is ready for Admin to review")
-            continue
-        again = any(VERIFY_FAILED_MARK in str(c.get("body") or "") for c in support.list_comments(args.repo, num))
-        support.add_comment(
-            args.repo, num,
-            f"<!-- staging-hold:{pr['sha']} -->\n{VERIFY_FAILED_MARK}\n### Does not do what the issue asked for yet\n\n{notes}\n\n"
-            f"Commit `{pr['sha'][:7]}` stays out of Staging. Push a fix to this PR and it is checked again.",
-        )
-        if again:
-            for issue in pr["issues"]:
-                support.add_labels(args.repo, issue, [NEEDS_HUMAN_LABEL])
-        print(f"↩️  PR #{num} goes back to its team" + (" and Admin, because it failed twice" if again else ""))
+        if args.sha and args.sha != pr["sha"]:
+            raise PipelineError(f"PR #{num} changed while it was validated. Validate the new commit")
+        _post_verification(args.repo, pr, team, result, notes)
+        print(f"✅ PR #{num} is ready for Admin to review" if args.passed else f"↩️  PR #{num} goes back to its team")
     return 0
+
+
+def _post_verification(repo: str, pr: Dict[str, Any], team: str, result: str, notes: str) -> None:
+    num, sha, notes = pr["number"], pr["sha"], notes.replace("<!--", "")
+    if result == "passed":
+        body = f"<!-- staging-verified:{sha} -->\n### Validated on Staging by {TEAMS[team]}\n\n{notes}"
+    else:
+        body = (
+            f"<!-- staging-hold:{sha} -->\n{VERIFY_FAILED_MARK}\n### Does not do what the issue asked for yet\n\n"
+            f"Checked by {TEAMS[team]}.\n\n{notes}\n\n"
+            f"Commit `{sha[:7]}` stays out of Staging. Push a fix to this PR and it is checked again."
+        )
+        if any(VERIFY_FAILED_MARK in str(c.get("body") or "") for c in support.list_comments(repo, num)):
+            for issue in pr["issues"]:
+                support.add_labels(repo, issue, [NEEDS_HUMAN_LABEL])
+    support.add_comment(repo, num, body)
 
 
 def cmd_reject(args: argparse.Namespace) -> int:
@@ -1190,8 +1202,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--passed", action="store_true")
     p_ver.add_argument("--failed", action="store_true")
     p_ver.add_argument("--notes", default="", help="What you tried on Staging and what you saw")
+    p_ver.add_argument("--sha", default="", help="Record the result only if this is still the commit on Staging")
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=cmd_verify)
+
+    p_issue = sub.add_parser("open-issue", help="Open an issue")
+    p_issue.add_argument("--labels", default="")
+    p_issue.set_defaults(func=cmd_open_issue)
+    p_pr = sub.add_parser("open-pr", help="Open a PR to main for issues this team claimed")
+    p_pr.add_argument("--head", required=True, help="The pushed branch")
+    p_pr.add_argument("--draft", action="store_true")
+    p_pr.set_defaults(func=cmd_open_pr)
+    for p in (p_issue, p_pr):
+        p.add_argument("--title", required=True)
+        p.add_argument("--body", default="")
+        p.add_argument("--body-file", default="")
+
+    p_on = sub.add_parser("on-github", help="Only for the Team action workflow")
+    p_on.set_defaults(func=cmd_on_github)
 
     p_rej = sub.add_parser("reject", help="Send your own PRs back for rework")
     p_rej.add_argument("--prs", required=True)
@@ -1218,9 +1246,108 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# These change issues, PRs or comments. They run in the Team action workflow, so the result looks the
+# same whichever agent did the work.
+GITHUB_COMMANDS = ("claim", "pause", "resume", "release-claim", "verify", "open-issue", "open-pr")
+_OUTPUT_START, _OUTPUT_END = "--- output ---", "--- end of output ---"
+
+
+def _runs_on_github(args: argparse.Namespace) -> bool:
+    if os.environ.get("GITHUB_ACTIONS") == "true" or args.command not in GITHUB_COMMANDS:
+        return False
+    if args.command == "verify" and not args.prs:
+        return False  # only lists what is waiting
+    return not getattr(args, "as_admin", False) and not getattr(args, "as_person", False)
+
+
+def _on_github(repo: str, team: str, command: str, command_args: Sequence[str]) -> Tuple[int, str]:
+    """Run a command in the Team action workflow and wait for it. Returns its exit code and output."""
+    run_id = uuid.uuid4().hex[:12]
+    support.gh_api(
+        f"repos/{repo}/actions/workflows/team.yml/dispatches", "POST",
+        {"ref": "main", "inputs": {"team": team, "command": command, "args": json.dumps(list(command_args)), "id": run_id}},
+    )
+    for _ in range(60):
+        time.sleep(3)
+        runs = (support.gh_api(f"repos/{repo}/actions/workflows/team.yml/runs?per_page=30") or {}).get("workflow_runs") or []
+        found = next((r for r in runs if f"[{run_id}]" in str(r.get("display_title"))), None)
+        if found and found["status"] == "completed":
+            job = support.gh_api(f"repos/{repo}/actions/runs/{found['id']}/jobs")["jobs"][0]["id"]
+            log = _run(["gh", "api", f"repos/{repo}/actions/jobs/{job}/logs"], check=False, capture=True).stdout or ""
+            lines = [line.partition("Z ")[2] for line in log.splitlines()]
+            if _OUTPUT_START in lines and _OUTPUT_END in lines:
+                lines = lines[lines.index(_OUTPUT_START) + 1 : lines.index(_OUTPUT_END)]
+            else:
+                lines = [f"See {found.get('html_url')}"]
+            return (0 if found["conclusion"] == "success" else 1), "\n".join(lines)
+    raise PipelineError(f"The {command} run did not finish in time. Look at the Team action runs in GitHub Actions before you try again")
+
+
+def cmd_on_github(args: argparse.Namespace) -> int:
+    """What the Team action workflow runs."""
+    command, command_args = os.environ.get("COMMAND", ""), json.loads(os.environ.get("ARGS") or "[]")
+    if os.environ.get("GITHUB_ACTIONS") != "true" or command not in GITHUB_COMMANDS or _need_owner(args) not in TEAMS:
+        raise PipelineError("Only the Team action workflow uses this command")
+    if any(str(a).startswith("--a") for a in command_args):  # also catches shortened names
+        raise PipelineError("Admin's options are not available here")
+    print(_OUTPUT_START, flush=True)
+    try:
+        with contextlib.redirect_stderr(sys.stdout):
+            return main(["--repo", args.repo, "--team", args.team, command, *map(str, command_args)])
+    finally:
+        print(_OUTPUT_END, flush=True)
+
+
+# Credits that tools add on their own, such as "Generated with [Tool](link)" and co-author lines.
+_CREDIT_RE = re.compile(r"^[\W_]*(?:generated (?:by|with) \[.*|co-authored-by:.*)$\n?", re.I | re.M)
+
+
+def _public_text(args: argparse.Namespace) -> str:
+    text = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else args.body
+    text = re.sub(r"\n---\s*\Z", "", _CREDIT_RE.sub("", text).rstrip()).rstrip()
+    if not args.title.strip() or len(text) < 20:
+        raise PipelineError("Give a --title and a --body or --body-file that explains it")
+    return text + "\n"
+
+
+def cmd_open_issue(args: argparse.Namespace) -> int:
+    issue = support.gh_api(
+        f"repos/{args.repo}/issues", "POST",
+        {"title": args.title.strip(), "body": _public_text(args), "labels": [x.strip() for x in args.labels.split(",") if x.strip()]},
+    )
+    print(f"Opened issue #{issue['number']}: {issue.get('html_url')}")
+    return 0
+
+
+def cmd_open_pr(args: argparse.Namespace) -> int:
+    owner, body = _need_owner(args), _public_text(args)
+    issues = {int(i["number"]): i for i in support.list_open_issues(args.repo)}
+    claims = {n: issue_claim(i.get("labels"), i.get("assignees") or []) for n, i in issues.items()}
+    holder, problems = pr_claim_problems(declared_issue_numbers(args.title, body), claims, owner, "MEMBER")
+    if problems or holder != owner:
+        raise PipelineError("; ".join(problems) or f"its issues are claimed by {holder}, not by {owner}")
+    pr = support.gh_api(
+        f"repos/{args.repo}/pulls", "POST",
+        {"title": args.title.strip(), "body": body, "head": args.head, "base": "main", "draft": args.draft},
+    )
+    print(f"Opened PR #{pr['number']}: {pr.get('html_url')}")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     try:
+        if _runs_on_github(args):
+            command_args = argv[argv.index(args.command) + 1 :]
+            if getattr(args, "body_file", ""):
+                command_args = [f"--title={args.title}", f"--body={_public_text(args)}"] + (
+                    [f"--labels={args.labels}"] if args.command == "open-issue"
+                    else [f"--head={args.head}"] + (["--draft"] if args.draft else [])
+                )
+            code, output = _on_github(args.repo, _need_owner(args), args.command, command_args)
+            print(output)
+            return code
         return int(args.func(args))
     except LockBusy as exc:
         print(f"⏳ {exc}", file=sys.stderr)

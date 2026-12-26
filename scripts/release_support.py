@@ -33,7 +33,9 @@ from server.claims import (  # noqa: E402
     declared_issue_numbers,
     issue_claim,
     label_names,
+    pr_association,
     pr_claim_problems,
+    staging_marks,
 )
 
 PROJECT = "great-minds-party-8472"
@@ -47,7 +49,6 @@ LOCK_TTL_SECONDS = 2 * 60 * 60
 EXCLUDED_STAGE_LABELS = {"release-rejected", "do-not-stage"}
 
 _ALLOW_RE = re.compile(r"^/allow-staging\s+([0-9a-f]{40})\s*$", re.I | re.M)
-_HOLD_RE = re.compile(r"<!--\s*staging-hold:([0-9a-f]{40})\s*-->", re.I)
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -126,7 +127,7 @@ def normalize_pr(raw: Dict[str, Any], repo: str) -> Dict[str, Any]:
         "sameRepo": str((head.get("repo") or {}).get("full_name") or "").lower() == repo.lower(),
         "baseRefName": str((raw.get("base") or {}).get("ref") or ""),
         "author": {"login": str((raw.get("user") or {}).get("login") or "")},
-        "authorAssociation": str(raw.get("author_association") or ""),
+        "authorAssociation": pr_association(raw),
         "isDraft": bool(raw.get("draft")),
         "state": str(raw.get("state") or ""),
         "merged": bool(raw.get("merged") or raw.get("merged_at")),
@@ -331,9 +332,7 @@ def screen_prs(
         elif problems:
             skip("claim", problems, notify=True)
         elif any(
-            sha.lower() in {m.lower() for m in _HOLD_RE.findall(str(c.get("body") or ""))}
-            for c in comments
-            if str(c.get("author_association") or "").upper() in WRITE_ASSOCIATIONS
+            ("hold", sha.lower()) in staging_marks(c) for c in comments
         ):
             skip("hold", ["this commit failed a check. A new commit makes it eligible again"])
         elif pr["authorAssociation"].upper() not in WRITE_ASSOCIATIONS and not any(

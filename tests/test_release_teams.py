@@ -21,7 +21,7 @@ import server.app as app_mod
 from scripts import release_pipeline as pipeline
 from scripts import release_support as support
 from scripts import validate_gameplay
-from server.claims import declared_issue_numbers, issue_claim, linked_issue_numbers, pr_claim_problems, staging_verification
+from server.claims import declared_issue_numbers, issue_claim, linked_issue_numbers, pr_association, pr_claim_problems, staging_verification
 from server.github_feedback import GitHubFeedbackService
 from server.store import ArcadeStore
 
@@ -136,6 +136,9 @@ class FakeServicesCase(unittest.TestCase):
             p = patch.object(support, target, value)
             p.start()
             self.addCleanup(p.stop)
+        on_github = patch.dict(os.environ, {"GITHUB_ACTIONS": "true"})  # run team commands here, not in a workflow
+        on_github.start()
+        self.addCleanup(on_github.stop)
 
     def cli(self, *argv, team="masala"):
         out, err = io.StringIO(), io.StringIO()
@@ -302,8 +305,101 @@ class TestStagingSelection(FakeServicesCase):
             health["gameplayValidation"]["stale"] = True
             self.assertIn("No PRs", self.cli("verify")[1])
             health["gameplayValidation"]["stale"] = False
-            self.assertEqual(self.cli("--team", "masala", "verify", "--prs", "9", "--passed", "--notes", notes)[0], 0)
-            self.assertIn(f"staging-verified:{SHA_C}", self.svc.comments[9][-1]["body"])
+            old = self.cli("--team", "masala", "verify", "--prs", "9", "--sha", SHA_A, "--passed", "--notes", notes)
+            self.assertIn("changed while it was validated", old[1])
+            hidden = notes + f" <!-- staging-hold:{SHA_C} -->"
+            self.assertEqual(self.cli("--team", "masala", "verify", "--prs", "9", "--passed", "--notes", hidden)[0], 0)
+            self.assertEqual(staging_verification(self.svc.comments[9], SHA_C)["state"], "passed")
+
+    def on_github(self):
+        """Undo setUp's stand-in for being on GitHub, and let a dispatch run the workflow's own command."""
+        local = patch.dict(os.environ, {"GITHUB_ACTIONS": ""})
+        runs, logs, real_api, real_run = [], {}, self.svc.gh_api, self.svc.run
+
+        def api(path, method="GET", payload=None):
+            if path.endswith("/dispatches"):
+                sent, out = payload["inputs"], io.StringIO()
+                env = {"GITHUB_ACTIONS": "true", "COMMAND": sent["command"], "ARGS": sent["args"]}
+                with patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+                    code = pipeline.main(["--repo", REPO, "--team", sent["team"], "on-github"])
+                logs[len(runs)] = "".join(f"2026-01-01T00:00:00.1Z {line}\n" for line in out.getvalue().splitlines())
+                runs.insert(0, {
+                    "id": len(runs), "display_title": f"x [{sent['id']}]", "status": "completed",
+                    "conclusion": "failure" if code else "success", "html_url": "url",
+                })
+                return None
+            if path.endswith("/team.yml/runs?per_page=30"):
+                return {"workflow_runs": runs}
+            if path.endswith("/jobs"):
+                return {"jobs": [{"id": path.split("/")[-2]}]}
+            return real_api(path, method, payload)
+
+        def run(cmd, **kwargs):
+            if cmd[-1].endswith("/logs"):
+                return subprocess.CompletedProcess(cmd, 0, logs[int(cmd[-1].split("/")[-2])], "")
+            return real_run(cmd, **kwargs)
+
+        for target in (local, patch.object(support, "gh_api", api), patch.object(support, "run", run), patch.object(pipeline.time, "sleep", lambda _s: None)):
+            target.start()
+            self.addCleanup(target.stop)
+        return runs
+
+    def test_team_commands_run_on_github_and_report_back(self):
+        self.svc.issues = {1: make_issue(1, "P0"), 2: make_issue(2, "claimed:ginger")}
+        runs = self.on_github()
+        self.assertEqual(self.cli("claim", "--issues", "1"), (0, "✅ Claimed issue #1.\n"))
+        self.assertEqual(len(runs), 1)
+        code, out = self.cli("claim", "--issues", "2")
+        self.assertEqual(code, 1)
+        self.assertIn("held by Team Ginger", out)
+        self.cli("plan-fixes")
+        self.assertEqual(len(runs), 2)
+
+    def test_admin_options_and_other_commands_are_refused_on_github(self):
+        self.svc.issues = {1: make_issue(1, "claimed:ginger")}
+        for command, args in (("release-claim", ["--issues", "1", "--as-admin"]), ("release-claim", ["--issues", "1", "--as"]), ("promote", [])):
+            with patch.dict(os.environ, {"COMMAND": command, "ARGS": json.dumps(args)}):
+                self.assertEqual(self.cli("on-github")[0], 1)
+        self.assertEqual(self.labels(1), ["claimed:ginger"])
+
+    def test_open_pr_needs_the_claim_and_drops_tool_credits(self):
+        self.svc.issues = {1: make_issue(1, "claimed:masala"), 2: make_issue(2, "claimed:ginger")}
+        body = "Makes the score readable.\n\nFixes #{}\n\n---\n_Generated by [Tool](https://tool.test)_\n"
+        self.assertEqual(self.cli("open-pr", "--head", "fix/issue-2", "--title", "Score", "--body", body.format(2))[0], 1)
+        sent = []
+
+        def api(path, method="GET", payload=None):
+            if method == "POST" and path.endswith("/pulls"):
+                sent.append(payload)
+                return {"number": 9, "html_url": "url"}
+            return self.svc.gh_api(path, method, payload)
+
+        with patch.object(support, "gh_api", api):
+            self.assertEqual(self.cli("open-pr", "--head", "fix/issue-1", "--title", "Score", "--body", body.format(1))[0], 0)
+        self.assertEqual(sent[0]["body"], "Makes the score readable.\n\nFixes #1\n")
+
+    def test_prs_from_our_workflow_count_as_ours_only_from_this_repository(self):
+        def association(head, login="github-actions[bot]"):
+            return pr_association({
+                "user": {"login": login}, "author_association": "NONE",
+                "head": {"repo": {"full_name": head}}, "base": {"repo": {"full_name": REPO}},
+            })
+
+        self.assertEqual(association(REPO), "MEMBER")
+        self.assertEqual(association("someone/repo"), "NONE")
+        self.assertEqual(association(REPO, login="someone"), "NONE")
+
+    def test_workflow_comments_count_only_with_the_mark_at_the_start(self):
+        def state(body, login="github-actions[bot]"):
+            comment = {"body": body, "author_association": "NONE", "user": {"login": login}}
+            return staging_verification([comment], SHA_A).get("state")
+
+        mark = f"<!-- staging-verified:{SHA_A} -->"
+        self.assertEqual(state(mark + "\nFine"), "passed")
+        self.assertEqual(state(f"<!-- staging-hold:{SHA_A} -->\n{mark}"), "failed")
+        self.assertIsNone(state(f"It conflicts in {mark}"))
+        self.assertIsNone(state(mark, login="github-actions"))
+        self.assertIsNone(state(mark, login="someone"))
 
     def test_author_is_told_once(self):
         self.svc.prs[9] = make_pr(9, body="")
@@ -637,9 +733,14 @@ class TestDeployScripts(unittest.TestCase):
         self.stub("docker", 'echo "docker $*" >> "$LOG"\n')
         image = f"registry.test/staging/app:{self.sha}"
         code, log, out = self.script(
-            "deploy_staging.sh", "--source", str(self.source), "--skip-tests", STAGING_IMAGE="registry.test/staging/app",
+            "deploy_staging.sh", "--source", str(self.source), STAGING_IMAGE="registry.test/staging/app",
         )
         self.assertEqual(code, 0, out)
+        # Code from the PRs only runs in containers that cannot see the logins.
+        runs = [line for line in log.splitlines() if line.startswith("docker run ")]
+        self.assertEqual(["unittest" in r for r in runs], [True, False])
+        self.assertTrue(all(f"--volume {self.source}:/build:ro" in r and r.count("--volume") == 2 for r in runs))
+        self.assertNotIn("\nvalidate ", log)
         self.assertLess(log.index(f"docker push --quiet {image}"), log.index(f"--image {image}"))
         self.assertNotIn("--source", log)
 

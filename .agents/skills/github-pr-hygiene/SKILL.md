@@ -27,7 +27,7 @@ Repository: `sivaedupuganti/chilling-with-chai`.
 **Hard rule:** NEVER pick up an unlabeled or plain `bug`/`enhancement` issue. Only work on issues explicitly selected by the owner (`P0`, `P1`, `urgent`, `priority:high`, `prioritized`, or `needs-rework`).
 
 ## Claims
-Teams: `masala` (Claude), `ginger` (Antigravity, also the Publisher), `cardamom` (third team). Set `CWC_TEAM` or pass `--team` before the command.
+Teams: `masala`, `ginger` (also the Publisher), `cardamom` (third team). Set `CWC_TEAM` or pass `--team` before the command.
 
 ```bash
 python3 scripts/release_pipeline.py --team <team> plan-fixes
@@ -50,4 +50,4 @@ python3 scripts/release_pipeline.py --team <team> release-claim --issues 12  # t
    git merge-tree --write-tree origin/<other-branch> HEAD
    ```
    If non-zero (e.g., two PRs appended helpers/CSS at the exact same EOF line), relocate your new helper/CSS near its own feature section while keeping your branch independent of `main`, re-run tests, and re-verify `git merge-tree` exits `0`.
-3. Open a PR targeting `main`, ready for review (drafts are not deployed to Staging), with `Fixes #<N>` for each issue and a concise 1–2 sentence plain-English summary of the user-facing change (plus how any `needs-rework` feedback was addressed). Never merge directly into `main`.
+3. Open a PR with `release_pipeline.py --team <team> open-pr` (never `gh pr create`), ready for review (drafts are not deployed to Staging), with `Fixes #<N>` for each issue and a concise 1–2 sentence plain-English summary of the user-facing change (plus how any `needs-rework` feedback was addressed). Never merge directly into `main`.

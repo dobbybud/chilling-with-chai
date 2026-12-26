@@ -1,4 +1,4 @@
-"""Multi-agent Antigravity workflow: Validated Per-PR Blue/Green Production Promotion.
+"""Multi-agent workflow: Validated Per-PR Blue/Green Production Promotion.
 
 Run via `run_workflow(ScriptPath="/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/promote_prod_workflow.py", Args={...})`.
 
