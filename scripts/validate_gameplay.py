@@ -63,6 +63,7 @@ PUBLISHED_EXPECTED_GAMES = [
     "quick-bluff",
     "english-codenames",
     "telugu-codenames",
+    "imposter-word",
 ]
 
 CORE_STATIC_ASSETS = [
@@ -1518,6 +1519,134 @@ def validate_bubble_hop(client: ArcadeClient, report: ValidationReport, timeout:
         sess.cleanup()
 
 
+def validate_imposter_word(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
+    gid = "imposter-word"
+    sess = RoomSession(client, report, gid, timeout)
+    host = p1 = p2 = p3 = p4 = ""
+    imp_id = ""
+    crew_ids: List[str] = []
+    secret_word = ""
+    try:
+        def step_setup_and_guards() -> str:
+            nonlocal host, p1, p2, p3, p4
+            host, code = sess.create("tv", None)
+            p1 = sess.join("p1", "QA-Imp1")
+            p2 = sess.join("p2", "QA-Imp2")
+            # Fewer than 3 players must fail to start
+            st_min, _ = sess.act(host, "start_game")
+            require(st_min == 400, f"Expected 400 when starting with 2 players, got {st_min}")
+            p3 = sess.join("p3", "QA-Imp3")
+            p4 = sess.join("p4", "QA-Imp4")
+            sess.connect_sse([host, p1, p2, p3, p4])
+
+            # Host-only guards
+            st_nonhost, _ = sess.act(p1, "imp_update_settings", pack="food")
+            require(st_nonhost == 403, f"Expected 403 for non-host imp_update_settings, got {st_nonhost}")
+
+            # Voting timer must be >= 30s
+            st_bad_timer, _ = sess.act(host, "imp_update_settings", votingTimerSeconds=15)
+            require(st_bad_timer == 400, f"Expected 400 for votingTimerSeconds=15, got {st_bad_timer}")
+
+            st_cfg, _ = sess.act(host, "imp_update_settings", pack="food", imposterCount=1, votingTimerSeconds=45)
+            require(st_cfg == 200, f"Expected 200 for valid imp_update_settings, got {st_cfg}")
+            st_target, _ = sess.act(host, "update_settings", targetScore=3)
+            require(st_target == 200, f"Expected 200 for targetScore=3, got {st_target}")
+            return f"room={code}, 3-player min guard, 403 host guard & votingTimerSeconds>=30 OK"
+
+        def step_start_privacy_and_clue_turn() -> str:
+            nonlocal imp_id, crew_ids, secret_word
+            require(sess.act(host, "start_game")[0] == 200, "imposter-word start_game failed")
+            tv_rm = sess.sse[host].wait_for(lambda rm, _e: rm.get("phase") == "writing", desc="imposter writing phase")
+            tv_imp = tv_rm.get("imposter") or {}
+            require(tv_imp.get("viewerRole") == "spectator", "TV host should be spectator")
+            require(tv_imp.get("secretWord") == "", "TV host leaked secretWord during clues")
+            require(tv_imp.get("categoryName") == "", "TV host leaked categoryName during clues")
+            require(tv_imp.get("imposterIds") == [], "TV host leaked imposterIds during clues")
+
+            roles: Dict[str, Dict[str, Any]] = {}
+            for pid in (p1, p2, p3, p4):
+                rm = sess.sse[pid].wait_for(lambda r, _e: r.get("phase") == "writing", desc=f"imposter writing {pid}")
+                roles[pid] = rm.get("imposter") or {}
+
+            imps = [pid for pid, info in roles.items() if info.get("viewerRole") == "imposter"]
+            crews = [pid for pid, info in roles.items() if info.get("viewerRole") == "crew"]
+            require(len(imps) == 1 and len(crews) == 3, f"Expected 1 imposter & 3 crew, got {len(imps)}/{len(crews)}")
+            imp_id = imps[0]
+            crew_ids = crews
+
+            require(roles[imp_id].get("secretWord") == "", "Imposter leaked secretWord during clues")
+            require(roles[imp_id].get("imposterIds") == [], "Imposter leaked imposterIds during clues")
+            secret_word = roles[crew_ids[0]].get("secretWord") or ""
+            require(bool(secret_word), "Crewmate did not receive secretWord")
+            for cid in crew_ids:
+                require(roles[cid].get("secretWord") == secret_word, "Crewmates received mismatched secretWord")
+                require(roles[cid].get("imposterIds") == [], "Crewmate leaked imposterIds during clues")
+
+            # Active speaker posts clue -> turn MUST auto-advance to next speaker!
+            order = tv_imp.get("speakingOrder") or []
+            require(len(order) == 4, f"Expected 4 players in speakingOrder, got {len(order)}")
+            first_speaker = order[0]
+            st_clue, _ = sess.act(first_speaker, "imp_submit_clue", clue="savory dish")
+            require(st_clue == 200, f"imp_submit_clue failed: {st_clue}")
+            after_clue = sess.sse[host].wait_for(
+                lambda rm, _e: (rm.get("imposter") or {}).get("speakerIndex") == 1
+                and (rm.get("imposter") or {}).get("clues", {}).get(first_speaker) == "savory",
+                desc="speaker auto-advance after clue",
+            )
+            require(after_clue["imposter"]["speakerIndex"] == 1, "Speaker turn did not auto-advance")
+
+            # Non-host cannot advance speaker manually
+            st_adv, _ = sess.act(p1, "imp_advance_speaker")
+            require(st_adv == 403, f"Expected 403 for non-host imp_advance_speaker, got {st_adv}")
+            return f"privacy verified (TV/Imp/Crew), 1-word clue trimmed & turn auto-advanced (0→1)"
+
+        def step_voting_timer_and_win() -> str:
+            st_nh, _ = sess.act(p1, "imp_start_voting")
+            require(st_nh == 403, f"Expected 403 for non-host imp_start_voting, got {st_nh}")
+            require(sess.act(host, "imp_start_voting")[0] == 200, "imp_start_voting failed")
+
+            v_tv = sess.sse[host].wait_for(lambda rm, _e: rm.get("phase") == "voting", desc="imposter voting phase")
+            require(bool(v_tv.get("roundEndsAt")), "Voting phase did not start a countdown timer (roundEndsAt)")
+            require(v_tv["settings"].get("votingTimerSeconds") == 45, "Expected votingTimerSeconds=45")
+            require(v_tv["imposter"].get("votes") == {}, "Votes leaked on TV during voting")
+            require(v_tv["imposter"].get("voteCounts") == {}, "voteCounts leaked on TV during voting")
+
+            # Self-vote rejected
+            st_self, _ = sess.act(crew_ids[0], "imp_cast_vote", targetId=crew_ids[0])
+            require(st_self == 400, f"Expected 400 for self-vote, got {st_self}")
+
+            # Crew votes out imposter -> enters last_chance
+            for cid in crew_ids:
+                require(sess.act(cid, "imp_cast_vote", targetId=imp_id)[0] == 200, "crew imp_cast_vote failed")
+            require(sess.act(imp_id, "imp_cast_vote", targetId=crew_ids[0])[0] == 200, "imposter imp_cast_vote failed")
+
+            lc_imp = sess.sse[imp_id].wait_for(
+                lambda rm, _e: (rm.get("imposter") or {}).get("subPhase") == "last_chance",
+                desc="imposter last_chance subPhase",
+            )
+            require(lc_imp["imposter"].get("secretWord") == "", "secretWord leaked to imposter during last_chance")
+            # Crewmate cannot submit last-chance guess
+            st_bad_guess, _ = sess.act(crew_ids[0], "imp_last_chance_guess", guess=secret_word)
+            require(st_bad_guess == 400, f"Expected 400 for crew last-chance guess, got {st_bad_guess}")
+
+            # Wrong guess -> crew wins match (targetScore=3 reached!)
+            require(sess.act(imp_id, "imp_last_chance_guess", guess="not-the-word-xyz")[0] == 200, "last_chance_guess failed")
+            fin_tv = sess.sse[host].wait_for(lambda rm, _e: rm.get("phase") == "finished", desc="imposter match finished")
+            require(fin_tv["imposter"].get("winnerSide") == "crew", "Expected crew victory")
+            require(fin_tv["imposter"].get("secretWord") == secret_word, "TV should reveal secretWord at round end")
+            require(fin_tv["imposter"].get("imposterIds") == [imp_id], "TV should reveal imposterIds at round end")
+
+            require(sess.act(host, "reset_game")[0] == 200, "reset_game failed")
+            sess.sse[p1].wait_for(lambda rm, _e: rm.get("phase") == "lobby", desc="imposter reset to lobby")
+            return "voting timer active (45s), self-vote blocked, last-chance guess, crew win & reset OK"
+
+        run_check(report, gid, "setup, 3-player min, 403 guards & voting timer>=30s", step_setup_and_guards, verbose)
+        run_check(report, gid, "SSE privacy & clue turn auto-advance", step_start_privacy_and_clue_turn, verbose)
+        run_check(report, gid, "timed voting, last-chance steal guard, win & reset", step_voting_timer_and_win, verbose)
+    finally:
+        sess.cleanup()
+
+
 # ---------------------------------------------------------------------------
 # In-process transport (`--in-process`) for zero-socket CI / sandbox runs
 # ---------------------------------------------------------------------------
@@ -1782,6 +1911,7 @@ GAME_VALIDATORS: Dict[str, Tuple[str, Callable[[ArcadeClient, ValidationReport, 
     "quick-bluff": ("prompt-vote", validate_quick_bluff),
     "english-codenames": ("codenames", lambda c, r, t, v: validate_codenames(c, r, "english-codenames", t, v)),
     "telugu-codenames": ("codenames", lambda c, r, t, v: validate_codenames(c, r, "telugu-codenames", t, v)),
+    "imposter-word": ("imposter", validate_imposter_word),
     "bubble-hop": ("bubble-pop", validate_bubble_hop),
 }
 

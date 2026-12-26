@@ -96,6 +96,13 @@ GAME_FILE_SIGNATURES: Dict[str, List[Tuple[str, int]]] = {
         ("server/store.py", 3),
         ("server/app.py", 3),
     ],
+    "imposter-word": [
+        ("server/imposter_bank.py", 6),
+        ("server/game_logic.py", 5),
+        ("server/app.py", 4),
+        ("public/app.js", 3),
+        ("public/styles.css", 2),
+    ],
     "english-codenames": [
         ("server/english_words.py", 6),
         ("server/game_logic.py", 5),
