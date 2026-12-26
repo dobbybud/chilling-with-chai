@@ -941,7 +941,7 @@
 
     const renderReleasesView = () => `
         ${renderReleaseStatus()}
-        <!-- Environment Flow Strip: Staging Preview → Hourly Rollout → Production -->
+        <!-- Environment Flow Strip: Staging Preview → Rollout → Production -->
         <div class="admin-env-strip">
           <div class="admin-env-card ${stagedOpenPrs.length > 0 ? "is-active-stage" : ""}">
             <div class="admin-env-head">
@@ -1913,7 +1913,7 @@
       if (res.ok) {
         adminState.data = res.data;
         const queued = (res.data?.health?.promotionPrNumbers || []).map((n) => `#${n}`).join(", ");
-        showAdminToast(`Queued ${queued || refLabel} for publishing. It goes live within about 30 minutes.`);
+        showAdminToast(`Queued ${queued || refLabel} for publishing. It usually goes live within an hour.`);
       } else {
         adminState.error = res.data?.error || "Could not mark revision for publish.";
       }
@@ -1943,7 +1943,7 @@
       adminState.busyKey = "";
       if (res.ok) {
         adminState.data = res.data;
-        showAdminToast(`PR #${prNum} marked for publishing. It goes live within about 30 minutes.`);
+        showAdminToast(`PR #${prNum} marked for publishing. It usually goes live within an hour.`);
       } else {
         adminState.error = res.data?.error || `Could not approve PR #${prNum}.`;
       }

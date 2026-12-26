@@ -7,7 +7,7 @@ Manual Step 2 Respected:
     Production /admin#releases (`promotionPending != true` or `promotionPrNumbers` empty).
   - Also exits idle while publishing is paused after a failed release (only the owner resumes it)
     or while another release is running.
-  - Runs as Team Ginger, the only team that publishes.
+  - Backup only: GitHub publishes (`.github/workflows/publish.yml`). Run this as Team Ginger when Admin asks.
   - Promotes ONLY the owner-approved PR subset via `prod-release-captain` (Gates 2, 3, and 4)
     and refreshes Staging with any remaining healthy unmerged PRs.
 """

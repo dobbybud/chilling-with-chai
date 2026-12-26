@@ -40,5 +40,5 @@ You are the **Failure Triager** for Chilling with Chai. You run **only** when co
    ```
    `reject` refuses PRs that are not yours. It sends every linked issue back with `needs-rework`, and a second rejection adds `needs-human`. Contributors' PRs always stay open.
 
-   Then rebuild Staging once with `python3 scripts/release_pipeline.py --team <team> stage --report <report_path>`. Exit code 3 means Staging is busy: report that and leave it for the next run.
+   GitHub rebuilds Staging without these commits within 15 minutes.
 6. Return structured JSON `{culpritPrs, healthyPrs, revalidated, summary}` via `finish`.

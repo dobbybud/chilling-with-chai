@@ -259,7 +259,7 @@ class TestClaiming(FakeServicesCase):
             ({"mainPasses": True, "culprits": [10], "cleared": [9]}, [10]),
         ):
             with patch.object(pipeline, "_isolate", lambda *_: found):
-                pipeline._hold_culprits(REPO, str(report), [9, 10])
+                pipeline._hold_culprits(REPO, str(report), list(self.svc.prs.values()))
             self.assertEqual([n for n in (9, 10) if self.svc.comments.get(n)], held)
 
     def test_no_new_work_while_five_prs_wait(self):
@@ -528,6 +528,55 @@ class TestPublishing(FakeServicesCase):
         self.assertEqual(self.promote("--no-stage", "--tested-tree", tree, team="github")[0], 0)
         self.assertEqual(self.main(), self.deploys[0])
 
+    def test_workflow_pauses_publishing_after_a_release_that_stopped_halfway(self):
+        old = int((time.time() - support.LOCK_TTL_SECONDS - 60) * 1000)
+        for age, tree in ((int(time.time() * 1000), ""), (old, "stopped")):
+            with patch.object(pipeline, "_fetch_json", lambda _url: {"release": {"state": "publishing", "updatedAt": age}}):
+                self.assertEqual(self.run_test_release()[0], tree)
+        self.svc.put(support.RELEASE_STATUS, {"state": "publishing", "prs": []})
+        self.assertEqual(self.promote("--no-stage", "--tested-tree", "stopped", team="github")[0], 1)
+        self.assertEqual((self.status()["state"], self.status()["paused"], self.deploys), ("failed", True, []))
+
+    def test_publishing_needs_no_access_to_the_staging_bucket(self):
+        remove = support.remove_approvals
+
+        def production_only(bucket, shas):
+            if bucket == support.STAGING_BUCKET:
+                raise support.PipelineError("403")
+            return remove(bucket, shas)
+
+        self.approve(12)
+        with patch.object(support, "remove_approvals", production_only):
+            self.assertEqual(self.promote()[0], 0)
+        self.assertEqual(self.svc.issues[112]["state"], "closed")
+
+    def test_only_the_tested_commit_that_fails_the_unit_tests_is_held(self):
+        self.commit("server.txt", "x")
+        (self.clone / "tests").mkdir(exist_ok=True)
+        self.base = self.commit("tests/test_ok.py", "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n")
+        git(self.clone, "push", "-q", "origin", "HEAD:main")
+        self.commit_test(11, "pass")
+        self.commit_test(12, "self.fail()")
+        staged = [dict(self.svc.prs[n], number=n) for n in (11, 12)]
+        self.svc.prs[12] = make_pr(12, sha=SHA_B)
+        pipeline._hold_culprits(REPO, str(self.clone / "no-report.json"), staged)
+        self.assertFalse(self.svc.comments.get(11))
+        self.assertIn(f"staging-hold:{staged[1]['headSha']}", self.svc.comments[12][-1]["body"])
+
+    def test_a_game_that_only_one_pr_adds_is_blamed_on_that_pr(self):
+        for name in ("scripts", "server"):
+            (self.clone / name).mkdir(exist_ok=True)
+        self.base = self.commit("scripts/validate_gameplay.py", "raise SystemExit(1)\n")
+        git(self.clone, "push", "-q", "origin", "HEAD:main")
+        self.commit_test(11, "pass")
+        git(self.clone, "checkout", "-q", "--detach", self.base)
+        (self.clone / "server").mkdir(exist_ok=True)
+        sha = self.commit("server/games.py", "GAMES = ['new-game']\n")
+        git(self.clone, "push", "-q", "-f", "origin", f"{sha}:refs/pull/12/head")
+        git(self.clone, "checkout", "-q", "main")
+        found = pipeline._isolate(["new-game"], [self.svc.prs[11], make_pr(12, sha=sha)])
+        self.assertEqual((found["mainPasses"], found["culprits"], found["cleared"]), (True, [12], [11]))
+
     def test_workflow_takes_a_build_with_failing_tests_off_the_queue(self):
         self.commit_test(12, "self.fail()")
         self.approve(12)
@@ -574,7 +623,7 @@ class TestPublishing(FakeServicesCase):
 
     def test_only_the_reviewed_commit_is_published(self):
         self.approve(11, sha=SHA_A)
-        self.assertEqual(self.promote()[0], 1)
+        self.assertEqual(self.promote()[0], 0)
         self.assertEqual((self.deploys, self.queue()), ([], []))
         self.approve(12)
         del self.staged[12]

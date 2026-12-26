@@ -86,7 +86,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$MODE" != "rollback" && "${CWC_PRODUCTION_LOCK:-}" != "held" && "$UNLOCKED" != "true" ]]; then
-  echo "❌ Publish with: python3 scripts/release_pipeline.py --team ginger promote" >&2
+  echo "❌ Publish with the Publish workflow on GitHub, or: python3 scripts/release_pipeline.py promote" >&2
   echo "   (Emergency only: add --unlocked to run this script on its own.)" >&2
   exit 2
 fi

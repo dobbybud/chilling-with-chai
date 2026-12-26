@@ -73,7 +73,7 @@ It takes the Staging lock, merges the exact latest commit of every ready PR onto
 
 ### When Staging fails
 
-GitHub tests `main` alone and then each PR alone. A PR that breaks a game by itself is held: that commit stays out, its owner is told, and the next run deploys the others. `plan-fixes` returns the PR to its team, which pushes a fix to the same PR. When no single PR is to blame, nothing is held and GitHub emails Admin about the failed run.
+GitHub tests `main` alone and then each PR alone. A PR that breaks a game or the unit tests by itself is held: that commit stays out, its owner is told, and the next run deploys the others. `plan-fixes` returns the PR to its team, which pushes a fix to the same PR. When no single PR is to blame, nothing is held and GitHub emails Admin about the failed run.
 
 By hand:
 

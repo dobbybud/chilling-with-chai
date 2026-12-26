@@ -138,7 +138,7 @@ if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
   echo ""
   echo "🎮 Running all-games live multiplayer gameplay validation against Staging..."
   # The checks must match the deployed code, not this checkout.
-  if python3 "$DEPLOY_SOURCE/scripts/validate_gameplay.py" --base-url "$TARGET_URL" --report "$REPORT_FILE"; then
+  if env -u GH_TOKEN python3 "$DEPLOY_SOURCE/scripts/validate_gameplay.py" --base-url "$TARGET_URL" --report "$REPORT_FILE"; then
     GAMEPLAY_OK="passed"
   else
     GAMEPLAY_OK="failed"

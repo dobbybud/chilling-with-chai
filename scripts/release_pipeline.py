@@ -511,7 +511,7 @@ def cmd_prepare_worktrees(args: argparse.Namespace) -> int:
         branch = item["branch"]
         remote_ref = f"origin/{branch}"
         remote_exists = _run(["git", "rev-parse", "--verify", "--quiet", remote_ref], check=False, capture=True).returncode == 0
-        if remote_exists and item["needsRework"]:
+        if remote_exists and item["needsRework"] and not item["fixPr"]:
             branch, remote_exists = f"{branch}-r{int(time.time())}", False
         elif remote_exists and not item["claimedByUs"]:
             branch, remote_exists = f"{branch}-{owner}", False
@@ -636,48 +636,70 @@ def cmd_stage(args: argparse.Namespace) -> int:
         print("\n🔎 Looking for the PR behind the failed checks...")
         args_diag = argparse.Namespace(report=str(report_path), prs="", repo=args.repo, json=False, isolate=False)
         cmd_diagnose(args_diag)
-        if args.hold_culprits:
-            _hold_culprits(args.repo, str(report_path), [p["number"] for p in build["included"]])
+    if code != 0 and args.hold_culprits:
+        _hold_culprits(args.repo, str(report_path), build["included"])
     return 1 if code else 0
 
 
-def _hold_culprits(repo: str, report_path: str, staged: Sequence[int]) -> None:
-    """Leave out the PRs that break a failed game on their own. The next run deploys the others."""
-    games = json.loads(Path(report_path).read_text(encoding="utf-8")).get("failedGames") or []
-    if not games or not staged:
+def _hold_culprits(repo: str, report_path: str, staged: Sequence[Dict[str, Any]]) -> None:
+    """Leave out the PRs that fail on their own. The next run deploys the others.
+
+    Without a report the deploy stopped before the game checks, so the unit tests are run instead.
+    """
+    report = Path(report_path)
+    games = json.loads(report.read_text(encoding="utf-8")).get("failedGames") or [] if report.exists() else None
+    if not staged or games == []:
         return
-    found = _isolate(repo, games, staged)
+    what = "these games fail their checks" if games else "the unit tests fail"
+    found = _isolate(games, staged)
     if not found["mainPasses"]:
-        print("The failed games also fail on main alone, so no PR is held. File an issue.")
+        print("The same checks also fail on main alone, so no PR is held. File an issue.")
     elif not found["culprits"]:
         print("No PR fails on its own, so no PR is held.")
     else:
         cmd_hold(argparse.Namespace(
-            repo=repo, prs=",".join(map(str, found["culprits"])), report=report_path,
-            reason="With only this PR added to main, these games fail their checks.",
+            repo=repo, prs=",".join(map(str, found["culprits"])), report=report_path if games else "",
+            reason=f"With only this PR added to main, {what}.",
+            # The commits that were tested, not a fix that was pushed in the meantime.
+            shas={p["number"]: p["headSha"] for p in staged},
         ))
 
 
-def _isolate(repo: str, games: Sequence[str], suspects: Sequence[int]) -> Dict[str, Any]:
-    """Run the failed games against main alone, then against main plus each suspect alone."""
+def _isolate(games: Optional[Sequence[str]], suspects: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Run the failed games against main alone, then against main plus each suspect alone.
+
+    `games` None runs the unit tests instead.
+    """
 
     def passes(prs: Sequence[Dict[str, Any]]) -> Optional[bool]:
         with support.combined_build(prs, "isolate") as build:
             if build["conflicts"]:
                 return None
-            cmd = [sys.executable, "scripts/validate_gameplay.py", "--in-process"]
-            if games:
-                cmd += ["--games", ",".join(games)]
-            return _run(cmd, cwd=build["path"], check=False, capture=True).returncode == 0
+            if games is None:
+                cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
+            else:
+                # A game that only one PR adds does not exist on main or in the other PRs.
+                known = [g for g in games if _has_game(build["path"], g)]
+                if games and not known:
+                    return True
+                cmd = [sys.executable, "scripts/validate_gameplay.py", "--in-process"]
+                if known:
+                    cmd += ["--games", ",".join(known)]
+            env = {"GH_TOKEN": "", "STAGING_URL": ""}
+            return _run(cmd, cwd=build["path"], check=False, capture=True, env=env).returncode == 0
 
     if not passes([]):
         return {"mainPasses": False, "culprits": [], "cleared": []}
-    results = {num: passes([support.get_pr(repo, num)]) for num in suspects}
+    results = {pr["number"]: passes([pr]) for pr in suspects}
     return {
         "mainPasses": True,
         "culprits": [n for n, ok in results.items() if ok is False],
         "cleared": [n for n, ok in results.items() if ok],
     }
+
+
+def _has_game(path: Path, game_id: str) -> bool:
+    return _run(["git", "grep", "-qwF", "-e", game_id, "--", "server"], cwd=path, check=False, capture=True).returncode == 0
 
 
 def cmd_diagnose(args: argparse.Namespace) -> int:
@@ -702,7 +724,8 @@ def cmd_diagnose(args: argparse.Namespace) -> int:
     diag = attribute_failures_to_prs(report, pr_details)
     if args.isolate:
         # File overlap is only a hint, so when it finds nobody, test every PR.
-        diag["isolation"] = _isolate(args.repo, report.get("failedGames") or [], diag["suspectPrNumbers"] or pr_nums)
+        suspects = diag["suspectPrNumbers"] or pr_nums
+        diag["isolation"] = _isolate(report.get("failedGames") or [], [p for p in pr_details if p["number"] in suspects])
     if args.json:
         print(json.dumps(diag, indent=2))
         return 0
@@ -748,13 +771,13 @@ def cmd_hold(args: argparse.Namespace) -> int:
         raise PipelineError("hold needs --prs and a --reason")
     details = _report_summary(args.report)
     for num in numbers:
-        pr = support.get_pr(args.repo, num)
+        sha = getattr(args, "shas", {}).get(num) or support.get_pr(args.repo, num)["headSha"]
         support.add_comment(
             args.repo, num,
-            f"<!-- staging-hold:{pr['headSha']} -->\n### Left out of Staging\n\n{args.reason.strip()}{details}\n\n"
-            f"Commit `{pr['headSha'][:7]}` stays out. Push a fix and the new commit is picked up automatically.",
+            f"<!-- staging-hold:{sha} -->\n### Left out of Staging\n\n{args.reason.strip()}{details}\n\n"
+            f"Commit `{sha[:7]}` stays out. Push a fix and the new commit is picked up automatically.",
         )
-        print(f"⏸️  PR #{num} left out of Staging at {pr['headSha'][:7]}")
+        print(f"⏸️  PR #{num} left out of Staging at {sha[:7]}")
     # The Staging workflow has no access to Production's queue. That is safe: a held commit
     # leaves Staging, and only commits on Staging can be published.
     for bucket in (PROD_BUCKET, STAGING_BUCKET):
@@ -874,7 +897,8 @@ def cmd_reject(args: argparse.Namespace) -> int:
     support.remove_approvals(STAGING_BUCKET, {n: "" for n in numbers})
     if args.redeploy_staging:
         return cmd_stage(argparse.Namespace(
-            repo=args.repo, team=args.team or "admin", report="", force=False, skip_unit_tests=False, skip_gameplay_tests=False,
+            repo=args.repo, team=args.team or "admin", report="", hold_culprits=False, force=False,
+            skip_unit_tests=False, skip_gameplay_tests=False,
         ))
     return 0
 
@@ -960,7 +984,9 @@ def _clear_queue(prs: Sequence[Dict[str, Any]]) -> None:
     shas = {p["number"]: p["approvedSha"] for p in prs}
     if shas:
         support.remove_approvals(PROD_BUCKET, shas)
-        support.remove_approvals(STAGING_BUCKET, shas)
+        # Staging's copy is not used for publishing, and the Publish workflow has no access to it.
+        with contextlib.suppress(PipelineError):
+            support.remove_approvals(STAGING_BUCKET, shas)
 
 
 def cmd_promote(args: argparse.Namespace) -> int:
@@ -1003,13 +1029,16 @@ def cmd_test_release(args: argparse.Namespace) -> int:
     production = _fetch_json(f"{PRODUCTION_URL}/api/health")
     release = production.get("release") or {}
     approvals = production.get("adminApprovals") or []
-    if not approvals:
+    if release.get("paused"):
+        print("Publishing is paused.")
+    elif release.get("state") == "publishing":
+        if time.time() - int(release.get("updatedAt") or 0) / 1000 > support.LOCK_TTL_SECONDS:
+            print("That release stopped halfway. `promote` pauses publishing and tells Admin.")
+            result["tree"] = "stopped"
+        else:
+            print("Another release is running.")
+    elif not approvals:
         print("No PRs are marked for publishing.")
-    elif release.get("paused") or release.get("state") == "publishing":
-        print("Publishing is paused." if release.get("paused") else "Another release is running.")
-        if release.get("state") == "publishing" and time.time() - int(release.get("updatedAt") or 0) / 1000 > support.LOCK_TTL_SECONDS:
-            print("❌ That release stopped halfway. Admin has to check it.", file=sys.stderr)
-            return 1
     else:
         staging = _fetch_json(f"{STAGING_URL}/api/health")
         checks = staging.get("gameplayValidation") or {}
@@ -1093,7 +1122,7 @@ def _promote(args: argparse.Namespace) -> int:
     _drop_from_release(repo, sorted_out["drop"])
     if not sorted_out["publish"]:
         print("Nothing to publish.")
-        return 1
+        return 0 if sorted_out["merged"] or sorted_out["drop"] else 1
 
     with support.combined_build(sorted_out["publish"], "release") as build:
         if build["conflicts"]:
