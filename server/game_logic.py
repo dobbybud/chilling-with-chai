@@ -25,6 +25,7 @@ from server.english_words import ENGLISH_CLUE_THEMES, ENGLISH_CODENAMES_WORDS
 from server.imposter_bank import get_imposter_packs, get_words_for_pack
 from server.telugu_clues import CLUE_THEMES
 from server.telugu_words import TELUGU_CODENAMES_WORDS
+from server.theme_packs import DEFAULT_THEME_PACK, is_theme_pack, split_by_pack, theme_packs_for_game
 
 ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 AVATAR_COLORS = [
@@ -282,6 +283,42 @@ def _build_deck_for_game(game_config: Optional[Dict], custom_prompts: Optional[L
     return create_shuffled_deck(custom_prompts)
 
 
+def _card_key(card: Dict) -> str:
+    return str(card.get("id") or card.get("text") or card.get("word") or "")
+
+
+def build_room_deck(room: Dict) -> List[Dict]:
+    """Build a deck for the room: the chosen theme first, cards already played last."""
+    settings = room["settings"]
+    game_id = room.get("gameId", "")
+    deck = _build_deck_for_game(room.get("gameConfig"), settings.get("customPrompts"))
+    custom = [card for card in deck if card.get("custom")]
+    themed, rest = split_by_pack(
+        game_id,
+        settings.get("themePack") or DEFAULT_THEME_PACK,
+        [card for card in deck if not card.get("custom")],
+    )
+    random.shuffle(themed)
+    deck = custom + themed + rest
+    seen_by_game = room.setdefault("seenCards", {})
+    seen = set(seen_by_game.get(game_id) or [])
+    fresh = [card for card in deck if _card_key(card) not in seen]
+    if not fresh:
+        seen_by_game[game_id] = []
+        return deck
+    return fresh + [card for card in deck if _card_key(card) in seen]
+
+
+def set_theme_pack(room: Dict, pack: str) -> bool:
+    """Host picks a theme in the lobby. Returns False if it does not apply."""
+    if room["phase"] != Phases.LOBBY or not is_theme_pack(room.get("gameId", ""), pack):
+        return False
+    room["settings"]["themePack"] = pack
+    room["deck"] = build_room_deck(room)
+    room["deckIndex"] = 0
+    return True
+
+
 TRIVIA_TEAM_ORDER = ("red", "blue", "green", "amber")
 
 
@@ -336,6 +373,7 @@ def create_room(code: str, host_id: str, game_config: Optional[Dict] = None) -> 
             "imposterCount": max(1, min(2, int(cfg_settings.get("imposterCount", 1) or 1))),
             "imposterHint": bool(cfg_settings.get("imposterHint", True)),
             "votingTimerSeconds": max(30, min(180, int(cfg_settings.get("votingTimerSeconds", 45) or 45))),
+            "themePack": DEFAULT_THEME_PACK,
             "customPrompts": [],
         },
         "deck": _build_deck_for_game(cfg if cfg else None),
@@ -476,10 +514,13 @@ def rename_player(room: Dict, player_id: str, raw_name: str) -> Optional[Dict]:
 
 def draw_next_prompt(room: Dict) -> Dict:
     if not room["deck"] or room["deckIndex"] >= len(room["deck"]):
-        room["deck"] = _build_deck_for_game(room.get("gameConfig"), room["settings"]["customPrompts"])
+        room["deck"] = build_room_deck(room)
         room["deckIndex"] = 0
     prompt = room["deck"][room["deckIndex"]]
     room["deckIndex"] += 1
+    seen = room.setdefault("seenCards", {}).setdefault(room.get("gameId", ""), [])
+    if _card_key(prompt) not in seen:
+        seen.append(_card_key(prompt))
     room["currentPrompt"] = prompt
     return prompt
 
@@ -1326,7 +1367,7 @@ def reset_game(room: Dict) -> None:
     # Only reshuffle when near the end of the deck so Play Again won't repeat questions!
     min_remaining = 25 if room.get("template") == "codenames" else 10
     if not room.get("deck") or room.get("deckIndex", 0) >= max(1, len(room["deck"]) - min_remaining):
-        room["deck"] = _build_deck_for_game(room.get("gameConfig"), room["settings"]["customPrompts"])
+        room["deck"] = build_room_deck(room)
         room["deckIndex"] = 0
     for p in room["players"]:
         p["score"] = 0
@@ -1376,6 +1417,8 @@ def switch_room_game(room: Dict, game_config: Dict) -> None:
     )
     for key in game_keys:
         room[key] = fresh[key]
+    if (room.get("seenCards") or {}).get(room["gameId"]):
+        room["deck"] = build_room_deck(room)
     room["lastRoundEndsAt"] = None
 
     for p in room["players"]:
@@ -1585,6 +1628,11 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         "phase": room["phase"],
         "round": room["round"],
         "settings": room["settings"],
+        "themePacks": (
+            theme_packs_for_game(room.get("gameId", ""))
+            if room["phase"] == Phases.LOBBY and viewer_id == room["hostId"]
+            else []
+        ),
         "currentPrompt": prompt_out,
         "roundEndsAt": room["roundEndsAt"],
         "winners": room["winners"],

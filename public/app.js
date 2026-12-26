@@ -1662,6 +1662,20 @@
                        </div>
                      </div>
                      ${
+                       (room.themePacks || []).length
+                         ? `<div class="seg-group">
+                              <span class="field-label">Theme</span>
+                              <div class="seg-buttons seg-buttons-wrap">
+                                ${room.themePacks
+                                  .map(
+                                    (pack) => `<button class="seg-btn ${(room.settings.themePack || "classic") === pack.id ? "active" : ""}" data-theme-pack="${esc(pack.id)}">${esc(pack.label)}</button>`
+                                  )
+                                  .join("")}
+                              </div>
+                            </div>`
+                         : ""
+                     }
+                     ${
                        room.template === "starshot"
                          ? `<div class="seg-group">
                               <span class="field-label">Live Fact-Check (New Answers)</span>
@@ -4289,6 +4303,9 @@
       });
       document.querySelectorAll("[data-timer-sec]").forEach((btn) => {
         btn.addEventListener("click", () => sendAction({ type: "update_settings", timerSeconds: Number(btn.dataset.timerSec) }));
+      });
+      document.querySelectorAll("[data-theme-pack]").forEach((btn) => {
+        btn.addEventListener("click", () => sendAction({ type: "update_settings", themePack: btn.dataset.themePack }));
       });
       document.querySelectorAll("[data-live-val]").forEach((btn) => {
         btn.addEventListener("click", () =>

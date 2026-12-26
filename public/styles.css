@@ -1277,6 +1277,10 @@ html[data-theme="dark"] .tint-indigo {
   gap: 3px;
 }
 
+.seg-buttons-wrap {
+  flex-wrap: wrap;
+}
+
 .seg-btn {
   appearance: none;
   border: none;
