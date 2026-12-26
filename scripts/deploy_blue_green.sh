@@ -128,6 +128,19 @@ print(best.get('revisionName', ''))
 "
 }
 
+# The check script comes with the release. On GitHub this machine also holds the Production login and
+# the key for main, so the script runs in a container that sees only the release's own files.
+run_game_checks() {
+  local source
+  source="$(cd "${DEPLOY_SOURCE:-.}" && pwd)"
+  if [[ -n "${PRODUCTION_IMAGE:-}" ]]; then
+    docker run --rm --volume "${source}:/release:ro" --env PYTHONDONTWRITEBYTECODE=1 \
+      python:3.12-slim python3 /release/scripts/validate_gameplay.py --base-url "$1"
+  else
+    python3 "${source}/scripts/validate_gameplay.py" --base-url "$1"
+  fi
+}
+
 get_tag_url() {
   local tag="$1"
   gcloud run services describe "$SERVICE" \
@@ -237,7 +250,7 @@ if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
 
   if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
     echo "🎮 Running all-games live multiplayer gameplay validation against isolated Green..."
-    if ! python3 "$DEPLOY_SOURCE/scripts/validate_gameplay.py" --base-url "$GREEN_URL"; then
+    if ! run_game_checks "$GREEN_URL"; then
       echo "❌ Green multiplayer gameplay validation FAILED! Aborting — Blue remains 100% live." >&2
       exit 1
     fi
@@ -321,7 +334,7 @@ fi
 echo "$LIVE_HEALTH" | python3 -m json.tool
 if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
   # Covers the game list too: a missing published game fails the validation.
-  python3 "${DEPLOY_SOURCE:-.}/scripts/validate_gameplay.py" --base-url "$LIVE_DOMAIN"
+  run_game_checks "$LIVE_DOMAIN"
 fi
 echo ""
 echo "🎉 Blue/Green cutover complete!"

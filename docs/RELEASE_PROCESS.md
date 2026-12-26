@@ -109,7 +109,7 @@ The view follows each issue through Prioritized, Claimed, PR, Staging, Approved 
 
 `.github/workflows/publish.yml` checks every 15 minutes for PRs Admin marked, and ends at once when there are none. To start it right away: **Actions, Publish, Run workflow**.
 
-The unit tests run first, in a job without any access to Production. The second job signs in and publishes only if its build is exactly the one that was tested. Then it runs `promote`:
+The unit tests run first, in a job without any access to Production. The second job signs in and publishes only if its build is exactly the one that was tested. There, the game checks that come with the release run in a container that cannot see the logins. Then it runs `promote`:
 
 1. Take the Production lock. Stop if publishing is paused or Staging has not passed its checks.
 2. Re-check every approval: same commit, still claimed, still on Staging. Anything that changed leaves the queue with a comment.

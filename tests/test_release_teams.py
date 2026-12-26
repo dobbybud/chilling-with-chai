@@ -667,6 +667,16 @@ class TestDeployScripts(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertNotIn("blue=100", log)
 
+    def test_publish_from_github_keeps_the_release_checks_away_from_the_logins(self):
+        self.stub("docker", 'echo "docker $*" >> "$LOG"\ncase "$*" in "run "*"${FAIL_ON:-no-failure}"*) exit 1 ;; esac\n')
+        code, log, out = self.publish(PRODUCTION_IMAGE="registry.test/production/app")
+        self.assertEqual(code, 0, out)
+        runs = [line for line in log.splitlines() if line.startswith("docker run ")]
+        self.assertEqual([r.rpartition(" ")[2] for r in runs], ["https://green.test", "https://chillinwithchai.fun"])
+        self.assertTrue(all(r.count("--volume") == 1 and f"{self.source}:/release:ro" in r for r in runs))
+        self.assertNotIn("\nvalidate ", log)
+        self.assertEqual(self.publish(PRODUCTION_IMAGE="registry.test/production/app", FAIL_ON="chillinwithchai")[0], 20)
+
     def test_green_failure_never_switches(self):
         code, log, _ = self.publish(FAIL_ON="green.test")
         self.assertNotIn(code, (0, 20, 21))
