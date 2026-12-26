@@ -16,7 +16,7 @@ Architecture and the New Game Blueprint: [`docs/DESIGN.md`](./DESIGN.md). Contri
 | **Deploy Staging workflow** (GitHub) | Puts every ready PR on Staging and runs the game checks |
 | **Contributors** | Claim an issue with `/claim`, open a PR |
 
-Teams show up only by their names. `release_pipeline.py` runs `claim`, `pause`, `resume`, `release-claim`, `open-issue`, `open-pr` and `verify` in a GitHub workflow (`.github/workflows/team.yml`), so issues, PRs and comments come from `github-actions` whichever agent did the work. Commits use the team's name as author. Commits, PRs, issues and comments carry no tool names, tool links or co-author lines.
+Teams show up only by their names. `release_pipeline.py` runs `claim`, `pause`, `resume`, `release-claim`, `open-issue`, `open-pr` and `verify` in a GitHub workflow (`.github/workflows/team.yml`), so issues, PRs and comments come from `github-actions` whichever agent did the work. `hold` and `reject` need the Google Cloud login, so their comments still show the GitHub account that ran them. Commits use the team's name as author. Commits, PRs, issues and comments carry no tool names, tool links or co-author lines.
 
 Each team sets its name once: `export CWC_TEAM=masala` (or `ginger`, `cardamom`).
 
