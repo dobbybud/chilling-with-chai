@@ -641,6 +641,16 @@ class TestAdminAnalytics(unittest.TestCase):
             self.assertEqual(app_ov["health"]["promotionPrNumbers"], [4])
             self.assertEqual(app_ov["health"]["promotionRevision"], "great-minds-staging-00008-cj9")
 
+            # Approve All keeps what is already queued, even without an agent result for it
+            app_mod.store.approve_pr_for_promotion("rev", 77, ADMIN_EMAIL, sha="7" * 40)
+            st_all, _, _ = self._invoke(
+                "POST", "/api/analytics/promotion", body={"action": "approve_all"}, headers={"Authorization": f"Bearer {token}"}
+            )
+            self.assertEqual(st_all, 200)
+            queued = {p["number"]: p["sha"] for p in app_mod.store.get_promotion_approval()["approvedPrs"]}
+            self.assertEqual(sorted(queued), [4, 77])
+            self.assertEqual(queued[77], "7" * 40)
+
     def test_reject_pr_closes_pr_comments_requeues_linked_issue_and_clears_approval(self):
         st_ok, ok_raw, _ = self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})
         self.assertEqual(st_ok, 200)
