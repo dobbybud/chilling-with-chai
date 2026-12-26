@@ -892,10 +892,18 @@ class GitHubFeedbackService:
             found, checked_at = self._verification_cache.get(key, ({}, 0.0))
             if now - checked_at < 20.0:
                 return dict(found)
-        status, data = self._github_request(
-            "GET", f"/repos/{key[0]}/issues/{key[1]}/comments?per_page=100", require_token=False, timeout=6.0
-        )
-        found = staging_verification(data, sha) if status == 200 and isinstance(data, list) else {}
+        comments: List[Dict] = []
+        for page in range(1, 11):
+            status, data = self._github_request(
+                "GET", f"/repos/{key[0]}/issues/{key[1]}/comments?per_page=100&page={page}", require_token=False, timeout=6.0
+            )
+            if status != 200 or not isinstance(data, list):
+                comments = []  # a newer result may be on the page that is missing
+                break
+            comments += data
+            if len(data) < 100:
+                break
+        found = staging_verification(comments, sha)
         with self._lock:
             if len(self._verification_cache) > 200:
                 self._verification_cache.clear()
