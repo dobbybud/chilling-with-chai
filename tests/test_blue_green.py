@@ -5,6 +5,7 @@
 - Health check endpoint payload & stale snapshot expiration
 """
 
+import http.client
 import os
 import queue
 import tempfile
@@ -139,6 +140,11 @@ class TestBlueGreenDeployment(unittest.TestCase):
         self.assertEqual(handoffs("other", "other"), 0)  # still being tested on its own address
         self.assertEqual(handoffs("blue", "", "blue"), 0)  # an unreadable answer changes nothing
         self.assertEqual(handoffs("blue", "green", "blue", "blue"), 1)
+
+    def test_a_broken_answer_does_not_stop_the_watcher(self):
+        for error in (http.client.BadStatusLine("x"), http.client.IncompleteRead(b""), OSError()):
+            with patch.object(app_mod.urllib.request, "urlopen", side_effect=error):
+                self.assertEqual(app_mod.live_revision(), "")
 
     def test_expired_room_snapshot_not_resurrected(self):
         room = create_room("OLD1", "host-old")

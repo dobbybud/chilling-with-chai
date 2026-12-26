@@ -704,7 +704,7 @@ def live_revision() -> str:
         req = urllib.request.Request(f"{url}/api/health", headers={"User-Agent": "ChillingWithChai-Live/1.0"})
         with urllib.request.urlopen(req, timeout=4.0) as resp:
             return str(json.loads(resp.read().decode("utf-8")).get("revision") or "")
-    except (OSError, ValueError, AttributeError):
+    except Exception:  # any broken answer: the watcher has to keep running
         return ""
 
 
