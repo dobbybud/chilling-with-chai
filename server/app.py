@@ -238,6 +238,16 @@ def staging_checks_state(validation: Optional[Dict]) -> str:
     return "passed" if val.get("ok") else "failed"
 
 
+def pr_verification(number: int, sha: str) -> Dict[str, str]:
+    """The validating agent's note for this commit, {} when it is not validated or GitHub is unavailable."""
+    if not sha:
+        return {}
+    try:
+        return feedback_service.pr_verification(number, sha)
+    except Exception:
+        return {}
+
+
 def get_effective_staging_info(force_refresh: bool = False) -> Dict:
     """Return live Staging deployment info (from local env on Staging, or Staging /api/health on Production)."""
     git_info = get_deploy_git_info()
@@ -593,6 +603,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
                 "onStaging": num in staged_pr_set,
                 "stagedSha": staged_sha,
                 "stagingOutdated": num in staged_pr_set and bool(staged_sha and head_sha and staged_sha != head_sha),
+                "verification": pr_verification(num, staged_sha or head_sha) if num in staged_pr_set else {},
                 "skippedReason": skipped.get("reason", "") if skipped.get("sha") == head_sha else "",
                 "approved": num in approved_pr_set and not approval_stale,
                 "approvalStale": approval_stale,
@@ -2308,6 +2319,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 if checks_error:
                     self._send_json(409, {"error": checks_error})
                     return
+                if pr_verification(pr_num, pr_sha).get("state") != "passed":
+                    self._send_json(409, {"error": f"An agent has not validated PR #{pr_num} on Staging yet."})
+                    return
                 try:
                     store.approve_pr_for_promotion(
                         rev,
@@ -2426,6 +2440,15 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                         return
                 if checks_error:
                     self._send_json(409, {"error": checks_error})
+                    return
+                approved_prs = [
+                    p for p in approved_prs or []
+                    if isinstance(p, dict)
+                    and str(p.get("number") or "").isdigit()
+                    and pr_verification(int(p["number"]), str(p.get("sha") or "")).get("state") == "passed"
+                ]
+                if not approved_prs:
+                    self._send_json(409, {"error": "An agent has not validated these PRs on Staging yet."})
                     return
                 try:
                     store.approve_promotion(

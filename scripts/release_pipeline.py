@@ -6,6 +6,7 @@
   stage                 Deploy every ready PR to Staging together and validate it
   validate              Run the multiplayer gameplay checks and optionally upload the receipt
   diagnose              Find which PR broke a check (`--isolate` tests main and each suspect alone)
+  verify                Record whether PRs on Staging do what their issue asked for
   hold                  Leave one commit of a PR out of Staging and tell its author why
   reject                Send PRs back for rework
   promote               Publish approved commits (Publisher only)
@@ -53,6 +54,7 @@ from server.claims import (  # noqa: E402
     label_names,
     linked_issue_numbers,
     pr_claim_problems,
+    staging_verification,
 )
 
 DEFAULT_REPO = os.environ.get("GITHUB_REPO", "sivaedupuganti/chilling-with-chai")
@@ -63,6 +65,7 @@ WORKTREES_DIR = REPO_ROOT / ".worktrees"
 
 PUBLISHER_TEAM = "ginger"
 NEEDS_HUMAN_LABEL = "needs-human"
+VERIFY_FAILED_MARK = "<!-- staging-verify-failed -->"
 CONTRIBUTOR_LABELS = {"help wanted", "good first issue"}
 MAX_AUTO_REWORK_ATTEMPTS = 2
 MAX_WAITING_PRS = 5
@@ -714,6 +717,61 @@ def cmd_hold(args: argparse.Namespace) -> int:
     return 0
 
 
+def _to_verify(repo: str) -> List[Dict[str, Any]]:
+    """PRs on Staging whose game checks passed and that no agent has validated yet."""
+    staging = _health(STAGING_URL)
+    checks = staging.get("gameplayValidation") or {}
+    if checks.get("status") != "validated" or not checks.get("ok") or checks.get("stale"):
+        return []
+    out = []
+    for num, sha in _as_sha_map(staging.get("stagedPrs")).items():
+        pr = support.get_pr(repo, num)
+        if pr["state"] == "open" and pr["headSha"] == sha and not staging_verification(support.list_comments(repo, num), sha):
+            out.append({
+                "number": num, "sha": sha, "title": pr["title"], "branch": pr["headRefName"],
+                "issues": declared_issue_numbers(pr["title"], pr["body"]),
+            })
+    return out
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    waiting = _to_verify(args.repo)
+    if not args.prs:
+        if args.json:
+            print(json.dumps({"prs": waiting}, indent=2))
+        else:
+            print("\n".join(f"  PR #{p['number']} for {p['issues']}: {p['title']}" for p in waiting) or "No PRs are waiting for validation.")
+        return 0
+    team, notes = _need_owner(args), args.notes.strip()
+    if args.passed == args.failed or len(notes) < 20:
+        raise PipelineError("verify needs --passed or --failed, and --notes saying what you tried and what you saw")
+    numbers = _parse_int_list(args.prs)
+    found = {p["number"]: p for p in waiting}
+    missing = [n for n in numbers if n not in found]
+    if missing:
+        raise PipelineError(f"These PRs are not waiting for validation on Staging: {missing}")
+    for num in numbers:
+        pr = found[num]
+        if args.passed:
+            support.add_comment(
+                args.repo, num,
+                f"<!-- staging-verified:{pr['sha']} -->\n### Validated on Staging by {TEAMS.get(team, team)}\n\n{notes}",
+            )
+            print(f"✅ PR #{num} is ready for Admin to review")
+            continue
+        again = any(VERIFY_FAILED_MARK in str(c.get("body") or "") for c in support.list_comments(args.repo, num))
+        support.add_comment(
+            args.repo, num,
+            f"<!-- staging-hold:{pr['sha']} -->\n{VERIFY_FAILED_MARK}\n### Does not do what the issue asked for yet\n\n{notes}\n\n"
+            f"Commit `{pr['sha'][:7]}` stays out of Staging. Push a fix to this PR and it is checked again.",
+        )
+        if again:
+            for issue in pr["issues"]:
+                support.add_labels(args.repo, issue, [NEEDS_HUMAN_LABEL])
+        print(f"↩️  PR #{num} goes back to its team" + (" and Admin, because it failed twice" if again else ""))
+    return 0
+
+
 def cmd_reject(args: argparse.Namespace) -> int:
     numbers = _parse_int_list(args.prs)
     reason = args.reason.strip()
@@ -1126,6 +1184,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_hold.add_argument("--reason", required=True)
     p_hold.add_argument("--report", default="")
     p_hold.set_defaults(func=cmd_hold)
+
+    p_ver = sub.add_parser("verify", help="List PRs waiting for validation on Staging, or record the result")
+    p_ver.add_argument("--prs", default="")
+    p_ver.add_argument("--passed", action="store_true")
+    p_ver.add_argument("--failed", action="store_true")
+    p_ver.add_argument("--notes", default="", help="What you tried on Staging and what you saw")
+    p_ver.add_argument("--json", action="store_true")
+    p_ver.set_defaults(func=cmd_verify)
 
     p_rej = sub.add_parser("reject", help="Send your own PRs back for rework")
     p_rej.add_argument("--prs", required=True)

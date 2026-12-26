@@ -859,10 +859,12 @@
       `;
     };
 
-    const unapprovedStagedCount = stagedOpenPrs.filter((p) => !p.approved && !p.stagingOutdated).length;
     const release = dep.release || {};
     const checksPassed = dep.stagingChecks === "passed";
     const checksFailed = dep.stagingChecks === "failed";
+    const canValidate = (p) => checksPassed && p.verification?.state === "passed";
+    const readyPrs = stagedOpenPrs.filter((p) => canValidate(p) && !p.approved && !p.stagingOutdated);
+    const unapprovedStagedCount = readyPrs.length;
 
     const renderClaimChip = (issue) => {
       const claim = issue?.claim || {};
@@ -953,8 +955,8 @@
             <div class="admin-env-main">
               ${
                 stagedOpenPrs.length > 0
-                  ? `<strong>${stagedOpenPrs.length} PR${stagedOpenPrs.length === 1 ? "" : "s"} ${
-                      checksPassed ? "ready for you to validate" : checksFailed ? "on Staging, checks failed" : "on Staging, checks running"
+                  ? `<strong>${stagedOpenPrs.length} PR${stagedOpenPrs.length === 1 ? "" : "s"} on Staging${
+                      checksFailed ? ", checks failed" : !checksPassed ? ", checks running" : unapprovedStagedCount ? `, ${unapprovedStagedCount} ready for you` : ""
                     }</strong>`
                   : dep.stagingReachable === false && !stagingRev
                   ? `<span class="admin-prio-pill is-p1">Staging unreachable</span>`
@@ -1003,16 +1005,18 @@
                   ? `<span><code>${esc(approvedSummaryLabel)}</code>${promoTimeStr ? ` · ${esc(promoTimeStr)}` : ""}</span>
                      <span class="admin-rel-btn-row">
                        ${
-                         checksPassed && unapprovedStagedCount > 0
-                           ? `<button type="button" class="btn btn-teal btn-xs" data-admin-publish="true" ${isPromoBusy ? "disabled" : ""}>Approve All (${stagedOpenPrs.length})</button>`
+                         unapprovedStagedCount > 0
+                           ? `<button type="button" class="btn btn-teal btn-xs" data-admin-publish="true" ${isPromoBusy ? "disabled" : ""}>Approve All (${unapprovedStagedCount})</button>`
                            : ""
                        }
                        <button type="button" class="btn btn-ghost btn-xs" data-admin-cancel-publish="true" ${isPromoBusy ? "disabled" : ""}>Clear</button>
                      </span>`
                   : stagedOpenPrs.length > 0 && !checksPassed
                   ? `<span>${checksFailed ? "Nothing can be marked until the checks pass." : "You can mark PRs when the checks pass."}</span>`
+                  : stagedOpenPrs.length > 0 && !unapprovedStagedCount && !allStagedApproved
+                  ? `<span>You can mark PRs when an agent has validated them.</span>`
                   : stagedOpenPrs.length > 0 && !allStagedApproved
-                  ? `<button type="button" class="btn btn-teal btn-xs" data-admin-publish="true" ${isPromoBusy ? "disabled" : ""}>✅ Approve All Staged (${stagedOpenPrs.length})</button>`
+                  ? `<button type="button" class="btn btn-teal btn-xs" data-admin-publish="true" ${isPromoBusy ? "disabled" : ""}>✅ Approve All Ready (${unapprovedStagedCount})</button>`
                   : `<span>Nothing waiting on Staging.</span>`
               }
             </div>
@@ -1213,6 +1217,10 @@
                              ? `<button type="button" class="btn btn-xs admin-btn-reject" data-open-reject-pr="${esc(pr.number)}" data-reject-issue="${esc(num)}" ${isPrBusy ? "disabled" : ""}>Reject</button>`
                              : "";
 
+                           const verificationHtml = pr?.verification?.url
+                             ? `<a class="admin-muted-link" href="${esc(pr.verification.url)}" target="_blank" rel="noopener" title="${esc(pr.verification.notes)}">What the agent checked ↗</a>`
+                             : "";
+
                            const actionCell =
                              stage === "publishing"
                                ? `<span class="admin-safe-deploy-pill">🚀 Going live</span>`
@@ -1225,17 +1233,22 @@
                                     </div>
                                   </div>`
                                : stage === "staging"
-                               ? !checksPassed
+                               ? !canValidate(pr)
                                  ? `<div class="admin-rel-cell-stack">
                                       ${
                                         checksFailed
                                           ? `<span class="admin-prio-pill is-p0">❌ Checks failed</span><span class="admin-muted">A team has to fix this first</span>`
-                                          : `<span class="admin-meta-chip">⏳ Checks running</span><span class="admin-muted">You can validate it when they pass</span>`
+                                          : !checksPassed
+                                          ? `<span class="admin-meta-chip">⏳ Checks running</span><span class="admin-muted">An agent validates it next</span>`
+                                          : pr.verification?.state === "failed"
+                                          ? `<span class="admin-prio-pill is-p1">↩️ Sent back by the agent</span>${verificationHtml}`
+                                          : `<span class="admin-meta-chip">🔎 Agent validating</span><span class="admin-muted">You can review it when the agent confirms it</span>`
                                       }
                                       ${rejectBtnHtml ? `<div class="admin-rel-btn-row">${rejectBtnHtml}</div>` : ""}
                                     </div>`
                                  : `<div class="admin-rel-cell-stack">
                                     <span class="admin-safe-deploy-pill">✅ Ready for you to validate</span>
+                                    ${verificationHtml}
                                     <div class="admin-rel-btn-row">
                                       <button type="button" class="btn btn-teal btn-sm" data-approve-pr="${esc(pr.number)}" ${isPrBusy || pr.stagingOutdated ? "disabled" : ""}>${isPrBusy ? "Marking…" : "Mark Publish"}</button>
                                       ${rejectBtnHtml}
@@ -1875,9 +1888,10 @@
       const dep = adminState.data?.deployment || {};
       const rev = dep.stagingRevision || adminState.data?.health?.revision || "local";
       const stagedPrs = (dep.openPrs || []).filter((p) => p.onStaging);
+      const readyPrs = stagedPrs.filter((p) => p.approved || (p.verification?.state === "passed" && !p.stagingOutdated));
       const refLabel =
-        stagedPrs.length > 0
-          ? stagedPrs.map((p) => `#${p.number}`).join(", ")
+        readyPrs.length > 0
+          ? readyPrs.map((p) => `#${p.number}`).join(", ")
           : dep.stagingGitRef || dep.gitRef || rev;
       if (!confirm(`Queue Staging build (${refLabel}) [${rev}] for the next hourly Production Blue/Green rollout?`)) return;
       adminState.busyKey = "promo-bulk";
