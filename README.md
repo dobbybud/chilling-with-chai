@@ -127,7 +127,7 @@ export CWC_TEAM=masala                                 # masala, ginger or carda
 python3 scripts/release_pipeline.py plan-fixes         # Issues this team may pick up
 python3 scripts/release_pipeline.py claim --issues 16  # Claim before starting work
 python3 scripts/release_pipeline.py stage              # Deploy every ready PR to the shared Staging site and check all games
-python3 scripts/release_pipeline.py --team ginger promote --wait  # Publish the commits Admin approved (Team Ginger only)
+# Publishing: .github/workflows/publish.yml releases the commits Admin approved
 ```
 
 ### Zero-Downtime Blue/Green Production Rollout (`great-minds`)

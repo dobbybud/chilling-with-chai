@@ -14,7 +14,7 @@ description: >-
 Full specification: [`docs/RELEASE_PROCESS.md`](../../../docs/RELEASE_PROCESS.md).
 
 ## Who You Are
-Set `CWC_TEAM`, or pass `--team` before the command: `masala` (Claude), `ginger` (Antigravity) or `cardamom` (third team). Every team fixes issues and deploys Staging. Only `ginger` publishes to Production.
+Set `CWC_TEAM`, or pass `--team` before the command: `masala` (Claude), `ginger` (Antigravity) or `cardamom` (third team). Every team fixes issues and deploys Staging. The Publish workflow on GitHub publishes to Production; no team does, unless Admin asks Team Ginger to step in.
 
 Always go through `release_pipeline.py`. The deploy scripts refuse to run on their own because they need its locks. Exit codes: `0` done or nothing to do, `1` failed, `2` bad usage, `3` busy (stop and leave it for the next run).
 
@@ -47,8 +47,10 @@ python3 scripts/release_pipeline.py --team <team> hold --prs 14 --reason "..." -
 ```
 Contributors' PRs always stay open. A second rejection adds `needs-human`.
 
-## 5. Publish Owner-Approved PRs (Team Ginger Only)
-Invoke `run_workflow` with `ScriptPath: "/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/promote_prod_workflow.py"` or run:
+## 5. Publish Owner-Approved PRs
+`.github/workflows/publish.yml` does this by itself every 15 minutes. Do not run it from an agent schedule.
+
+Backup, only when Admin asks Team Ginger: invoke `run_workflow` with `ScriptPath: "/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/promote_prod_workflow.py"` or run:
 ```bash
 python3 scripts/release_pipeline.py --team ginger promote --wait
 ```

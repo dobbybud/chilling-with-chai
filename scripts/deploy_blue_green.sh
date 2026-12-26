@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Zero-downtime Blue/Green deployment script for Chilling with Chai (Cloud Run).
 #
-# Publishing goes through `python3 scripts/release_pipeline.py --team ginger promote`, which
+# Publishing goes through `python3 scripts/release_pipeline.py promote`, which
 # takes the Production lock, checks every approval and calls this script. Only --rollback is
 # meant to be run by hand.
 #
@@ -23,6 +23,7 @@
 #   --rollback            Move all traffic back to Blue
 #   --from-origin-main    Build from a clean worktree of origin/main
 #   --skip-tests, --skip-gameplay-tests
+#   (PRODUCTION_IMAGE=host/project/repository/name builds the image here instead of in Cloud Build)
 #   --unlocked            Emergency only: run without the release pipeline's lock
 #
 # Exit codes: 0 done, 20 failed after the switch and rolled back, 21 rollback failed too,
@@ -73,7 +74,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,31p' "$0"
+      sed -n '2,32p' "$0"
       exit 0
       ;;
     *)
@@ -193,8 +194,14 @@ if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
     --set-tags "blue=${CURRENT_REV}" --quiet
 
   echo "🟢 Building & staging new revision (${GIT_REF} @ ${GIT_SHA:0:7}) with --no-traffic --tag green..."
+  DEPLOY_FROM=(--source "$DEPLOY_SOURCE")
+  if [[ -n "${PRODUCTION_IMAGE:-}" ]]; then
+    docker build --quiet --platform linux/amd64 --tag "${PRODUCTION_IMAGE}:${GIT_SHA}" "$DEPLOY_SOURCE"
+    docker push --quiet "${PRODUCTION_IMAGE}:${GIT_SHA}"
+    DEPLOY_FROM=(--image "${PRODUCTION_IMAGE}:${GIT_SHA}")
+  fi
   gcloud run deploy "$SERVICE" \
-    --source "$DEPLOY_SOURCE" \
+    "${DEPLOY_FROM[@]}" \
     --region "$REGION" \
     --project "$PROJECT" \
     --no-traffic \

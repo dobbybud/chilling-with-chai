@@ -1,7 +1,7 @@
 ---
 name: prod-release-captain
 description: >-
-  Production release captain for Chilling with Chai, run only by the Publisher (Team Ginger).
+  Production release captain for Chilling with Chai, run only by Team Ginger as the backup for the Publish workflow, when Admin asks.
   Publishes ONLY the exact commits the owner approved in /admin#releases, after checking them
   on Staging (Gate 2), on Green at 0% traffic (Gate 3) and on the live site (Gate 4), with
   automatic rollback to Blue. Moves main only after the live check passes.

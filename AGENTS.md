@@ -50,7 +50,7 @@ Team Masala (Claude), Team Ginger (Antigravity) and any later team (Team Cardamo
 3. **Keep your claim when you stop.** Use `pause`; you come back to it first. Use `release-claim` only when the work is dropped.
 4. **Staging is shared.** Deploy only with `release_pipeline.py stage`, which takes the lock and includes every team's ready PRs. Exit code 3 means busy: try again on the next run, do not force it.
 5. **Reject only your own PRs.** For anyone else's, use `hold`, and only after `diagnose --isolate` proves the PR is the cause.
-6. **Only Team Ginger publishes**, only with `promote`, and only what Admin marked. Nobody else pushes to `main`. Never retry a failed release.
+6. **Only the Publish workflow on GitHub publishes**, and only what Admin marked. No team runs `promote` or pushes to `main`. Never retry a failed release. Team Ginger is the backup, only when Admin asks for it.
 7. **Leave the `?v=` numbers in `public/index.html` alone.** The server replaces them with a version taken from each file's content.
 8. **Admin decisions are Admin's.** Agents never use `/allow-staging`, `resume-publishing`, `--as-admin`, `--force` or `--unlocked` unless Admin asks for that exact action.
 

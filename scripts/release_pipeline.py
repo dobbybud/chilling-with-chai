@@ -8,6 +8,7 @@
   diagnose              Find which PR broke a check (`--isolate` tests main and each suspect alone)
   hold                  Leave one commit of a PR out of Staging and tell its author why
   reject                Send PRs back for rework
+  test-release          Run the unit tests on what Admin approved, without any Google Cloud access
   promote               Publish approved commits (Publisher only)
   resume-publishing     Turn publishing back on after a failed release (Admin's decision)
   status                Snapshot of issues, PRs, Staging and Production
@@ -61,7 +62,8 @@ STAGING_URL = "https://great-minds-staging-4tmq3f3fcq-uc.a.run.app"
 PRODUCTION_URL = "https://chillinwithchai.fun"
 WORKTREES_DIR = REPO_ROOT / ".worktrees"
 
-PUBLISHER_TEAM = "ginger"
+# The publish workflow on GitHub is the Publisher. Team Ginger is the backup when Admin asks for it.
+PUBLISHERS = {"github": "The publish workflow", "ginger": TEAMS["ginger"]}
 NEEDS_HUMAN_LABEL = "needs-human"
 CONTRIBUTOR_LABELS = {"help wanted", "good first issue"}
 MAX_AUTO_REWORK_ATTEMPTS = 2
@@ -860,19 +862,75 @@ def _clear_queue(prs: Sequence[Dict[str, Any]]) -> None:
 
 
 def cmd_promote(args: argparse.Namespace) -> int:
-    if _owner(args) != PUBLISHER_TEAM:
-        raise PipelineError(f"Only {TEAMS[PUBLISHER_TEAM]} publishes to Production")
+    publisher = PUBLISHERS.get(_owner(args))
+    if not publisher:
+        raise PipelineError("Only the publish workflow, or Team Ginger as its backup, publishes to Production")
     if args.dry_run:
         return _promote(args)
-    with support.deploy_lock(PRODUCTION_LOCK, TEAMS[PUBLISHER_TEAM], "Production"):
+    with support.deploy_lock(PRODUCTION_LOCK, publisher, "Production"):
         code = _promote(args)
-    if code == 0:
+    if code == 0 and not args.no_stage:
         print("\n🔄 Refreshing Staging with the remaining PRs...")
         with contextlib.suppress(LockBusy):
             cmd_stage(argparse.Namespace(
                 repo=args.repo, team=args.team, report="", force=False, skip_unit_tests=True, skip_gameplay_tests=False,
             ))
     return code
+
+
+def _sort_approvals(
+    repo: str, approvals: Sequence[Dict[str, Any]], staging: Dict[str, Any], last: Optional[Dict[str, Any]] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    issues = {int(i["number"]): i for i in support.list_open_issues(repo)}
+    return check_approvals(
+        approvals,
+        {int(a["number"]): support.get_pr(repo, int(a["number"])) for a in approvals},
+        {n: issue_claim(i.get("labels"), i.get("assignees") or []) for n, i in issues.items()},
+        _as_sha_map(staging.get("stagedPrs")),
+        last,
+    )
+
+
+def _tree(path: Path) -> str:
+    return _run(["git", "rev-parse", "HEAD^{tree}"], cwd=path, capture=True).stdout.strip()
+
+
+def cmd_test_release(args: argparse.Namespace) -> int:
+    """Test what `promote` would publish now. Reads public pages only, so it can run without a login."""
+    result = {"tree": "", "passed": ""}
+    production = _fetch_json(f"{PRODUCTION_URL}/api/health")
+    release = production.get("release") or {}
+    approvals = production.get("adminApprovals") or []
+    if not approvals:
+        print("No PRs are marked for publishing.")
+    elif release.get("paused") or release.get("state") == "publishing":
+        print("Publishing is paused." if release.get("paused") else "Another release is running.")
+        if release.get("state") == "publishing" and time.time() - int(release.get("updatedAt") or 0) / 1000 > support.LOCK_TTL_SECONDS:
+            print("❌ That release stopped halfway. Admin has to check it.", file=sys.stderr)
+            return 1
+    else:
+        staging = _fetch_json(f"{STAGING_URL}/api/health")
+        checks = staging.get("gameplayValidation") or {}
+        found = _sort_approvals(args.repo, approvals, staging)
+        for pr in found["wait"]:
+            print(f"   ⏳ PR #{pr['number']} waits: {pr['reason']}")
+        if checks.get("status") != "validated" or not checks.get("ok") or checks.get("stale"):
+            print("Staging has not passed its checks yet, so nothing is published.")
+            found = {**found, "publish": [], "drop": [], "merged": []}
+        with support.combined_build(found["publish"], "release-test") as build:
+            if found["publish"] or found["drop"] or found["merged"]:
+                result["tree"] = _tree(build["path"])
+            if build["included"]:
+                print(f"🧪 Testing {_csv(build['included'])} on main {build['baseSha'][:7]}")
+                code = _run(
+                    [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                    cwd=build["path"], check=False, env={"STAGING_URL": "", "GH_TOKEN": ""},
+                ).returncode
+                result["passed"] = "true" if code == 0 else "false"
+    if args.output:
+        with open(args.output, "a", encoding="utf-8") as fh:
+            fh.writelines(f"{key}={value}\n" for key, value in result.items())
+    return 0
 
 
 def _promote(args: argparse.Namespace) -> int:
@@ -921,14 +979,7 @@ def _promote(args: argparse.Namespace) -> int:
         print(f"❌ Staging has not passed its checks (failed games: {checks.get('failedGames') or 'none recorded'}). Nothing was published.", file=sys.stderr)
         return 1
 
-    issues = {int(i["number"]): i for i in support.list_open_issues(repo)}
-    sorted_out = check_approvals(
-        approvals,
-        {int(a["number"]): support.get_pr(repo, int(a["number"])) for a in approvals},
-        {n: issue_claim(i.get("labels"), i.get("assignees") or []) for n, i in issues.items()},
-        _as_sha_map(staging.get("stagedPrs")),
-        last,
-    )
+    sorted_out = _sort_approvals(repo, approvals, staging, last)
     for pr in sorted_out["wait"]:
         print(f"   ⏳ PR #{pr['number']} waits: {pr['reason']}")
     if args.dry_run:
@@ -949,6 +1000,11 @@ def _promote(args: argparse.Namespace) -> int:
         if not prs:
             print("Nothing to publish.")
             return 1
+        if args.tested_tree and args.tested_tree != _tree(build["path"]):
+            print("main or the approvals changed after the tests ran, so nothing was published. The next run tests again.")
+            return EXIT_BUSY
+        if args.tests_failed:
+            return _release_failed(repo, prs, 1, build["sha"])
         _write_release_status("publishing", prs, git_sha=build["sha"])
         print(f"🚀 Publishing {_csv(prs)} on main {build['baseSha'][:7]}")
         cmd = [
@@ -957,6 +1013,8 @@ def _promote(args: argparse.Namespace) -> int:
         ]
         if args.wait:
             cmd.append("--wait")
+        if args.tested_tree:
+            cmd.append("--skip-tests")
         code = _run(cmd, check=False, env={"CWC_PRODUCTION_LOCK": "held"}).returncode
         if code != 0:
             return _release_failed(repo, prs, code, build["sha"])
@@ -964,10 +1022,12 @@ def _promote(args: argparse.Namespace) -> int:
         # Live and healthy. Only now does main move, to exactly the commit that is live.
         pushed = _run(["git", "push", "origin", f"{build['sha']}:refs/heads/main"], check=False)
         if pushed.returncode != 0:
-            _run(["git", "branch", "-f", f"live-{build['sha'][:7]}", build["sha"]], check=False)
+            branch = f"live-{build['sha'][:7]}"
+            _run(["git", "branch", "-f", branch, build["sha"]], check=False)
+            kept = _run(["git", "push", "origin", f"{build['sha']}:refs/heads/{branch}"], check=False)
             message = (
                 f"Production is live and healthy on {build['sha'][:7]}, but main could not be moved to it. "
-                f"The commit is kept on the Publisher's machine as branch live-{build['sha'][:7]}."
+                f"The commit is kept {'on GitHub' if kept.returncode == 0 else 'on the machine that published it'} as branch {branch}."
             )
             _write_release_status("published", prs, paused=True, message=message, git_sha=build["sha"])
             _clear_queue(prs)
@@ -1136,10 +1196,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_rej.add_argument("--redeploy-staging", action="store_true")
     p_rej.set_defaults(func=cmd_reject)
 
+    p_test = sub.add_parser("test-release", help="Run the unit tests on what Admin approved")
+    p_test.add_argument("--output", default="", help="File to add tree=... and passed=... to")
+    p_test.set_defaults(func=cmd_test_release)
+
     p_prom = sub.add_parser("promote", help="Publish the commits Admin approved (Publisher only)")
     p_prom.add_argument("--prs", default="", help="Only these approved PRs (default: all approved)")
     p_prom.add_argument("--wait", action="store_true", help="Wait up to 10 minutes for live games to finish before switching")
     p_prom.add_argument("--dry-run", action="store_true")
+    p_prom.add_argument("--tested-tree", default="", help="Publish only if the build is exactly what test-release tested")
+    p_prom.add_argument("--tests-failed", action="store_true", help="test-release failed: take that build off the queue")
+    p_prom.add_argument("--no-stage", action="store_true", help="Leave the Staging refresh to someone else")
     p_prom.set_defaults(func=cmd_promote)
 
     p_res = sub.add_parser("resume-publishing", help="Turn publishing back on after Admin has checked a failed release")

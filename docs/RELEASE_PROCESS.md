@@ -10,7 +10,8 @@ Architecture and the New Game Blueprint: [`docs/DESIGN.md`](./DESIGN.md). Contri
 | --- | --- |
 | **Admin** (repository owner) | Prioritizes issues, reviews on Staging, approves or sends back, resumes publishing after a failure |
 | **Team Masala** (Claude) | Fixes issues, deploys Staging |
-| **Team Ginger** (Antigravity) | Fixes issues, deploys Staging, and is the only **Publisher** |
+| **Team Ginger** (Antigravity) | Fixes issues, deploys Staging. Backup for publishing when Admin asks |
+| **Publish workflow** (GitHub) | The only **Publisher**: releases what Admin marked |
 | **Team Cardamom** (open place) | Fixes issues, deploys Staging |
 | **Contributors** | Claim an issue with `/claim`, open a PR |
 
@@ -86,12 +87,11 @@ Admin marks PRs one by one in **Issues & Releases**. Only an approval made there
 
 The view follows each issue through Prioritized, Claimed, PR, Staging, Approved and Publishing. It reads GitHub, Staging and the release status file, so nobody updates it by hand.
 
-## 5. Publish (Team Ginger only)
+## 5. Publish
 
-```bash
-python3 scripts/release_pipeline.py --team ginger promote --dry-run
-python3 scripts/release_pipeline.py --team ginger promote --wait
-```
+`.github/workflows/publish.yml` checks every 15 minutes for PRs Admin marked, and ends at once when there are none. To start it right away: **Actions, Publish, Run workflow**.
+
+The unit tests run first, in a job without any access to Production. The second job signs in and publishes only if its build is exactly the one that was tested. Then it runs `promote`:
 
 1. Take the Production lock. Stop if publishing is paused or Staging has not passed its checks.
 2. Re-check every approval: same commit, still claimed, still on Staging. Anything that changed leaves the queue with a comment.
@@ -106,7 +106,9 @@ python3 scripts/release_pipeline.py --team ginger promote --wait
 | After the switch | Traffic returns to the previous version. Publishing pauses until Admin clicks **Resume publishing** |
 | `main` cannot be moved after a good release | Production stays on the new version. Publishing pauses so Admin can fix `main` |
 
-The same release is never retried automatically.
+The same release is never retried automatically. GitHub emails Admin when a run fails.
+
+**Backup:** if GitHub Actions is down and Admin asks for it, Team Ginger runs `python3 scripts/release_pipeline.py --team ginger promote --wait` on a signed-in computer. Admin first has to allow that push in the rule that protects `main`.
 
 **Emergency rollback:** `./scripts/deploy_blue_green.sh --rollback`
 
@@ -124,12 +126,13 @@ The same release is never retried automatically.
 - **Builders:** GitHub write access, and deploy rights to the Staging service and bucket only.
 - **Deploy Staging workflow:** signs in without a stored key as `staging-deployer`, which can only change the Staging service, its bucket and its image repository. Google Cloud accepts it only from that workflow file on `main`.
 - **Staging runs as its own account** (`great-minds-staging-runner`) with its own session secret and invite code, so code under review cannot reach Production's data or sign an approval.
-- **Publisher:** also Production deploy rights, and permission to push to `main`.
+- **Publish workflow:** signs in without a stored key as `production-publisher`, accepted only from that workflow file on `main`. The key that moves `main` is in the `production` environment, which only `main` can use.
+- **`main` is protected:** only that key can push to it.
 - **Production's `GITHUB_TOKEN`:** `Issues` and `Pull requests` read and write, plus optional `Contents` read and write to delete rejected `fix/` branches.
 
 ## Antigravity schedule
 
 - **Hourly at :00**, `fix_and_stage_workflow.py`: checks `status --json` first and stops at once when there is nothing to do.
-- **Hourly at :30**, `promote_prod_workflow.py`: checks `/api/health` first and stops at once when nothing is approved or publishing is paused.
+- `promote_prod_workflow.py` is only the backup for the Publish workflow. Keep its schedule off.
 
 Scheduled prompts saved in Antigravity should only call these commands with `--team ginger`, and start from the latest `main`.

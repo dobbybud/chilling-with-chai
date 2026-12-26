@@ -446,6 +446,47 @@ class TestPublishing(FakeServicesCase):
         self.assertEqual((self.status()["state"], self.status()["paused"]), ("published", False))
         self.assertIsNone(self.svc.get(support.PRODUCTION_LOCK))
 
+    def run_test_release(self):
+        """Run test-release and return (tree, passed), as the publish workflow does."""
+        out = self.clone.parent / "output"
+        out.write_text("")
+        self.assertEqual(self.cli("test-release", "--output", str(out))[0], 0)
+        return tuple(line.split("=", 1)[1] for line in out.read_text().splitlines())
+
+    def commit_test(self, num, body):
+        git(self.clone, "checkout", "-q", "--detach", self.base)
+        (self.clone / "tests").mkdir(exist_ok=True)
+        self.shas[num] = self.staged[num] = self.commit("tests/test_x.py", f"import unittest\nclass T(unittest.TestCase):\n    def test_x(self): {body}\n")
+        git(self.clone, "push", "-q", "-f", "origin", f"HEAD:refs/pull/{num}/head")
+        self.svc.prs[num] = make_pr(num, sha=self.shas[num], body=f"Fixes #{num + 100}")
+        git(self.clone, "checkout", "-q", "main")
+
+    def test_workflow_publishes_only_what_it_tested(self):
+        self.assertEqual(self.run_test_release(), ("", ""))
+        self.commit_test(12, "pass")
+        self.approve(12)
+        tree, passed = self.run_test_release()
+        self.assertEqual(passed, "true")
+        self.approve(11, 12)
+        self.assertEqual(self.promote("--no-stage", "--tested-tree", tree, team="github")[0], pipeline.EXIT_BUSY)
+        self.assertEqual((self.deploys, self.queue()), ([], [11, 12]))
+        self.approve(12)
+        self.assertEqual(self.promote("--no-stage", "--tested-tree", tree, team="github")[0], 0)
+        self.assertEqual(self.main(), self.deploys[0])
+
+    def test_workflow_takes_a_build_with_failing_tests_off_the_queue(self):
+        self.commit_test(12, "self.fail()")
+        self.approve(12)
+        tree, passed = self.run_test_release()
+        self.assertEqual(passed, "false")
+        self.assertEqual(self.promote("--no-stage", "--tested-tree", tree, "--tests-failed", team="github")[0], 1)
+        self.assertEqual((self.deploys, self.queue(), self.main()), ([], [], self.base))
+
+    def test_workflow_stays_quiet_while_an_approved_commit_is_not_on_staging(self):
+        self.approve(12)
+        self.staged = {}
+        self.assertEqual(self.run_test_release(), ("", ""))
+
     def test_an_approval_written_without_the_admin_view_is_refused(self):
         self.approve(11, 12)
         self.admin_approvals.pop()
