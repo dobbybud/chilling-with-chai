@@ -2580,7 +2580,7 @@
     `;
 
     return `
-      <section class="cn-lobby">
+      <section class="cn-lobby ${room.isHost ? "cn-lobby--host" : "cn-lobby--player"}">
         <div class="cn-lobby-top">
           <div class="panel-card cn-join-card">
             <div class="qr-box">${qrSvg}</div>

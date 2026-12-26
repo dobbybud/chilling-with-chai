@@ -35,6 +35,21 @@ class TestMobileUiIssue45(unittest.TestCase):
         self.assertIn("slot.dataset.renderedHtml !== nextHtml", self.feedback_js)
         self.assertIn("}, 450);", self.feedback_js)
 
+    def test_codenames_lobby_prevents_horizontal_overflow_on_mobile(self):
+        self.assertIn(
+            'class="cn-lobby ${room.isHost ? "cn-lobby--host" : "cn-lobby--player"}"',
+            self.app_js,
+        )
+        self.assertIn(".cn-lobby-top > *", self.styles_css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr);", self.styles_css)
+        self.assertIn(".cn-lobby--player .cn-header-card", self.styles_css)
+        self.assertIn(".join-url-pill-btn", self.styles_css)
+        self.assertIn("overflow-x: clip;", self.styles_css)
+
+    def test_styles_cache_buster_bumped(self):
+        index_html = (ROOT / "public" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("/styles.css?v=24", index_html)
+
 
 if __name__ == "__main__":
     unittest.main()
