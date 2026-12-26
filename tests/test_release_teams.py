@@ -681,6 +681,14 @@ class TestAdminView(unittest.TestCase):
         self.store.approve_pr_for_promotion("rev", 6, "owner@example.com", sha=SHA_C)
         self.assertEqual([p["number"] for p in self.store.get_promotion_approval()["approvedPrs"]], [3, 6])
 
+    def test_prs_can_be_marked_only_after_the_checks_pass(self):
+        passed = {"status": "validated", "ok": True, "stale": False}
+        for validation, state in (
+            (None, "running"), ({"status": "idle"}, "running"), ({**passed, "stale": True}, "running"),
+            ({**passed, "ok": False}, "failed"), (passed, "passed"),
+        ):
+            self.assertEqual(app_mod.staging_checks_state(validation), state)
+
     def test_release_status_and_resume(self):
         self.assertEqual(self.store.get_release_status()["state"], "idle")
         self.store.release_status_path.write_text(json.dumps({"state": "failed", "paused": True, "prs": [{"number": 3, "sha": SHA_A}]}))

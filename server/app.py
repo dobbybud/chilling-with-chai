@@ -230,6 +230,14 @@ def _build_staging_validation_snapshot(git_sha: str, current_rev: str) -> Dict:
     return {**val, "stale": stale}
 
 
+def staging_checks_state(validation: Optional[Dict]) -> str:
+    """`passed`, `failed` or `running` for the build that is on Staging now."""
+    val = validation if isinstance(validation, dict) else {}
+    if val.get("status") != "validated" or val.get("stale"):
+        return "running"
+    return "passed" if val.get("ok") else "failed"
+
+
 def get_effective_staging_info(force_refresh: bool = False) -> Dict:
     """Return live Staging deployment info (from local env on Staging, or Staging /api/health on Production)."""
     git_info = get_deploy_git_info()
@@ -650,6 +658,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
             "stagingGitSha": staging_info["gitSha"],
             "stagingReachable": staging_info["reachable"],
             "stagingValidation": staging_info.get("gameplayValidation"),
+            "stagingChecks": staging_checks_state(staging_info.get("gameplayValidation")),
             "release": release_status,
             "openPrs": open_prs_list,
             "mergedPrs": merged_prs_list,
@@ -2261,6 +2270,12 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             )
             admin_email = admin_user.get("email") or ADMIN_EMAIL
 
+            checks = staging_checks_state(staging_info.get("gameplayValidation"))
+            checks_error = "" if checks == "passed" else (
+                f"The game checks on Staging {'are still running' if checks == 'running' else 'failed'}. "
+                "You can mark PRs for publishing once they pass."
+            )
+
             if action == "approve_pr":
                 try:
                     pr_num = int(body.get("prNumber") or 0)
@@ -2290,6 +2305,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                         return
                     pr_sha = staged_sha
                 pr_title = str(body.get("title") or "").strip()
+                if checks_error:
+                    self._send_json(409, {"error": checks_error})
+                    return
                 try:
                     store.approve_pr_for_promotion(
                         rev,
@@ -2406,6 +2424,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                     if not approved_prs:
                         self._send_json(409, {"error": "Every staged PR has newer commits. Review them again after the next Staging deploy."})
                         return
+                if checks_error:
+                    self._send_json(409, {"error": checks_error})
+                    return
                 try:
                     store.approve_promotion(
                         rev,

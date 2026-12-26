@@ -154,6 +154,7 @@ class TestAdminAnalytics(unittest.TestCase):
                 "gitRef": "staging-preview",
                 "gitSha": "abcdef1234567890",
                 "stagedPrNumbers": [3, 4, 7],
+                "gameplayValidation": {"status": "validated", "ok": True, "stale": False},
             }
             fake_open_prs = {
                 "githubOk": True,
@@ -561,6 +562,7 @@ class TestAdminAnalytics(unittest.TestCase):
             "gitRef": "fix/issue-2",
             "gitSha": "2affec6471887d85065b9dc6405d1f7a315d2fc0",
             "stagedPrNumbers": [4],
+            "gameplayValidation": {"status": "validated", "ok": True, "stale": False},
         }
         fake_open_prs = {
             "githubOk": True,
@@ -600,6 +602,15 @@ class TestAdminAnalytics(unittest.TestCase):
                 headers={"Authorization": f"Bearer {token}"},
             )
             self.assertEqual(st_bad, 400)
+
+            # Nothing can be marked while the checks run or after they fail
+            for checks in ({"status": "validated", "ok": True, "stale": True}, {"status": "validated", "ok": False}):
+                for body in ({"action": "approve_pr", "prNumber": 4}, {"action": "approve_all"}):
+                    with mock.patch.dict(fake_staging_health, {"gameplayValidation": checks}):
+                        st_early, _, _ = self._invoke(
+                            "POST", "/api/analytics/promotion", body=body, headers={"Authorization": f"Bearer {token}"}
+                        )
+                    self.assertEqual(st_early, 409)
 
             # Approving staged PR #4 directly from Production succeeds and updates Production /api/health
             st_app, app_raw, _ = self._invoke(
