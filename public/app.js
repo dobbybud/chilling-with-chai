@@ -3810,7 +3810,8 @@
     return () => {
       for (const [old, value] of fields) {
         const el = document.getElementById(old.id);
-        if (el && el !== old) el.value = value;
+        // The room has a newer value, for example the clue as it was just accepted.
+        if (el && el !== old && el.defaultValue === old.defaultValue) el.value = value;
       }
       for (const [old, className, index, top, left] of boxes) {
         const el = root.getElementsByClassName(className)[index];
