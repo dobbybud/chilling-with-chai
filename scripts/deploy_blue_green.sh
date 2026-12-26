@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Zero-downtime Blue/Green deployment script for Chilling with Chai (Cloud Run).
 #
-# Publishing goes through `python3 scripts/release_pipeline.py --team ginger promote`, which
+# Publishing goes through `python3 scripts/release_pipeline.py promote`, which
 # takes the Production lock, checks every approval and calls this script. Only --rollback is
 # meant to be run by hand.
 #
@@ -23,6 +23,7 @@
 #   --rollback            Move all traffic back to Blue
 #   --from-origin-main    Build from a clean worktree of origin/main
 #   --skip-tests, --skip-gameplay-tests
+#   (PRODUCTION_IMAGE=host/project/repository/name builds the image here instead of in Cloud Build)
 #   --unlocked            Emergency only: run without the release pipeline's lock
 #
 # Exit codes: 0 done, 20 failed after the switch and rolled back, 21 rollback failed too,
@@ -73,7 +74,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,31p' "$0"
+      sed -n '2,32p' "$0"
       exit 0
       ;;
     *)
@@ -85,7 +86,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$MODE" != "rollback" && "${CWC_PRODUCTION_LOCK:-}" != "held" && "$UNLOCKED" != "true" ]]; then
-  echo "❌ Publish with: python3 scripts/release_pipeline.py --team ginger promote" >&2
+  echo "❌ Publish with the Publish workflow on GitHub, or: python3 scripts/release_pipeline.py promote" >&2
   echo "   (Emergency only: add --unlocked to run this script on its own.)" >&2
   exit 2
 fi
@@ -125,6 +126,19 @@ traffic = svc.get('status', {}).get('traffic', [])
 best = max(traffic, key=lambda t: int(t.get('percent') or 0), default={})
 print(best.get('revisionName', ''))
 "
+}
+
+# The check script comes with the release. On GitHub this machine also holds the Production login and
+# the key for main, so the script runs in a container that sees only the release's own files.
+run_game_checks() {
+  local source
+  source="$(cd "${DEPLOY_SOURCE:-.}" && pwd)"
+  if [[ -n "${PRODUCTION_IMAGE:-}" ]]; then
+    docker run --rm --volume "${source}:/release:ro" --env PYTHONDONTWRITEBYTECODE=1 \
+      python:3.12-slim python3 /release/scripts/validate_gameplay.py --base-url "$1"
+  else
+    python3 "${source}/scripts/validate_gameplay.py" --base-url "$1"
+  fi
 }
 
 get_tag_url() {
@@ -193,8 +207,14 @@ if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
     --set-tags "blue=${CURRENT_REV}" --quiet
 
   echo "🟢 Building & staging new revision (${GIT_REF} @ ${GIT_SHA:0:7}) with --no-traffic --tag green..."
+  DEPLOY_FROM=(--source "$DEPLOY_SOURCE")
+  if [[ -n "${PRODUCTION_IMAGE:-}" ]]; then
+    docker build --quiet --platform linux/amd64 --tag "${PRODUCTION_IMAGE}:${GIT_SHA}" "$DEPLOY_SOURCE"
+    docker push --quiet "${PRODUCTION_IMAGE}:${GIT_SHA}"
+    DEPLOY_FROM=(--image "${PRODUCTION_IMAGE}:${GIT_SHA}")
+  fi
   gcloud run deploy "$SERVICE" \
-    --source "$DEPLOY_SOURCE" \
+    "${DEPLOY_FROM[@]}" \
     --region "$REGION" \
     --project "$PROJECT" \
     --no-traffic \
@@ -230,7 +250,7 @@ if [[ "$MODE" == "deploy" || "$MODE" == "stage" ]]; then
 
   if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
     echo "🎮 Running all-games live multiplayer gameplay validation against isolated Green..."
-    if ! python3 "$DEPLOY_SOURCE/scripts/validate_gameplay.py" --base-url "$GREEN_URL"; then
+    if ! run_game_checks "$GREEN_URL"; then
       echo "❌ Green multiplayer gameplay validation FAILED! Aborting — Blue remains 100% live." >&2
       exit 1
     fi
@@ -314,7 +334,7 @@ fi
 echo "$LIVE_HEALTH" | python3 -m json.tool
 if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
   # Covers the game list too: a missing published game fails the validation.
-  python3 "${DEPLOY_SOURCE:-.}/scripts/validate_gameplay.py" --base-url "$LIVE_DOMAIN"
+  run_game_checks "$LIVE_DOMAIN"
 fi
 echo ""
 echo "🎉 Blue/Green cutover complete!"

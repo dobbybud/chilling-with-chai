@@ -89,6 +89,6 @@ New games must follow the **New Game Blueprint** in [`docs/DESIGN.md`](./docs/DE
 1. Every PR must be for an issue **you claimed**, including docs and script changes. Write `Fixes #<NUMBER>` in the description for each issue it fixes. Related issues can share a PR (up to 3). If there is no issue yet, open one and claim it.
 2. Fill out the PR template checklist (`.github/PULL_REQUEST_TEMPLATE.md`) and mark the PR ready for review. Drafts are not deployed.
 3. **What happens next:**
-   - **Shared Staging:** Ready PRs from everyone are deployed together and all published games are checked. If yours is left out, a comment says why. A PR from outside the team waits for Admin's OK on each commit before its code runs.
+   - **Shared Staging:** Ready PRs from everyone are deployed together and all published games are checked. If yours is left out, a comment says why. A PR from outside the team waits until Team Masala has read each new commit, because its code runs there.
    - **Admin review:** Admin tries it on Staging and marks it for publishing or sends it back with feedback. Your PR stays open if it is sent back: push a fix and it is picked up again. New commits after approval need a new review.
    - **Production:** The approved commit is tested next to the live site, switched live, and checked again. Only then does `main` move, and GitHub shows your PR as merged.

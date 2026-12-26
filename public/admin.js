@@ -875,7 +875,7 @@
     const SKIP_LABELS = {
       conflict: "Left out of Staging: conflicts with another PR",
       claim: "Left out of Staging: issue not claimed by its author",
-      outside: "Waiting for your OK to run on Staging",
+      outside: "From outside the project. Team Masala checks the code before Staging",
       hold: "Left out of Staging: this commit failed a check",
       label: "Left out of Staging by its label",
       draft: "Draft, not deployed to Staging",
@@ -941,7 +941,7 @@
 
     const renderReleasesView = () => `
         ${renderReleaseStatus()}
-        <!-- Environment Flow Strip: Staging Preview → Hourly Rollout → Production -->
+        <!-- Environment Flow Strip: Staging Preview → Rollout → Production -->
         <div class="admin-env-strip">
           <div class="admin-env-card ${stagedOpenPrs.length > 0 ? "is-active-stage" : ""}">
             <div class="admin-env-head">
@@ -986,7 +986,7 @@
 
           <div class="admin-env-card ${isPendingProd ? "is-queued" : ""}">
             <div class="admin-env-head">
-              <div class="admin-env-eyebrow">2 · Hourly Prod Rollout</div>
+              <div class="admin-env-eyebrow">2 · Publishing</div>
             </div>
             <div class="admin-env-main">
               ${
@@ -1895,7 +1895,7 @@
         readyPrs.length > 0
           ? readyPrs.map((p) => `#${p.number}`).join(", ")
           : dep.stagingGitRef || dep.gitRef || rev;
-      if (!confirm(`Queue Staging build (${refLabel}) [${rev}] for the next hourly Production Blue/Green rollout?`)) return;
+      if (!confirm(`Queue Staging build (${refLabel}) [${rev}] for publishing to Production?`)) return;
       adminState.busyKey = "promo-bulk";
       adminState.error = "";
       repaint();
@@ -1913,7 +1913,7 @@
       if (res.ok) {
         adminState.data = res.data;
         const queued = (res.data?.health?.promotionPrNumbers || []).map((n) => `#${n}`).join(", ");
-        showAdminToast(`Queued ${queued || refLabel} for the next hourly Production rollout.`);
+        showAdminToast(`Queued ${queued || refLabel} for publishing. It usually goes live within an hour.`);
       } else {
         adminState.error = res.data?.error || "Could not mark revision for publish.";
       }
@@ -1943,7 +1943,7 @@
       adminState.busyKey = "";
       if (res.ok) {
         adminState.data = res.data;
-        showAdminToast(`PR #${prNum} marked for the next hourly Production rollout.`);
+        showAdminToast(`PR #${prNum} marked for publishing. It usually goes live within an hour.`);
       } else {
         adminState.error = res.data?.error || `Could not approve PR #${prNum}.`;
       }

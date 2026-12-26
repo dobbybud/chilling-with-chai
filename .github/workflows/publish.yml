@@ -1,0 +1,91 @@
+name: Publish
+
+# Publishes the commits Admin marked in the admin view. Does nothing when none are marked.
+#
+# Google Cloud only accepts this file on `main`, and its account can only release Production.
+# The key that moves `main` is kept in the `production` environment, which only `main` can use.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      tree: ${{ steps.test.outputs.tree }}
+      passed: ${{ steps.test.outputs.passed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test what is marked for publishing
+        id: test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_IN_CONTAINER: "true" # code from PRs never runs next to the token
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 scripts/release_pipeline.py test-release --output "$GITHUB_OUTPUT"
+
+  publish:
+    needs: test
+    if: needs.test.outputs.tree != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: write # deletes published fix/ branches
+      id-token: write # signs in to Google Cloud without a stored key
+      issues: write
+      pull-requests: write
+      actions: write # starts the Staging refresh
+    env:
+      IMAGE_HOST: us-central1-docker.pkg.dev
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.MAIN_DEPLOY_KEY }}
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          project_id: great-minds-party-8472
+          workload_identity_provider: projects/357576762111/locations/global/workloadIdentityPools/github-publish/providers/publish-workflow
+          service_account: production-publisher@great-minds-party-8472.iam.gserviceaccount.com
+      - name: Publish
+        env:
+          CWC_TEAM: github
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION_IMAGE: ${{ env.IMAGE_HOST }}/great-minds-party-8472/production/chilling-with-chai
+          TREE: ${{ needs.test.outputs.tree }}
+          PASSED: ${{ needs.test.outputs.passed }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gcloud auth configure-docker "$IMAGE_HOST" --quiet
+          ARGS=(--wait --no-stage --tested-tree "$TREE")
+          if [[ "$PASSED" == "false" ]]; then ARGS+=(--tests-failed); fi
+          code=0
+          python3 scripts/release_pipeline.py promote "${ARGS[@]}" || code=$?
+          if [[ "$code" == 3 ]]; then
+            echo "::notice::Nothing was published this time. The next run tries again."
+            exit 0
+          fi
+          exit "$code"
+      - name: Refresh Staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/stage.yml/dispatches" -f ref=main

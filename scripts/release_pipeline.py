@@ -6,9 +6,11 @@
   stage                 Deploy every ready PR to Staging together and validate it
   validate              Run the multiplayer gameplay checks and optionally upload the receipt
   diagnose              Find which PR broke a check (`--isolate` tests main and each suspect alone)
+  open-issue, open-pr   Open an issue, or a PR for issues this team claimed
   verify                Record whether PRs on Staging do what their issue asked for
   hold                  Leave one commit of a PR out of Staging and tell its author why
   reject                Send PRs back for rework
+  test-release          Run the unit tests on what Admin approved, without any Google Cloud access
   promote               Publish approved commits (Publisher only)
   resume-publishing     Turn publishing back on after a failed release (Admin's decision)
   status                Snapshot of issues, PRs, Staging and Production
@@ -27,6 +29,7 @@ import re
 import sys
 import tempfile
 import time
+import uuid
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -63,7 +66,8 @@ STAGING_URL = "https://great-minds-staging-4tmq3f3fcq-uc.a.run.app"
 PRODUCTION_URL = "https://chillinwithchai.fun"
 WORKTREES_DIR = REPO_ROOT / ".worktrees"
 
-PUBLISHER_TEAM = "ginger"
+# The publish workflow on GitHub is the Publisher. Team Ginger is the backup when Admin asks for it.
+PUBLISHERS = {"github": "GitHub", "ginger": TEAMS["ginger"]}
 NEEDS_HUMAN_LABEL = "needs-human"
 VERIFY_FAILED_MARK = "<!-- staging-verify-failed -->"
 CONTRIBUTOR_LABELS = {"help wanted", "good first issue"}
@@ -171,19 +175,26 @@ def select_issues_for_parallel_fix(
     max_parallel: int = 3,
     explicit_issues: Optional[Sequence[int]] = None,
     team: str = "",
+    broken_prs: Sequence[int] = (),
 ) -> List[Dict[str, Any]]:
-    """Issues this team may work on: its own unfinished claims first, then unclaimed priorities."""
+    """Issues this team may work on: its own unfinished claims first, then unclaimed priorities.
+
+    `broken_prs` are open PRs that Staging left out until their owner fixes them. Their issues
+    come back to that owner with `fixPr` set.
+    """
     in_flight: Set[int] = set()
+    to_fix: Dict[int, Dict[str, Any]] = {}
     for pr in open_prs:
         if {n.lower() for n in label_names(pr.get("labels"))} & EXCLUDED_STAGE_LABELS:
             continue
-        in_flight.update(
-            linked_issue_numbers(
-                str(pr.get("headRefName") or pr.get("branch") or ""),
-                str(pr.get("title") or ""),
-                str(pr.get("body") or ""),
-            )
+        linked = linked_issue_numbers(
+            str(pr.get("headRefName") or pr.get("branch") or ""),
+            str(pr.get("title") or ""),
+            str(pr.get("body") or ""),
         )
+        if pr.get("number") in broken_prs:
+            to_fix.update({n: pr for n in linked[:1]})  # one entry per PR, however many issues it has
+        in_flight.update(linked)
 
     explicit_set = set(explicit_issues or [])
     candidates: List[Tuple[Tuple[int, int, int, int, int], Dict[str, Any]]] = []
@@ -198,9 +209,10 @@ def select_issues_for_parallel_fix(
         if claim["owner"] and not mine:
             continue  # someone else holds it, even when asked for by number
         prio_rank = min((PRIORITY_ORDER[l] for l in low_labels if l in PRIORITY_ORDER), default=99)
-        needs_rework = "needs-rework" in low_labels
+        fix_pr = to_fix.get(num) if mine else None
+        needs_rework = bool(fix_pr) or "needs-rework" in low_labels
         if not explicit_set:
-            if num in in_flight or NEEDS_HUMAN_LABEL in low_labels:
+            if (num in in_flight and not fix_pr) or NEEDS_HUMAN_LABEL in low_labels:
                 continue
             if not mine and (low_labels & CONTRIBUTOR_LABELS or (prio_rank == 99 and not needs_rework)):
                 continue
@@ -220,7 +232,8 @@ def select_issues_for_parallel_fix(
                     "claimedByUs": mine,
                     "paused": claim["paused"],
                     "votes": votes,
-                    "branch": f"fix/issue-{num}",
+                    "branch": fix_pr["headRefName"] if fix_pr else f"fix/issue-{num}",
+                    "fixPr": fix_pr["number"] if fix_pr else 0,
                     "url": str(issue.get("html_url") or issue.get("url") or ""),
                 },
             )
@@ -386,6 +399,16 @@ def _need_owner(args: argparse.Namespace) -> str:
     return owner
 
 
+def _broken_prs(repo: str, issues: Sequence[Dict[str, Any]], prs: Sequence[Dict[str, Any]]) -> List[int]:
+    """Open PRs whose latest commit failed a Staging check or conflicts with an older PR."""
+    comments = {p["number"]: support.list_comments(repo, p["number"]) for p in prs}
+    _, left_out = support.screen_prs(prs, {int(i["number"]): i for i in issues}, comments)
+    held = {p["number"] for p in left_out if p["reason"] == "hold"}
+    skipped = (_health(STAGING_URL).get("skippedPrs") or []) if prs else []
+    conflicts = _as_sha_map([p for p in skipped if p.get("reason") == "conflict"])
+    return sorted(held | {p["number"] for p in prs if conflicts.get(p["number"]) == p["headSha"]})
+
+
 def _plan(args: argparse.Namespace) -> List[Dict[str, Any]]:
     issues = support.list_open_issues(args.repo)
     prs = support.list_open_prs(args.repo)
@@ -393,7 +416,8 @@ def _plan(args: argparse.Namespace) -> List[Dict[str, Any]]:
     if args.issues and not explicit:
         raise PipelineError(f"No issue numbers found in --issues {args.issues!r}")
     selected = select_issues_for_parallel_fix(
-        issues, prs, max_parallel=args.max_parallel, explicit_issues=explicit, team=_owner(args)
+        issues, prs, max_parallel=args.max_parallel, explicit_issues=explicit, team=_owner(args),
+        broken_prs=_broken_prs(args.repo, issues, prs),
     )
     waiting = [
         p for p in prs
@@ -416,6 +440,8 @@ def cmd_plan_fixes(args: argparse.Namespace) -> int:
     print(f"{len(selected)} issue(s) ready:")
     for item in selected:
         flags = [f for f, on in (("ours", item["claimedByUs"]), ("paused", item["paused"]), ("needs-rework", item["needsRework"])) if on]
+        if item["fixPr"]:
+            flags.append(f"push a fix to PR #{item['fixPr']}")
         if item["priority"]:
             flags.append(item["priority"])
         print(f"  #{item['number']:<4} [{', '.join(flags)}] {item['title']}")
@@ -480,14 +506,18 @@ def cmd_prepare_worktrees(args: argparse.Namespace) -> int:
             print(f"ℹ️  Keeping existing worktree {wt_path}", file=sys.stderr)
             prepared.append({"number": num, "branch": item["branch"], "worktree": str(wt_path), "title": item["title"]})
             continue
-        ok, message = support.claim_issue(args.repo, num, owner, item["branch"])
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            ok, message = support.claim_issue(args.repo, num, owner, item["branch"])
+        else:
+            code, message = _on_github(args.repo, owner, "claim", [f"--issues={num}", f"--branch={item['branch']}"])
+            ok = code == 0
         print(message, file=sys.stderr)
         if not ok:
             continue
         branch = item["branch"]
         remote_ref = f"origin/{branch}"
         remote_exists = _run(["git", "rev-parse", "--verify", "--quiet", remote_ref], check=False, capture=True).returncode == 0
-        if remote_exists and item["needsRework"]:
+        if remote_exists and item["needsRework"] and not item["fixPr"]:
             branch, remote_exists = f"{branch}-r{int(time.time())}", False
         elif remote_exists and not item["claimedByUs"]:
             branch, remote_exists = f"{branch}-{owner}", False
@@ -573,7 +603,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
         print(f"   ⏭️  PR #{pr['number']} left out: {'; '.join(pr['details'])}")
     support.notify_left_out(args.repo, left_out, comments)
 
-    with support.deploy_lock(STAGING_LOCK, TEAMS.get(owner, owner), "Staging"):
+    with support.deploy_lock(STAGING_LOCK, {**TEAMS, **PUBLISHERS}.get(owner, owner), "Staging"):
         # Read Staging inside the lock, so a deploy that just finished is not repeated.
         health = _health(STAGING_URL)
         state = _staging_state(args.repo, ready, health)
@@ -612,29 +642,81 @@ def cmd_stage(args: argparse.Namespace) -> int:
         print("\n🔎 Looking for the PR behind the failed checks...")
         args_diag = argparse.Namespace(report=str(report_path), prs="", repo=args.repo, json=False, isolate=False)
         cmd_diagnose(args_diag)
+    if code != 0 and args.hold_culprits:
+        _hold_culprits(args.repo, str(report_path), build["included"])
     return 1 if code else 0
 
 
-def _isolate(repo: str, games: Sequence[str], suspects: Sequence[int]) -> Dict[str, Any]:
-    """Run the failed games against main alone, then against main plus each suspect alone."""
+def _hold_culprits(repo: str, report_path: str, staged: Sequence[Dict[str, Any]]) -> None:
+    """Leave out the PRs that fail on their own. The next run deploys the others.
+
+    Without a report the deploy stopped before the game checks, so the unit tests are run instead.
+    """
+    report = Path(report_path)
+    result = json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
+    if not staged or (result and result.get("ok")):
+        return
+    games = result.get("failedGames") or [] if result else None  # [] means the checks outside the games failed
+    what = "the unit tests fail" if games is None else "these games fail their checks" if games else "the site checks fail"
+    found = _isolate(games, staged)
+    if not found["mainPasses"]:
+        print("The same checks also fail on main alone, so no PR is held. File an issue.")
+    elif not found["culprits"]:
+        print("No PR fails on its own, so no PR is held.")
+    else:
+        cmd_hold(argparse.Namespace(
+            repo=repo, prs=",".join(map(str, found["culprits"])), report=report_path if games else "",
+            reason=f"With only this PR added to main, {what}.",
+            # The commits that were tested, not a fix that was pushed in the meantime.
+            shas={p["number"]: p["headSha"] for p in staged},
+        ))
+
+
+def _isolate(games: Optional[Sequence[str]], suspects: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Run the failed games against main alone, then against main plus each suspect alone.
+
+    `games` None runs the unit tests instead.
+    """
 
     def passes(prs: Sequence[Dict[str, Any]]) -> Optional[bool]:
         with support.combined_build(prs, "isolate") as build:
             if build["conflicts"]:
                 return None
-            cmd = [sys.executable, "scripts/validate_gameplay.py", "--in-process"]
-            if games:
-                cmd += ["--games", ",".join(games)]
-            return _run(cmd, cwd=build["path"], check=False, capture=True).returncode == 0
+            if games is None:
+                cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
+            else:
+                # A game that only one PR adds does not exist on main or in the other PRs.
+                known = [g for g in games if _has_game(build["path"], g)]
+                if games and not known:
+                    return True
+                cmd = [sys.executable, "scripts/validate_gameplay.py", "--in-process"]
+                if known:
+                    cmd += ["--games", ",".join(known)]
+            return _run_from_build(cmd, build["path"], capture=True) == 0
 
     if not passes([]):
         return {"mainPasses": False, "culprits": [], "cleared": []}
-    results = {num: passes([support.get_pr(repo, num)]) for num in suspects}
+    results = {pr["number"]: passes([pr]) for pr in suspects}
     return {
         "mainPasses": True,
         "culprits": [n for n, ok in results.items() if ok is False],
         "cleared": [n for n, ok in results.items() if ok],
     }
+
+
+def _run_from_build(cmd: Sequence[str], path: Path, capture: bool = False) -> int:
+    """Run Python code from PRs. On GitHub it runs in a container, away from the login and the token."""
+    if os.environ.get("STAGING_IMAGE") or os.environ.get("TEST_IN_CONTAINER"):
+        cmd = [
+            "docker", "run", "--rm", "--init", "--volume", f"{path}:/build:ro", "--workdir", "/build",
+            "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "STAGING_URL=", "--env", "ARCADE_DATA_DIR=/tmp/data",
+            "python:3.12", "python3", *cmd[1:],
+        ]
+    return _run(cmd, cwd=path, check=False, capture=capture, env={"GH_TOKEN": "", "STAGING_URL": ""}).returncode
+
+
+def _has_game(path: Path, game_id: str) -> bool:
+    return _run(["git", "grep", "-qwF", "-e", game_id, "--", "server"], cwd=path, check=False, capture=True).returncode == 0
 
 
 def cmd_diagnose(args: argparse.Namespace) -> int:
@@ -659,7 +741,8 @@ def cmd_diagnose(args: argparse.Namespace) -> int:
     diag = attribute_failures_to_prs(report, pr_details)
     if args.isolate:
         # File overlap is only a hint, so when it finds nobody, test every PR.
-        diag["isolation"] = _isolate(args.repo, report.get("failedGames") or [], diag["suspectPrNumbers"] or pr_nums)
+        suspects = diag["suspectPrNumbers"] or pr_nums
+        diag["isolation"] = _isolate(report.get("failedGames") or [], [p for p in pr_details if p["number"] in suspects])
     if args.json:
         print(json.dumps(diag, indent=2))
         return 0
@@ -705,15 +788,18 @@ def cmd_hold(args: argparse.Namespace) -> int:
         raise PipelineError("hold needs --prs and a --reason")
     details = _report_summary(args.report)
     for num in numbers:
-        pr = support.get_pr(args.repo, num)
+        sha = getattr(args, "shas", {}).get(num) or support.get_pr(args.repo, num)["headSha"]
         support.add_comment(
             args.repo, num,
-            f"<!-- staging-hold:{pr['headSha']} -->\n### Left out of Staging\n\n{args.reason.strip()}{details}\n\n"
-            f"Commit `{pr['headSha'][:7]}` stays out. Push a fix and the new commit is picked up automatically.",
+            f"<!-- staging-hold:{sha} -->\n### Left out of Staging\n\n{args.reason.strip()}{details}\n\n"
+            f"Commit `{sha[:7]}` stays out. Push a fix and the new commit is picked up automatically.",
         )
-        print(f"⏸️  PR #{num} left out of Staging at {pr['headSha'][:7]}")
-    support.remove_approvals(PROD_BUCKET, {n: "" for n in numbers})
-    support.remove_approvals(STAGING_BUCKET, {n: "" for n in numbers})
+        print(f"⏸️  PR #{num} left out of Staging at {sha[:7]}")
+    # The Staging workflow has no access to Production's queue. That is safe: a held commit
+    # leaves Staging, and only commits on Staging can be published.
+    for bucket in (PROD_BUCKET, STAGING_BUCKET):
+        with contextlib.suppress(PipelineError):
+            support.remove_approvals(bucket, {n: "" for n in numbers})
     return 0
 
 
@@ -743,6 +829,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print("\n".join(f"  PR #{p['number']} for {p['issues']}: {p['title']}" for p in waiting) or "No PRs are waiting for validation.")
         return 0
     team, notes = _need_owner(args), args.notes.strip()
+    if team not in TEAMS:
+        raise PipelineError(f"Only a team can record a validation: {', '.join(TEAMS)}")
     if args.passed == args.failed or len(notes) < 20:
         raise PipelineError("verify needs --passed or --failed, and --notes saying what you tried and what you saw")
     numbers = _parse_int_list(args.prs)
@@ -750,26 +838,31 @@ def cmd_verify(args: argparse.Namespace) -> int:
     missing = [n for n in numbers if n not in found]
     if missing:
         raise PipelineError(f"These PRs are not waiting for validation on Staging: {missing}")
+    result = "passed" if args.passed else "failed"
+    changed = [n for n in numbers if args.sha and args.sha != found[n]["sha"]]
+    if changed:
+        raise PipelineError(f"PRs {changed} changed while they were validated. Validate the new commits")
     for num in numbers:
         pr = found[num]
-        if args.passed:
-            support.add_comment(
-                args.repo, num,
-                f"<!-- staging-verified:{pr['sha']} -->\n### Validated on Staging by {TEAMS.get(team, team)}\n\n{notes}",
-            )
-            print(f"✅ PR #{num} is ready for Admin to review")
-            continue
-        again = any(VERIFY_FAILED_MARK in str(c.get("body") or "") for c in support.list_comments(args.repo, num))
-        support.add_comment(
-            args.repo, num,
-            f"<!-- staging-hold:{pr['sha']} -->\n{VERIFY_FAILED_MARK}\n### Does not do what the issue asked for yet\n\n{notes}\n\n"
-            f"Commit `{pr['sha'][:7]}` stays out of Staging. Push a fix to this PR and it is checked again.",
-        )
-        if again:
-            for issue in pr["issues"]:
-                support.add_labels(args.repo, issue, [NEEDS_HUMAN_LABEL])
-        print(f"↩️  PR #{num} goes back to its team" + (" and Admin, because it failed twice" if again else ""))
+        _post_verification(args.repo, pr, team, result, notes)
+        print(f"✅ PR #{num} is ready for Admin to review" if args.passed else f"↩️  PR #{num} goes back to its team")
     return 0
+
+
+def _post_verification(repo: str, pr: Dict[str, Any], team: str, result: str, notes: str) -> None:
+    num, sha, notes = pr["number"], pr["sha"], notes.replace("<!--", "")
+    if result == "passed":
+        body = f"<!-- staging-verified:{sha} -->\n### Validated on Staging by {TEAMS[team]}\n\n{notes}"
+    else:
+        body = (
+            f"<!-- staging-hold:{sha} -->\n{VERIFY_FAILED_MARK}\n### Does not do what the issue asked for yet\n\n"
+            f"Checked by {TEAMS[team]}.\n\n{notes}\n\n"
+            f"Commit `{sha[:7]}` stays out of Staging. Push a fix to this PR and it is checked again."
+        )
+        if any(VERIFY_FAILED_MARK in str(c.get("body") or "") for c in support.list_comments(repo, num)):
+            for issue in pr["issues"]:
+                support.add_labels(repo, issue, [NEEDS_HUMAN_LABEL])
+    support.add_comment(repo, num, body)
 
 
 def cmd_reject(args: argparse.Namespace) -> int:
@@ -828,7 +921,8 @@ def cmd_reject(args: argparse.Namespace) -> int:
     support.remove_approvals(STAGING_BUCKET, {n: "" for n in numbers})
     if args.redeploy_staging:
         return cmd_stage(argparse.Namespace(
-            repo=args.repo, team=args.team or "admin", report="", force=False, skip_unit_tests=False, skip_gameplay_tests=False,
+            repo=args.repo, team=args.team or "admin", report="", hold_culprits=False, force=False,
+            skip_unit_tests=False, skip_gameplay_tests=False,
         ))
     return 0
 
@@ -914,23 +1008,81 @@ def _clear_queue(prs: Sequence[Dict[str, Any]]) -> None:
     shas = {p["number"]: p["approvedSha"] for p in prs}
     if shas:
         support.remove_approvals(PROD_BUCKET, shas)
-        support.remove_approvals(STAGING_BUCKET, shas)
+        # Staging's copy is not used for publishing, and the Publish workflow has no access to it.
+        with contextlib.suppress(PipelineError):
+            support.remove_approvals(STAGING_BUCKET, shas)
 
 
 def cmd_promote(args: argparse.Namespace) -> int:
-    if _owner(args) != PUBLISHER_TEAM:
-        raise PipelineError(f"Only {TEAMS[PUBLISHER_TEAM]} publishes to Production")
+    publisher = PUBLISHERS.get(_owner(args))
+    if not publisher:
+        raise PipelineError("Only the publish workflow, or Team Ginger as its backup, publishes to Production")
     if args.dry_run:
         return _promote(args)
-    with support.deploy_lock(PRODUCTION_LOCK, TEAMS[PUBLISHER_TEAM], "Production"):
+    with support.deploy_lock(PRODUCTION_LOCK, publisher, "Production"):
         code = _promote(args)
-    if code == 0:
+    if code == 0 and not args.no_stage:
         print("\n🔄 Refreshing Staging with the remaining PRs...")
         with contextlib.suppress(LockBusy):
             cmd_stage(argparse.Namespace(
-                repo=args.repo, team=args.team, report="", force=False, skip_unit_tests=True, skip_gameplay_tests=False,
+                repo=args.repo, team=args.team, report="", hold_culprits=False, force=False, skip_unit_tests=True, skip_gameplay_tests=False,
             ))
     return code
+
+
+def _sort_approvals(
+    repo: str, approvals: Sequence[Dict[str, Any]], staging: Dict[str, Any], last: Optional[Dict[str, Any]] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    issues = {int(i["number"]): i for i in support.list_open_issues(repo)}
+    return check_approvals(
+        approvals,
+        {int(a["number"]): support.get_pr(repo, int(a["number"])) for a in approvals},
+        {n: issue_claim(i.get("labels"), i.get("assignees") or []) for n, i in issues.items()},
+        _as_sha_map(staging.get("stagedPrs")),
+        last,
+    )
+
+
+def _tree(path: Path) -> str:
+    return _run(["git", "rev-parse", "HEAD^{tree}"], cwd=path, capture=True).stdout.strip()
+
+
+def cmd_test_release(args: argparse.Namespace) -> int:
+    """Test what `promote` would publish now. Reads public pages only, so it can run without a login."""
+    result = {"tree": "", "passed": ""}
+    production = _fetch_json(f"{PRODUCTION_URL}/api/health")
+    release = production.get("release") or {}
+    approvals = production.get("adminApprovals") or []
+    if release.get("paused"):
+        print("Publishing is paused.")
+    elif release.get("state") == "publishing":
+        if time.time() - int(release.get("updatedAt") or 0) / 1000 > support.LOCK_TTL_SECONDS:
+            print("That release stopped halfway. `promote` pauses publishing and tells Admin.")
+            result["tree"] = "stopped"
+        else:
+            print("Another release is running.")
+    elif not approvals:
+        print("No PRs are marked for publishing.")
+    else:
+        staging = _fetch_json(f"{STAGING_URL}/api/health")
+        checks = staging.get("gameplayValidation") or {}
+        found = _sort_approvals(args.repo, approvals, staging)
+        for pr in found["wait"]:
+            print(f"   ⏳ PR #{pr['number']} waits: {pr['reason']}")
+        if checks.get("status") != "validated" or not checks.get("ok") or checks.get("stale"):
+            print("Staging has not passed its checks yet, so nothing is published.")
+            found = {**found, "publish": [], "drop": [], "merged": []}
+        with support.combined_build(found["publish"], "release-test") as build:
+            if found["publish"] or found["drop"] or found["merged"]:
+                result["tree"] = _tree(build["path"])
+            if build["included"]:
+                print(f"🧪 Testing {_csv(build['included'])} on main {build['baseSha'][:7]}")
+                code = _run_from_build([sys.executable, "-m", "unittest", "discover", "-s", "tests"], build["path"])
+                result["passed"] = "true" if code == 0 else "false"
+    if args.output:
+        with open(args.output, "a", encoding="utf-8") as fh:
+            fh.writelines(f"{key}={value}\n" for key, value in result.items())
+    return 0
 
 
 def _promote(args: argparse.Namespace) -> int:
@@ -959,7 +1111,7 @@ def _promote(args: argparse.Namespace) -> int:
         approvals = [p for p in approvals if int(p["number"]) in wanted]
     if not approvals:
         print("No PRs are marked for publishing.")
-        return 0 if args.dry_run else 1
+        return 0 if args.dry_run or args.tested_tree else 1
 
     # Anyone with Cloud access can write to the queue file. Only Production can tell which entries
     # Admin made in the admin view.
@@ -979,14 +1131,7 @@ def _promote(args: argparse.Namespace) -> int:
         print(f"❌ Staging has not passed its checks (failed games: {checks.get('failedGames') or 'none recorded'}). Nothing was published.", file=sys.stderr)
         return 1
 
-    issues = {int(i["number"]): i for i in support.list_open_issues(repo)}
-    sorted_out = check_approvals(
-        approvals,
-        {int(a["number"]): support.get_pr(repo, int(a["number"])) for a in approvals},
-        {n: issue_claim(i.get("labels"), i.get("assignees") or []) for n, i in issues.items()},
-        _as_sha_map(staging.get("stagedPrs")),
-        last,
-    )
+    sorted_out = _sort_approvals(repo, approvals, staging, last)
     for pr in sorted_out["wait"]:
         print(f"   ⏳ PR #{pr['number']} waits: {pr['reason']}")
     if args.dry_run:
@@ -998,7 +1143,7 @@ def _promote(args: argparse.Namespace) -> int:
     _drop_from_release(repo, sorted_out["drop"])
     if not sorted_out["publish"]:
         print("Nothing to publish.")
-        return 1
+        return 0 if sorted_out["merged"] or sorted_out["drop"] else 1
 
     with support.combined_build(sorted_out["publish"], "release") as build:
         if build["conflicts"]:
@@ -1006,7 +1151,12 @@ def _promote(args: argparse.Namespace) -> int:
         prs = build["included"]
         if not prs:
             print("Nothing to publish.")
-            return 1
+            return 0
+        if args.tested_tree and args.tested_tree != _tree(build["path"]):
+            print("main or the approvals changed after the tests ran, so nothing was published. The next run tests again.")
+            return EXIT_BUSY
+        if args.tests_failed:
+            return _release_failed(repo, prs, 1, build["sha"])
         _write_release_status("publishing", prs, git_sha=build["sha"])
         print(f"🚀 Publishing {_csv(prs)} on main {build['baseSha'][:7]}")
         cmd = [
@@ -1015,6 +1165,8 @@ def _promote(args: argparse.Namespace) -> int:
         ]
         if args.wait:
             cmd.append("--wait")
+        if args.tested_tree:
+            cmd.append("--skip-tests")
         code = _run(cmd, check=False, env={"CWC_PRODUCTION_LOCK": "held"}).returncode
         if code != 0:
             return _release_failed(repo, prs, code, build["sha"])
@@ -1022,10 +1174,12 @@ def _promote(args: argparse.Namespace) -> int:
         # Live and healthy. Only now does main move, to exactly the commit that is live.
         pushed = _run(["git", "push", "origin", f"{build['sha']}:refs/heads/main"], check=False)
         if pushed.returncode != 0:
-            _run(["git", "branch", "-f", f"live-{build['sha'][:7]}", build["sha"]], check=False)
+            branch = f"live-{build['sha'][:7]}"
+            _run(["git", "branch", "-f", branch, build["sha"]], check=False)
+            kept = _run(["git", "push", "origin", f"{build['sha']}:refs/heads/{branch}"], check=False)
             message = (
                 f"Production is live and healthy on {build['sha'][:7]}, but main could not be moved to it. "
-                f"The commit is kept on the Publisher's machine as branch live-{build['sha'][:7]}."
+                f"The commit is kept {'on GitHub' if kept.returncode == 0 else 'on the machine that published it'} as branch {branch}."
             )
             _write_release_status("published", prs, paused=True, message=message, git_sha=build["sha"])
             _clear_queue(prs)
@@ -1049,12 +1203,12 @@ def _promote(args: argparse.Namespace) -> int:
 
 
 def _release_failed(repo: str, prs: Sequence[Dict[str, Any]], code: int, git_sha: str) -> int:
-    after_switch = code in (EXIT_ROLLED_BACK, EXIT_ROLLBACK_FAILED)
-    message = {
+    killed = code < 0 or code >= 128  # by a signal, perhaps after the switch
+    message = "The release was stopped halfway. Check that Production and main match before resuming." if killed else {
         EXIT_ROLLED_BACK: "The release failed its checks after going live, so the previous version was restored.",
         EXIT_ROLLBACK_FAILED: "The release failed after going live AND the previous version could not be restored. Production needs attention now.",
     }.get(code, "The release failed its checks before going live. Players were not affected.")
-    _write_release_status("failed", prs, paused=after_switch, message=message, git_sha=git_sha)
+    _write_release_status("failed", prs, paused=killed or code in (EXIT_ROLLED_BACK, EXIT_ROLLBACK_FAILED), message=message, git_sha=git_sha)
     _clear_queue(prs)
     for pr in prs:
         with contextlib.suppress(PipelineError):
@@ -1170,6 +1324,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_stage.add_argument("--skip-unit-tests", action="store_true")
     p_stage.add_argument("--skip-gameplay-tests", action="store_true")
     p_stage.add_argument("--report", default="")
+    p_stage.add_argument("--hold-culprits", action="store_true", help="If games fail, leave out each PR proven to break them")
     p_stage.set_defaults(func=cmd_stage)
 
     p_diag = sub.add_parser("diagnose", help="Find which PR broke a check")
@@ -1190,8 +1345,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--passed", action="store_true")
     p_ver.add_argument("--failed", action="store_true")
     p_ver.add_argument("--notes", default="", help="What you tried on Staging and what you saw")
+    p_ver.add_argument("--sha", default="", help="Record the result only if this is still the commit on Staging")
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=cmd_verify)
+
+    p_issue = sub.add_parser("open-issue", help="Open an issue")
+    p_issue.add_argument("--labels", default="")
+    p_issue.set_defaults(func=cmd_open_issue)
+    p_pr = sub.add_parser("open-pr", help="Open a PR to main for issues this team claimed")
+    p_pr.add_argument("--head", required=True, help="The pushed branch")
+    p_pr.add_argument("--draft", action="store_true")
+    p_pr.set_defaults(func=cmd_open_pr)
+    for p in (p_issue, p_pr):
+        p.add_argument("--title", required=True)
+        p.add_argument("--body", default="")
+        p.add_argument("--body-file", default="")
+
+    p_on = sub.add_parser("on-github", help="Only for the Team action workflow")
+    p_on.set_defaults(func=cmd_on_github)
 
     p_rej = sub.add_parser("reject", help="Send your own PRs back for rework")
     p_rej.add_argument("--prs", required=True)
@@ -1202,10 +1373,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_rej.add_argument("--redeploy-staging", action="store_true")
     p_rej.set_defaults(func=cmd_reject)
 
+    p_test = sub.add_parser("test-release", help="Run the unit tests on what Admin approved")
+    p_test.add_argument("--output", default="", help="File to add tree=... and passed=... to")
+    p_test.set_defaults(func=cmd_test_release)
+
     p_prom = sub.add_parser("promote", help="Publish the commits Admin approved (Publisher only)")
     p_prom.add_argument("--prs", default="", help="Only these approved PRs (default: all approved)")
     p_prom.add_argument("--wait", action="store_true", help="Wait up to 10 minutes for live games to finish before switching")
     p_prom.add_argument("--dry-run", action="store_true")
+    p_prom.add_argument("--tested-tree", default="", help="Publish only if the build is exactly what test-release tested")
+    p_prom.add_argument("--tests-failed", action="store_true", help="test-release failed: take that build off the queue")
+    p_prom.add_argument("--no-stage", action="store_true", help="Leave the Staging refresh to someone else")
     p_prom.set_defaults(func=cmd_promote)
 
     p_res = sub.add_parser("resume-publishing", help="Turn publishing back on after Admin has checked a failed release")
@@ -1218,9 +1396,141 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# These change issues, PRs or comments. They run in the Team action workflow, so the result looks the
+# same whichever agent did the work.
+GITHUB_COMMANDS = ("claim", "pause", "resume", "release-claim", "verify", "open-issue", "open-pr")
+_OUTPUT_START, _OUTPUT_END = "--- output ---", "--- end of output ---"
+
+
+def _runs_on_github(args: argparse.Namespace) -> bool:
+    if os.environ.get("GITHUB_ACTIONS") == "true" or args.command not in GITHUB_COMMANDS:
+        return False
+    if args.command == "verify" and not args.prs:
+        return False  # only lists what is waiting
+    return not getattr(args, "as_admin", False) and not getattr(args, "as_person", False)
+
+
+def _on_github(repo: str, team: str, command: str, command_args: Sequence[str]) -> Tuple[int, str]:
+    """Run a command in the Team action workflow and wait for it. Returns its exit code and output."""
+    run_id = uuid.uuid4().hex[:12]
+    support.gh_api(
+        f"repos/{repo}/actions/workflows/team.yml/dispatches", "POST",
+        {"ref": "main", "inputs": {"team": team, "command": command, "args": json.dumps(list(command_args)), "id": run_id}},
+    )
+    for _ in range(60):
+        time.sleep(3)
+        runs = (support.gh_api(f"repos/{repo}/actions/workflows/team.yml/runs?per_page=30") or {}).get("workflow_runs") or []
+        found = next((r for r in runs if f"[{run_id}]" in str(r.get("display_title"))), None)
+        if found and found["status"] == "completed":
+            job = support.gh_api(f"repos/{repo}/actions/runs/{found['id']}/jobs")["jobs"][0]["id"]
+            log = _run(["gh", "api", f"repos/{repo}/actions/jobs/{job}/logs"], check=False, capture=True).stdout or ""
+            lines = [line.partition("Z ")[2] for line in log.splitlines()]
+            if _OUTPUT_START in lines and _OUTPUT_END in lines:
+                lines = lines[lines.index(_OUTPUT_START) + 1 : lines.index(_OUTPUT_END)]
+            else:
+                lines = [f"See {found.get('html_url')}"]
+            return (0 if found["conclusion"] == "success" else 1), "\n".join(lines)
+    raise PipelineError(f"The {command} run did not finish in time. Look at the Team action runs in GitHub Actions before you try again")
+
+
+def cmd_on_github(args: argparse.Namespace) -> int:
+    """What the Team action workflow runs."""
+    command, command_args = os.environ.get("COMMAND", ""), json.loads(os.environ.get("ARGS") or "[]")
+    if os.environ.get("GITHUB_ACTIONS") != "true" or command not in GITHUB_COMMANDS or _need_owner(args) not in TEAMS:
+        raise PipelineError("Only the Team action workflow uses this command")
+    # Shortened names count too. A file would be one on GitHub's machine, never the caller's.
+    if any(str(a).startswith(("--a", "--body-")) for a in command_args):
+        raise PipelineError("Admin's options and files are not available here")
+    print(_OUTPUT_START, flush=True)
+    try:
+        with contextlib.redirect_stderr(sys.stdout):
+            return main(["--repo", args.repo, "--team", args.team, command, *map(str, command_args)])
+    finally:
+        print(_OUTPUT_END, flush=True)
+
+
+# Credits that tools add on their own: "Generated with [Tool](link)", co-author and session lines, links to a session.
+_TOOLS = r"(?:claude|anthropic|antigravity|gemini|copilot|codex|chatgpt|openai|cursor|windsurf|devin|aider)"
+_CREDIT_LINE_RE = re.compile(
+    r"(?:<\w+>|[\W_])*"
+    r"(?:co-authored-by:.*"
+    rf"|{_TOOLS}[\w-]*-session:.*"
+    r"|(?:generated|created|made|written|built|opened|validated)\s+(?:by|with|using|in)\s+"
+    rf"(?:\[[^\]]*\]\(https?://[^)]*\)|(?:the\s+)?{_TOOLS}\b(?:\s+\w+)?)"
+    rf"|https?://(?:[\w-]+\.)*{_TOOLS}\.\w+\S*)"
+    r"(?:</\w+>|[\W_])*",
+    re.I,
+)
+_CREDIT_INLINE_RE = re.compile(r"<!--\s*claude-projects-attribution.*?-->|https?://claude\.ai/\S*?session_\w+", re.I | re.S)
+
+
+def _without_credits(text: str) -> str:
+    lines = _CREDIT_INLINE_RE.sub("", text).split("\n")
+    kept = [line for line in lines if not _CREDIT_LINE_RE.fullmatch(line)]
+    if len(kept) == len(lines) and "\n".join(lines) == text:
+        return text
+    return re.sub(r"\n---\s*\Z", "", "\n".join(kept).rstrip()).rstrip()
+
+
+def _public_text(args: argparse.Namespace) -> str:
+    text = _without_credits(args.body).strip()
+    if not args.title.strip() or len(text) < 20:
+        raise PipelineError("Give a --title and a --body or --body-file that explains it")
+    return text + "\n"
+
+
+def cmd_open_issue(args: argparse.Namespace) -> int:
+    labels = [x.strip() for x in args.labels.split(",") if x.strip()]
+    if any(x.lower() in PRIORITY_ORDER or x.lower().startswith("claimed:") for x in labels):
+        raise PipelineError("Admin prioritizes issues, and `claim` adds the claim. Leave those labels out")
+    issue = support.gh_api(
+        f"repos/{args.repo}/issues", "POST",
+        {"title": args.title.strip(), "body": _public_text(args), "labels": labels},
+    )
+    print(f"Opened issue #{issue['number']}: {issue.get('html_url')}")
+    return 0
+
+
+def cmd_open_pr(args: argparse.Namespace) -> int:
+    owner, body = _need_owner(args), _public_text(args)
+    issues = {int(i["number"]): i for i in support.list_open_issues(args.repo)}
+    claims = {n: issue_claim(i.get("labels"), i.get("assignees") or []) for n, i in issues.items()}
+    holder, problems = pr_claim_problems(declared_issue_numbers(args.title, body), claims, owner, "MEMBER")
+    if problems or holder != owner:
+        raise PipelineError("; ".join(problems) or f"its issues are claimed by {holder}, not by {owner}")
+    pr = support.gh_api(
+        f"repos/{args.repo}/pulls", "POST",
+        {"title": args.title.strip(), "body": body, "head": args.head, "base": "main", "draft": args.draft},
+    )
+    print(f"Opened PR #{pr['number']}: {pr.get('html_url')}")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     try:
+        if getattr(args, "body_file", ""):
+            args.body = Path(args.body_file).read_text(encoding="utf-8")
+        for name in ("title", "body", "notes", "reason", "files"):
+            if isinstance(getattr(args, name, None), str):
+                setattr(args, name, _without_credits(getattr(args, name)))
+        if _runs_on_github(args):
+            command_args = argv[argv.index(args.command) + 1 :]
+            if args.command in ("open-issue", "open-pr"):
+                command_args = [f"--title={args.title}", f"--body={_public_text(args)}"] + (
+                    [f"--labels={args.labels}"] if args.command == "open-issue"
+                    else [f"--head={args.head}"] + (["--draft"] if args.draft else [])
+                )
+            elif args.command == "verify":  # the run log is public too
+                command_args = [f"--prs={args.prs}", f"--notes={args.notes}", "--passed" if args.passed else "--failed"] + (
+                    [f"--sha={args.sha}"] if args.sha else []
+                )
+                if args.passed == args.failed:
+                    raise PipelineError("verify needs --passed or --failed")
+            code, output = _on_github(args.repo, _need_owner(args), args.command, command_args)
+            print(output)
+            return code
         return int(args.func(args))
     except LockBusy as exc:
         print(f"⏳ {exc}", file=sys.stderr)

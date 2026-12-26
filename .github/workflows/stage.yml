@@ -1,18 +1,13 @@
 name: Deploy Staging
 
-# Runs the shared `stage` command on GitHub, so no team needs its own computer or a Google Cloud key.
-# Start it from the Actions tab, or: gh api -X POST repos/OWNER/REPO/actions/workflows/stage.yml/dispatches
-# with {"ref": "main", "inputs": {"team": "masala"}}.
+# Puts every ready PR on Staging. Teams only open PRs: this looks for changes every 15 minutes and does
+# nothing when there are none. It can also be started from the Actions tab.
 #
 # Google Cloud only accepts this file on `main`, and the account it signs in as can only change Staging.
 on:
+  schedule:
+    - cron: "0,15,30,45 * * * *"
   workflow_dispatch:
-    inputs:
-      team:
-        description: Team that is deploying
-        type: choice
-        options: [masala, ginger, cardamom]
-        default: masala
 
 permissions:
   contents: read
@@ -31,18 +26,18 @@ jobs:
     env:
       IMAGE_HOST: us-central1-docker.pkg.dev
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: google-github-actions/auth@v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           project_id: great-minds-party-8472
           workload_identity_provider: projects/357576762111/locations/global/workloadIdentityPools/github/providers/stage-workflow
           service_account: staging-deployer@great-minds-party-8472.iam.gserviceaccount.com
       - name: Deploy
         env:
-          CWC_TEAM: ${{ inputs.team }}
+          CWC_TEAM: github
           GH_TOKEN: ${{ github.token }}
           STAGING_IMAGE: ${{ env.IMAGE_HOST }}/great-minds-party-8472/staging/chilling-with-chai
         run: |
@@ -50,7 +45,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gcloud auth configure-docker "$IMAGE_HOST" --quiet
           code=0
-          python3 scripts/release_pipeline.py stage || code=$?
+          python3 scripts/release_pipeline.py stage --hold-culprits || code=$?
           if [[ "$code" == 3 ]]; then
             echo "::notice::Staging is busy. Nothing was deployed. Try again later."
             exit 0

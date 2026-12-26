@@ -1,4 +1,4 @@
-"""Multi-agent Antigravity workflow: Triage -> Parallel Fix & Peer Review -> Staging QA -> Self-Heal.
+"""Multi-agent workflow: Triage -> Parallel Fix & Peer Review -> Staging QA -> Self-Heal.
 
 Run via `run_workflow(ScriptPath="/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/fix_and_stage_workflow.py", Args={...})`.
 
@@ -13,7 +13,7 @@ Optional Args:
   team (str, default "ginger"):        Team running this workflow (ginger, masala or cardamom)
   max_parallel (int, default 3):       Max owner-prioritized issues to fix concurrently
   issues (str, default ""):            Optional explicit comma-separated issue numbers
-  deploy_staging (bool, True):         Deploy combined healthy PRs to Staging & run Gate 2 (all games)
+  deploy_staging (bool, False):        Backup only: GitHub deploys ready PRs to Staging by itself every 15 minutes
   auto_reject_suspects (bool, True):   Invoke failure-triager on Gate 2 failure to reject or hold ONLY culprit PR(s)
   repo (str):                          GitHub repo slug (default: sivaedupuganti/chilling-with-chai)
 """
@@ -25,7 +25,7 @@ from pathlib import Path
 max_parallel = int(args.get("max_parallel", 3) or 3)
 team = str(args.get("team", "ginger") or "ginger").strip().lower()
 explicit_issues = str(args.get("issues", "") or "").strip()
-deploy_staging = bool(args.get("deploy_staging", True))
+deploy_staging = bool(args.get("deploy_staging", False))
 auto_reject_suspects = bool(args.get("auto_reject_suspects", True))
 repo = str(args.get("repo", "sivaedupuganti/chilling-with-chai") or "sivaedupuganti/chilling-with-chai")
 report_path = "/tmp/cwc-workflow-staging-validation.json"
@@ -58,12 +58,12 @@ log(
     f"stagingNeedsSync={staging_needs_sync}, removedFromStaging={removed_from_staging}"
 )
 
-if not candidate_issues and not staging_needs_sync:
+if not candidate_issues and not (deploy_staging and staging_needs_sync):
     print(
         json.dumps(
             {
                 "status": "idle",
-                "message": "No issues are ready for this team and Staging already has every ready PR.",
+                "message": "No issues are ready for this team.",
                 "openedPrs": [],
             },
             indent=2,
@@ -196,6 +196,13 @@ else:
                 if item.get("needsRework")
                 else ""
             )
+            if item.get("fixPr"):
+                rework_note = (
+                    f"IMPORTANT: PR #{item['fixPr']} for this issue is already open but was left out of Staging. Read its "
+                    f"comments (`gh pr view {item['fixPr']} --repo {repo} --comments`), check out its branch `{branch}`, merge "
+                    f"`origin/main` if it conflicts, and fix the cause. In Turn 2 push to that same branch and return PR "
+                    f"#{item['fixPr']}. Do NOT open a new PR.\n"
+                )
 
             fixer = agent(
                 prompt=fixer_persona,
@@ -252,7 +259,7 @@ else:
                     t2_prompt = (
                         f"Turn 2 — Peer review APPROVED ({review.get('notes', 'ok')}).\n"
                         f"Push branch `{t1.get('branch', branch)}` to `origin` and open a PR that is ready for review (not a draft) via "
-                        f"`gh pr create --repo {repo} --base main --head {t1.get('branch', branch)}` "
+                        f"`python3 scripts/release_pipeline.py --team {team} open-pr --head {t1.get('branch', branch)} --title '...' --body-file <file>` "
                         f"with `Fixes #{num}` in the body. Return PR number, URL, and summary via `finish`."
                     )
                 else:
@@ -264,7 +271,7 @@ else:
                         f"commit, push `{t1.get('branch', branch)}` to `origin`, and open the PR ready for review, not as a draft (`Fixes #{num}`). "
                         f"Return PR number, URL, and summary via `finish`."
                     )
-                return await fixer(t2_prompt, turn2_schema)
+                return await fixer(rework_note + t2_prompt, turn2_schema)
             finally:
                 del fixer
 
