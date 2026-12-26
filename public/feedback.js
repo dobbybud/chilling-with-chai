@@ -295,7 +295,6 @@
     similarDebounceTimer = setTimeout(async () => {
       const reqId = ++lastSimilarReqId;
       fbState.similarLoading = true;
-      patchSimilarSlot(isHubView);
       const qs = new URLSearchParams({
         kind: fbState.kind,
         title,
@@ -313,13 +312,10 @@
       }
       fbState.similarLoading = false;
       patchSimilarSlot(isHubView);
-    }, 280);
+    }, 450);
   }
 
   function renderSimilarPreviewHtml(prefix) {
-    if (fbState.similarLoading && fbState.similarMatches.length === 0) {
-      return `<div class="fb-similar-checking">Checking similar open requests…</div>`;
-    }
     if (!fbState.similarMatches.length) return "";
 
     const top = fbState.similarMatches.slice(0, 3);
@@ -359,17 +355,22 @@
     const prefix = isHubView ? "hub" : "drawer";
     const slot = document.getElementById(`fb-similar-slot-${prefix}`);
     if (!slot) return;
-    slot.innerHTML = renderSimilarPreviewHtml(prefix);
-    bindSimilarUpvoteButtons(slot, isHubView);
+    const nextHtml = renderSimilarPreviewHtml(prefix);
+    if (slot.dataset.renderedHtml !== nextHtml) {
+      slot.dataset.renderedHtml = nextHtml;
+      slot.innerHTML = nextHtml;
+      bindSimilarUpvoteButtons(slot, isHubView);
+    }
     const btn = document.getElementById(`fb-submit-btn-${prefix}`);
     if (btn && !fbState.submitting) {
       const hasAuto = fbState.similarMatches.some((m) => m.autoMatch);
       const isBug = fbState.kind === "bug";
-      btn.textContent = hasAuto
+      const nextLabel = hasAuto
         ? "👍 Upvote Matching Ask"
         : isBug
         ? "Send Bug"
         : "Send Idea";
+      if (btn.textContent !== nextLabel) btn.textContent = nextLabel;
     }
   }
 

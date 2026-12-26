@@ -1376,7 +1376,7 @@
         ];
 
     return `
-      <section class="lobby-grid">
+      <section class="lobby-grid ${room.isHost ? "lobby-grid--host" : "lobby-grid--player"}">
         <div class="qr-card">
           <div class="qr-label">${esc(room.gameIcon || "🎮")} ${esc(room.gameTitle || "Arcade Game")}</div>
           <div class="qr-box">${qrSvg}</div>
@@ -2585,7 +2585,7 @@
     `;
 
     return `
-      <section class="cn-lobby">
+      <section class="cn-lobby ${room.isHost ? "cn-lobby--host" : "cn-lobby--player"}">
         <div class="cn-lobby-top">
           <div class="panel-card cn-join-card">
             <div class="qr-box">${qrSvg}</div>
