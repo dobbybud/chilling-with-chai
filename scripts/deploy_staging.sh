@@ -17,6 +17,9 @@
 #   --validation-report FILE Where to write the gameplay validation report
 #   --skip-tests             Skip unit tests
 #   --skip-gameplay-tests    Skip the live gameplay validation
+#
+# With STAGING_IMAGE=host/project/repository/name set, the image is built here with Docker and pushed
+# there. The GitHub workflow uses this because its account may not start Cloud Build jobs.
 
 set -euo pipefail
 
@@ -61,7 +64,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      sed -n '2,19p' "$0"
+      sed -n '2,22p' "$0"
       exit 0
       ;;
     *)
@@ -89,12 +92,18 @@ GIT_SHA="$(git -C "$DEPLOY_SOURCE" rev-parse HEAD)"
 
 if [[ "$SKIP_TESTS" != "true" ]]; then
   echo "🧪 Running unit tests on the combined build..."
-  (cd "$DEPLOY_SOURCE" && STAGING_URL="" python3 -m unittest discover -s tests -v)
+  (cd "$DEPLOY_SOURCE" && env -u GH_TOKEN STAGING_URL="" python3 -m unittest discover -s tests -v)
 fi
 
 echo "🧪 Deploying ${GIT_SHA:0:7} (PRs: ${STAGED_PR_NUMBERS:-none, main only}) to '${SERVICE}'..."
+DEPLOY_FROM=(--source "$DEPLOY_SOURCE")
+if [[ -n "${STAGING_IMAGE:-}" ]]; then
+  docker build --quiet --platform linux/amd64 --tag "${STAGING_IMAGE}:${GIT_SHA}" "$DEPLOY_SOURCE"
+  docker push --quiet "${STAGING_IMAGE}:${GIT_SHA}"
+  DEPLOY_FROM=(--image "${STAGING_IMAGE}:${GIT_SHA}")
+fi
 gcloud run deploy "$SERVICE" \
-  --source "$DEPLOY_SOURCE" \
+  "${DEPLOY_FROM[@]}" \
   --region "$REGION" \
   --project "$PROJECT" \
   --concurrency "$CONCURRENCY" \
