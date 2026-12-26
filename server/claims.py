@@ -27,6 +27,26 @@ _KEYWORD_LINK_RE = re.compile(
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 
 
+_VERIFY_RE = re.compile(r"<!--\s*staging-(verified|hold):([0-9a-f]{40})\s*-->", re.I)
+
+
+def staging_verification(comments: Iterable[Dict[str, Any]], sha: str) -> Dict[str, str]:
+    """The newest agent result for exactly this commit: state `passed` or `failed`, or {} without one."""
+    for comment in reversed(list(comments)):
+        body = str(comment.get("body") or "")
+        if not sha or str(comment.get("author_association") or "").upper() not in WRITE_ASSOCIATIONS:
+            continue
+        marks = {kind.lower() for kind, mark_sha in _VERIFY_RE.findall(body) if mark_sha.lower() == sha.lower()}
+        if marks:
+            notes = re.sub(r"^\s*#+ .*\n", "", _HTML_COMMENT_RE.sub("", body).strip()).strip()
+            return {
+                "state": "failed" if "hold" in marks else "passed",
+                "notes": notes[:600],
+                "url": str(comment.get("html_url") or ""),
+            }
+    return {}
+
+
 def label_names(labels: Any) -> List[str]:
     """Return clean label names from either GitHub label objects or plain strings."""
     names = [str(lb.get("name") if isinstance(lb, dict) else lb).strip() for lb in (labels or []) if lb]

@@ -21,7 +21,7 @@ import server.app as app_mod
 from scripts import release_pipeline as pipeline
 from scripts import release_support as support
 from scripts import validate_gameplay
-from server.claims import declared_issue_numbers, issue_claim, linked_issue_numbers, pr_claim_problems
+from server.claims import declared_issue_numbers, issue_claim, linked_issue_numbers, pr_claim_problems, staging_verification
 from server.github_feedback import GitHubFeedbackService
 from server.store import ArcadeStore
 
@@ -275,6 +275,35 @@ class TestStagingSelection(FakeServicesCase):
         self.assertEqual(self.screen(make_pr(9), comments=[hold]), "hold")
         self.assertEqual(self.screen(make_pr(9, sha=SHA_B), comments=[hold]), "ready")
         self.assertEqual(self.screen(make_pr(9), comments=[{**hold, "author_association": "NONE"}]), "ready")
+
+    def test_agent_result_counts_for_one_commit_and_newest_wins(self):
+        passed = {"body": f"<!-- staging-verified:{SHA_A} -->\n### Validated\n\nPlayed a round.", "author_association": "OWNER"}
+        hold = {"body": f"<!-- staging-hold:{SHA_A} -->\nBroken", "author_association": "OWNER"}
+        result = staging_verification([passed], SHA_A)
+        self.assertEqual((result["state"], result["notes"]), ("passed", "Played a round."))
+        self.assertEqual(staging_verification([passed], SHA_B), {})
+        self.assertEqual(staging_verification([{**passed, "author_association": "NONE"}], SHA_A), {})
+        self.assertEqual(staging_verification([passed, hold], SHA_A)["state"], "failed")
+
+    def test_verify_records_a_pass_or_sends_the_pr_back(self):
+        self.svc.issues = {1: make_issue(1, "claimed:ginger")}
+        self.svc.prs = {9: make_pr(9)}
+        health = {"stagedPrs": [{"number": 9, "sha": SHA_A}], "gameplayValidation": {"status": "validated", "ok": True}}
+        notes = "Opened the game on a phone and the score is readable."
+        with patch.object(pipeline, "_health", lambda _url: health):
+            self.assertIn('"number": 9', self.cli("verify", "--json")[1])
+            for sent_back in (1, 2):
+                self.assertEqual(self.cli("--team", "masala", "verify", "--prs", "9", "--failed", "--notes", notes)[0], 0)
+                self.assertEqual("needs-human" in str(self.svc.issues[1]["labels"]), sent_back == 2)
+                self.assertIn("No PRs", self.cli("verify")[1])
+                sha = SHA_B if sent_back == 1 else SHA_C
+                self.svc.prs[9] = make_pr(9, sha=sha)
+                health["stagedPrs"][0]["sha"] = sha
+            health["gameplayValidation"]["stale"] = True
+            self.assertIn("No PRs", self.cli("verify")[1])
+            health["gameplayValidation"]["stale"] = False
+            self.assertEqual(self.cli("--team", "masala", "verify", "--prs", "9", "--passed", "--notes", notes)[0], 0)
+            self.assertIn(f"staging-verified:{SHA_C}", self.svc.comments[9][-1]["body"])
 
     def test_author_is_told_once(self):
         self.svc.prs[9] = make_pr(9, body="")
@@ -691,6 +720,14 @@ class TestAdminView(unittest.TestCase):
         self.assertEqual([p["number"] for p in self.store.get_promotion_approval()["approvedPrs"]], [3])
         self.store.approve_pr_for_promotion("rev", 6, "owner@example.com", sha=SHA_C)
         self.assertEqual([p["number"] for p in self.store.get_promotion_approval()["approvedPrs"]], [3, 6])
+
+    def test_prs_can_be_marked_only_after_the_checks_pass(self):
+        passed = {"status": "validated", "ok": True, "stale": False}
+        for validation, state in (
+            (None, "running"), ({"status": "idle"}, "running"), ({**passed, "stale": True}, "running"),
+            ({**passed, "ok": False}, "failed"), (passed, "passed"),
+        ):
+            self.assertEqual(app_mod.staging_checks_state(validation), state)
 
     def test_release_status_and_resume(self):
         self.assertEqual(self.store.get_release_status()["state"], "idle")
