@@ -396,9 +396,11 @@ class TestPublishing(FakeServicesCase):
             return fake_run(cmd, **kwargs)
 
         self.staged = dict(self.shas)
+        self.admin_approvals = []
         health = lambda *_a, **_k: {
             "gameplayValidation": {"status": "validated", "ok": True},
             "stagedPrs": [{"number": n, "sha": s} for n, s in self.staged.items()],
+            "adminApprovals": self.admin_approvals,
         }
         for target in (
             patch.object(support, "run", run), patch.object(support, "REPO_ROOT", self.clone),
@@ -417,6 +419,7 @@ class TestPublishing(FakeServicesCase):
         return git(self.origin, "rev-parse", "main")
 
     def approve(self, *numbers, sha=None):
+        self.admin_approvals = [{"number": n, "sha": sha or self.shas[n]} for n in numbers]
         self.svc.put(f"{support.PROD_BUCKET}/promotion_approval.json", {
             "status": "approved",
             "approvedPrs": [{"number": n, "sha": sha or self.shas[n], "approvedAt": int(time.time() * 1000)} for n in numbers],
@@ -442,6 +445,14 @@ class TestPublishing(FakeServicesCase):
         self.assertEqual(self.queue(), [])
         self.assertEqual((self.status()["state"], self.status()["paused"]), ("published", False))
         self.assertIsNone(self.svc.get(support.PRODUCTION_LOCK))
+
+    def test_an_approval_written_without_the_admin_view_is_refused(self):
+        self.approve(11, 12)
+        self.admin_approvals.pop()
+        code, out = self.promote()
+        self.assertEqual((code, self.deploys, self.main()), (1, [], self.base))
+        self.assertIn("[12]", out)
+        self.assertEqual(self.queue(), [11, 12])
 
     def test_failure_before_the_switch_changes_nothing_and_is_not_retried(self):
         self.approve(11)
@@ -656,6 +667,19 @@ class TestAdminView(unittest.TestCase):
         self.store.approve_pr_for_promotion("rev-2", 4, "owner@example.com", sha=SHA_B)
         approved = self.store.get_promotion_approval()["approvedPrs"]
         self.assertEqual([(p["number"], p["sha"]) for p in approved], [(3, SHA_A), (4, SHA_B)])
+
+    def test_only_approvals_recorded_by_the_server_count(self):
+        self.store.approve_pr_for_promotion("rev", 3, "owner@example.com", sha=SHA_A)
+        raw = json.loads(self.store.promotion_path.read_text())
+        real = raw["approvedPrs"][0]
+        raw["approvedPrs"] = [{**real, "sha": SHA_B}, {**real, "number": 4}, {**real, "number": 5, "signature": ""}]
+        self.store.promotion_path.write_text(json.dumps(raw))
+        self.assertEqual(self.store.get_promotion_approval()["status"], "idle")
+        raw["approvedPrs"].append(real)
+        self.store.promotion_path.write_text(json.dumps(raw))
+        self.assertEqual([p["number"] for p in self.store.get_promotion_approval()["approvedPrs"]], [3])
+        self.store.approve_pr_for_promotion("rev", 6, "owner@example.com", sha=SHA_C)
+        self.assertEqual([p["number"] for p in self.store.get_promotion_approval()["approvedPrs"]], [3, 6])
 
     def test_release_status_and_resume(self):
         self.assertEqual(self.store.get_release_status()["state"], "idle")
