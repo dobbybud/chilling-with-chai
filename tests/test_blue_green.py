@@ -5,11 +5,14 @@
 - Health check endpoint payload & stale snapshot expiration
 """
 
+import http.client
+import os
 import queue
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import server.app as app_mod
 from server.game_logic import Phases, create_room, start_round, submit_answer
@@ -92,6 +95,56 @@ class TestBlueGreenDeployment(unittest.TestCase):
         finally:
             app_mod.rooms.pop(code, None)
             app_mod.subscribers.pop(code, None)
+
+    def test_rooms_move_to_the_live_version_and_back_after_a_rollback(self):
+        _, created = app_mod.handle_action(
+            {"type": "create_room", "clientId": "host-mv", "gameId": "great-minds", "joinAsPlayer": True, "name": "Maya"}
+        )
+        code = created["code"]
+        q_client = queue.Queue(maxsize=10)
+        app_mod.subscribers[code] = [("host-mv", q_client)]
+        try:
+            self.snap_store.flush_dirty(dict(app_mod.rooms))
+            # The new version is live, has the room and already saved a newer score.
+            newer = self.snap_store.load_room(code)
+            newer["players"][0]["score"] = 7
+            self.snap_store.save_room(newer)
+
+            self.assertGreaterEqual(app_mod.hand_off_rooms(), 1)
+            self.assertEqual(q_client.get_nowait(), {"type": "reconnect"})
+            self.assertNotIn(code, app_mod.rooms)
+            app_mod.begin_graceful_drain()  # shutting down must not save an old copy either
+            self.assertEqual(app_mod.get_or_restore_room(code)["players"][0]["score"], 7)
+        finally:
+            app_mod.rooms.pop(code, None)
+            app_mod.subscribers.pop(code, None)
+
+    def test_only_a_version_that_was_live_hands_off_its_rooms(self):
+        def handoffs(*seen):
+            answers, calls = iter(seen), []
+
+            def live():
+                answer = next(answers, None)
+                if answer is None:
+                    raise StopIteration
+                return answer
+
+            with patch.dict(os.environ, {"K_REVISION": "blue"}), patch.dict(app_mod.rooms, {"ABCD": {}}), \
+                    patch.object(app_mod.time, "sleep", lambda _s: None), patch.object(app_mod, "live_revision", live), \
+                    patch.object(app_mod, "hand_off_rooms", lambda: calls.append(1) or 0):
+                with self.assertRaises(StopIteration):
+                    app_mod.watch_live_revision()
+            return len(calls)
+
+        self.assertEqual(handoffs("blue", "blue", "green", "green"), 2)
+        self.assertEqual(handoffs("other", "other"), 0)  # still being tested on its own address
+        self.assertEqual(handoffs("blue", "", "blue"), 0)  # an unreadable answer changes nothing
+        self.assertEqual(handoffs("blue", "green", "blue", "blue"), 1)
+
+    def test_a_broken_answer_does_not_stop_the_watcher(self):
+        for error in (http.client.BadStatusLine("x"), http.client.IncompleteRead(b""), OSError()):
+            with patch.object(app_mod.urllib.request, "urlopen", side_effect=error):
+                self.assertEqual(app_mod.live_revision(), "")
 
     def test_expired_room_snapshot_not_resurrected(self):
         room = create_room("OLD1", "host-old")

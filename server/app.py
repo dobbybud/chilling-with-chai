@@ -700,6 +700,57 @@ def begin_graceful_drain() -> int:
     return saved
 
 
+LIVE_CHECK_SECONDS = 2.0
+
+
+def live_revision() -> str:
+    """The revision that answers this site's address now, or "" when it can't be read."""
+    url = STAGING_URL if is_staging_env() else PRODUCTION_URL
+    try:
+        req = urllib.request.Request(f"{url}/api/health", headers={"User-Agent": "ChillingWithChai-Live/1.0"})
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            return str(json.loads(resp.read().decode("utf-8")).get("revision") or "")
+    except Exception:  # any broken answer: the watcher has to keep running
+        return ""
+
+
+def hand_off_rooms() -> int:
+    """Let go of every room because another version is live now, and tell browsers to reconnect to it.
+
+    The rooms are also dropped from memory. The live version changes them from here on, so a copy kept here
+    would be out of date when it is saved at shutdown, or after a rollback to this version.
+    """
+    with state_lock:
+        moving = {code: room for code, room in rooms.items() if not room.get("isPreview")}
+        # Only unsaved changes: the live version may already have saved newer ones for the other rooms.
+        room_snapshots.flush_dirty(moving)
+        for code in moving:
+            rooms.pop(code, None)
+            for _cid, q in subscribers.get(code, []):
+                try:
+                    q.put_nowait({"type": "reconnect"})
+                except queue.Full:
+                    pass
+    return len(moving)
+
+
+def watch_live_revision() -> None:
+    """After a release or a rollback, move open games from this version to the one that is live."""
+    own = os.environ.get("K_REVISION") or ""
+    was_live = False  # a new version is tested on its own address before it goes live
+    while own:
+        time.sleep(LIVE_CHECK_SECONDS)
+        if is_draining or not rooms:
+            continue
+        live = live_revision()
+        if live == own:
+            was_live = True
+        elif live and was_live:
+            moved = hand_off_rooms()
+            if moved:
+                print(f"[blue-green] {live} is live now: moved {moved} room(s) to it", flush=True)
+
+
 def get_lan_ip() -> str:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -2656,6 +2707,7 @@ class ArcadeHTTPServer(ThreadingHTTPServer):
 def run_server():
     ticker = threading.Thread(target=background_ticker, daemon=True)
     ticker.start()
+    threading.Thread(target=watch_live_revision, daemon=True).start()
 
     server = ArcadeHTTPServer(("0.0.0.0", PORT), GreatMindsHandler)
 
