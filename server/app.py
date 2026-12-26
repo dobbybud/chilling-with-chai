@@ -38,6 +38,7 @@ from server.game_logic import (
     add_or_reconnect_player,
     all_active_players_locked,
     all_voters_done,
+    build_room_deck,
     apply_starshot_live_verdict,
     auto_play_bots_for_phase,
     bubble_burst,
@@ -75,6 +76,7 @@ from server.game_logic import (
     start_round,
     submit_answer,
     submit_vote,
+    set_theme_pack,
     switch_room_game,
     trivia_randomize_teams,
     trivia_set_scribe,
@@ -85,7 +87,6 @@ from server.game_logic import (
 from server.claims import pr_claim_problems
 from server.github_feedback import feedback_service
 from server.live_validator import validate_new_answer_realtime
-from server.prompts import create_shuffled_deck
 from server.room_persistence import room_snapshots
 from server.security import (
     abuse_guard,
@@ -1092,13 +1093,16 @@ def handle_action(data: Dict, user: Optional[Dict] = None) -> Tuple[int, Dict]:
                     rounds_per_team=rounds_per_team if isinstance(rounds_per_team, int) else None,
                     timer_provided=timer_provided,
                 )
+            theme_pack = data.get("themePack")
+            if isinstance(theme_pack, str):
+                set_theme_pack(room, theme_pack)
             custom = data.get("customPrompts")
             if isinstance(custom, list):
                 room["settings"]["customPrompts"] = [
                     str(s or "").strip() for s in custom if str(s or "").strip()
                 ][:50]
                 if room["phase"] == Phases.LOBBY and room.get("template") == "blank-slate":
-                    room["deck"] = create_shuffled_deck(room["settings"]["customPrompts"])
+                    room["deck"] = build_room_deck(room)
                     room["deckIndex"] = 0
             room["updatedAt"] = int(time.time() * 1000)
             broadcast_room(room)

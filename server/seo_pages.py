@@ -367,6 +367,10 @@ GAME_LANDING_PAGES: Dict[str, Dict[str, Any]] = {
                 "a": "No. Author identities and vote tallies are strictly stripped on the server during voting so every round is genuinely anonymous.",
             },
             {
+                "q": "Does Quick Bluff have holiday or kids prompts?",
+                "a": "Yes. The host can pick a Holiday, Kids 6–12 or Desi Family theme in the lobby. Without a theme you play the all-ages classics, more than 80 prompts.",
+            },
+            {
                 "q": "Can you vote for your own answer in Quick Bluff?",
                 "a": "No, self-votes are rejected automatically.",
             },

@@ -25,6 +25,7 @@ from server.melody_bank import MELODY_QUESTIONS
 from server.prompts import RAW_PROMPTS
 from server.starshot_bank import STARSHOT_QUESTIONS
 from server.telugu_words import TELUGU_CODENAMES_WORDS
+from server.quick_bluff_bank import QUICK_BLUFF_PROMPTS
 from server.trivia_bank import TRIVIA_QUESTIONS
 
 DATA_DIR = Path(os.environ.get("ARCADE_DATA_DIR") or (Path(__file__).resolve().parent.parent / "data"))
@@ -330,20 +331,7 @@ def _default_games() -> List[Dict]:
             "timerSeconds": 50,
         },
         "content": {
-            "prompts": [
-                {"id": "qb-1", "text": "The worst possible name for a pet goldfish."},
-                {"id": "qb-2", "text": "A rejected flavor of ice cream that should never exist."},
-                {"id": "qb-3", "text": "What your Wi-Fi router is secretly thinking about you."},
-                {"id": "qb-4", "text": "The title of a very boring superhero movie."},
-                {"id": "qb-5", "text": "A terrible thing to hear a pilot say over the intercom."},
-                {"id": "qb-6", "text": "The real reason dinosaurs went extinct."},
-                {"id": "qb-7", "text": "An honest slogan for Monday mornings."},
-                {"id": "qb-8", "text": "The most useless superpower at a grocery store."},
-                {"id": "qb-9", "text": "What aliens would definitely put in a Yelp review of Earth."},
-                {"id": "qb-10", "text": "A suspiciously specific fortune cookie message."},
-                {"id": "qb-11", "text": "The worst gift to bring to a housewarming party."},
-                {"id": "qb-12", "text": "A new Olympic sport everyone in this room could medal in."},
-            ]
+            "prompts": copy.deepcopy(QUICK_BLUFF_PROMPTS),
         },
     }
 
@@ -667,6 +655,12 @@ class ArcadeStore:
                                     g["live"]["tagline"] = fresh_cfg["tagline"]
                                     g["draft"]["tagline"] = fresh_cfg["tagline"]
                                     added = True
+                            if gid == "quick-bluff":
+                                for branch in ("live", "draft"):
+                                    content = g.setdefault(branch, {}).setdefault("content", {})
+                                    if len(content.get("prompts") or []) < len(QUICK_BLUFF_PROMPTS):
+                                        content["prompts"] = copy.deepcopy(QUICK_BLUFF_PROMPTS)
+                                        added = True
                             if gid == "starshot":
                                 if (
                                     len(g.get("live", {}).get("content", {}).get("questions", [])) < len(STARSHOT_QUESTIONS)
