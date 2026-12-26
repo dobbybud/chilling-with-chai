@@ -404,6 +404,127 @@ body {
   border: 1px solid var(--primary-border);
 }
 
+/* Team and note colors. Use a tint-* class with tint-card or tint-pill, or read the --tint-* values. */
+.tint-red {
+  --tint-bg: #fff1f2;
+  --tint-border: #fda4af;
+  --tint-pill: #ffe4e6;
+  --tint-ink: #be123c;
+  --tint-strong: #9f1239;
+  --tint-solid: #be123c;
+}
+
+.tint-blue {
+  --tint-bg: #eff6ff;
+  --tint-border: #93c5fd;
+  --tint-pill: #dbeafe;
+  --tint-ink: #1d4ed8;
+  --tint-strong: #1e40af;
+  --tint-solid: #1d4ed8;
+}
+
+.tint-green {
+  --tint-bg: #ecfdf5;
+  --tint-border: #6ee7b7;
+  --tint-pill: #d1fae5;
+  --tint-ink: #047857;
+  --tint-strong: #065f46;
+  --tint-solid: #047857;
+}
+
+.tint-amber {
+  --tint-bg: #fffbeb;
+  --tint-border: #fcd34d;
+  --tint-pill: #fef3c7;
+  --tint-ink: #b45309;
+  --tint-strong: #92400e;
+  --tint-solid: #b45309;
+}
+
+.tint-violet {
+  --tint-bg: #f5f3ff;
+  --tint-border: #ddd6fe;
+  --tint-pill: #ede9fe;
+  --tint-ink: #6d28d9;
+  --tint-strong: #5b21b6;
+  --tint-solid: #6d28d9;
+}
+
+.tint-indigo {
+  --tint-bg: #eef2ff;
+  --tint-border: #c7d2fe;
+  --tint-pill: #e0e7ff;
+  --tint-ink: #4338ca;
+  --tint-strong: #3730a3;
+  --tint-solid: #4338ca;
+}
+
+html[data-theme="dark"] .tint-red {
+  --tint-bg: rgba(244, 63, 94, 0.16);
+  --tint-border: rgba(251, 113, 133, 0.45);
+  --tint-pill: rgba(244, 63, 94, 0.24);
+  --tint-ink: #fda4af;
+  --tint-strong: #ffe4e6;
+  --tint-solid: #be123c;
+}
+
+html[data-theme="dark"] .tint-blue {
+  --tint-bg: rgba(59, 130, 246, 0.16);
+  --tint-border: rgba(96, 165, 250, 0.45);
+  --tint-pill: rgba(59, 130, 246, 0.24);
+  --tint-ink: #93c5fd;
+  --tint-strong: #dbeafe;
+  --tint-solid: #1d4ed8;
+}
+
+html[data-theme="dark"] .tint-green {
+  --tint-bg: rgba(16, 185, 129, 0.14);
+  --tint-border: rgba(52, 211, 153, 0.42);
+  --tint-pill: rgba(16, 185, 129, 0.22);
+  --tint-ink: #6ee7b7;
+  --tint-strong: #d1fae5;
+  --tint-solid: #047857;
+}
+
+html[data-theme="dark"] .tint-amber {
+  --tint-bg: rgba(245, 158, 11, 0.14);
+  --tint-border: rgba(251, 191, 36, 0.42);
+  --tint-pill: rgba(245, 158, 11, 0.22);
+  --tint-ink: #fcd34d;
+  --tint-strong: #fef3c7;
+  --tint-solid: #b45309;
+}
+
+html[data-theme="dark"] .tint-violet {
+  --tint-bg: rgba(139, 92, 246, 0.16);
+  --tint-border: rgba(167, 139, 250, 0.45);
+  --tint-pill: rgba(139, 92, 246, 0.24);
+  --tint-ink: #c4b5fd;
+  --tint-strong: #ede9fe;
+  --tint-solid: #6d28d9;
+}
+
+html[data-theme="dark"] .tint-indigo {
+  --tint-bg: rgba(99, 102, 241, 0.16);
+  --tint-border: rgba(129, 140, 248, 0.45);
+  --tint-pill: rgba(99, 102, 241, 0.24);
+  --tint-ink: #a5b4fc;
+  --tint-strong: #e0e7ff;
+  --tint-solid: #4338ca;
+}
+
+.tint-card {
+  background: var(--tint-bg);
+  border: 1.5px solid var(--tint-border);
+  color: var(--tint-strong);
+}
+
+.tint-pill {
+  background: var(--tint-pill);
+  border: 1px solid var(--tint-border);
+  color: var(--tint-strong);
+}
+
 .icon-btn {
   appearance: none;
   border: 1px solid var(--border);

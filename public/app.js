@@ -1128,11 +1128,12 @@
     `;
   }
 
+  // Colors come from the tint-* classes in styles.css, so they follow light and dark mode.
   const TEAM_META = {
-    red: { label: "Red", icon: "🔴", bg: "#fff1f2", border: "#fda4af", pillBg: "#ffe4e6", ink: "#be123c", scoreInk: "#9f1239" },
-    blue: { label: "Blue", icon: "🔵", bg: "#eff6ff", border: "#93c5fd", pillBg: "#dbeafe", ink: "#1d4ed8", scoreInk: "#1e40af" },
-    green: { label: "Green", icon: "🟢", bg: "#ecfdf5", border: "#6ee7b7", pillBg: "#d1fae5", ink: "#047857", scoreInk: "#065f46" },
-    amber: { label: "Gold", icon: "🟡", bg: "#fffbeb", border: "#fcd34d", pillBg: "#fef3c7", ink: "#b45309", scoreInk: "#92400e" },
+    red: { label: "Red", icon: "🔴", tint: "tint-red" },
+    blue: { label: "Blue", icon: "🔵", tint: "tint-blue" },
+    green: { label: "Green", icon: "🟢", tint: "tint-green" },
+    amber: { label: "Gold", icon: "🟡", tint: "tint-amber" },
   };
 
   function getTriviaTeamIds(room) {
@@ -1144,7 +1145,7 @@
   function renderTeamBadge(team) {
     const m = TEAM_META[team];
     if (!m) return "";
-    return `<span style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:0.68rem;font-weight:800;letter-spacing:0.04em;margin-left:5px;background:${m.pillBg};color:${m.ink};">${m.label.toUpperCase()}</span>`;
+    return `<span class="${m.tint}" style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:0.68rem;font-weight:800;letter-spacing:0.04em;margin-left:5px;background:var(--tint-pill);color:var(--tint-ink);">${m.label.toUpperCase()}</span>`;
   }
 
   function renderTeamScoreBanner(room) {
@@ -1158,9 +1159,9 @@
             const score = Number(room.teamScores[t] || 0);
             const active = room.activeTurnTeam === t;
             return `
-              <div style="background:${m.bg};border:${active ? "2.5px" : "1.5px"} solid ${active ? m.ink : m.border};border-radius:14px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;">
-                <span style="font-weight:800;color:${m.ink};font-size:0.84rem;">${m.icon} ${m.label.toUpperCase()}${active ? " ⚡" : ""}</span>
-                <strong style="font-size:1.3rem;color:${m.scoreInk};">${score}</strong>
+              <div class="${m.tint}" style="background:var(--tint-bg);border:${active ? "2.5px" : "1.5px"} solid ${active ? "var(--tint-ink)" : "var(--tint-border)"};border-radius:14px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;">
+                <span style="font-weight:800;color:var(--tint-ink);font-size:0.84rem;">${m.icon} ${m.label.toUpperCase()}${active ? " ⚡" : ""}</span>
+                <strong style="font-size:1.3rem;color:var(--tint-strong);">${score}</strong>
               </div>
             `;
           })
@@ -1175,19 +1176,19 @@
     const pills = [];
     if (s.teamMode) {
       const tc = Math.max(2, Math.min(4, Number(s.teamCount || 2)));
-      pills.push(`<span class="pill" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;">${tc} Teams</span>`);
+      pills.push(`<span class="pill tint-pill tint-blue">${tc} Teams</span>`);
     } else if (s.allowModeSwitch) {
-      pills.push(`<span class="pill" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">🏃 Solo Sprint</span>`);
+      pills.push(`<span class="pill tint-pill tint-green">🏃 Solo Sprint</span>`);
     }
     if (s.lightningMode) {
       const rpt = Math.max(1, Math.min(5, Number(s.roundsPerTeam || 2)));
-      pills.push(`<span class="pill" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;">⚡ Team Blitz (${s.timerSeconds || 30}s × ${rpt} ${rpt === 1 ? "round" : "rounds"}/team)</span>`);
+      pills.push(`<span class="pill tint-pill tint-amber">⚡ Team Blitz (${s.timerSeconds || 30}s × ${rpt} ${rpt === 1 ? "round" : "rounds"}/team)</span>`);
     }
-    if (s.scribeMode) pills.push(`<span class="pill" style="background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe;">📝 1 Scribe per Team</span>`);
-    if (s.alternatingTurns && !s.lightningMode) pills.push(`<span class="pill" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">⇄ Alternating Turns</span>`);
-    if (s.speedBonus && !s.lightningMode) pills.push(`<span class="pill" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;">⚡ +1 Speed Bonus</span>`);
-    if (s.streakBonus) pills.push(`<span class="pill" style="background:#ffe4e6;color:#be123c;border:1px solid #fda4af;">🔥 +1 Streak Bonus (3+)</span>`);
-    if (s.audioMode) pills.push(`<span class="pill" style="background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe;">🎵 Song Clips (Host screen)</span>`);
+    if (s.scribeMode) pills.push(`<span class="pill tint-pill tint-violet">📝 1 Scribe per Team</span>`);
+    if (s.alternatingTurns && !s.lightningMode) pills.push(`<span class="pill tint-pill tint-green">⇄ Alternating Turns</span>`);
+    if (s.speedBonus && !s.lightningMode) pills.push(`<span class="pill tint-pill tint-amber">⚡ +1 Speed Bonus</span>`);
+    if (s.streakBonus) pills.push(`<span class="pill tint-pill tint-red">🔥 +1 Streak Bonus (3+)</span>`);
+    if (s.audioMode) pills.push(`<span class="pill tint-pill tint-indigo">🎵 Song Clips (Host screen)</span>`);
     if (!pills.length) return "";
     return `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px;">${pills.join("")}</div>`;
   }
@@ -1242,21 +1243,21 @@
     if (!room.isHost) {
       if (isReveal) {
         return pr.songTitle
-          ? `<div style="margin:6px auto 10px;padding:8px 14px;border-radius:12px;background:#eef2ff;border:1px solid #c7d2fe;color:#4338ca;font-size:0.86rem;font-weight:700;display:inline-flex;align-items:center;gap:6px;">🎵 ${esc(pr.songTitle)}${pr.artistName ? ` — ${esc(pr.artistName)}` : ""}</div>`
+          ? `<div class="tint-card tint-indigo" style="margin:6px auto 10px;padding:8px 14px;border-radius:12px;font-size:0.86rem;font-weight:700;display:inline-flex;align-items:center;gap:6px;">🎵 ${esc(pr.songTitle)}${pr.artistName ? ` — ${esc(pr.artistName)}` : ""}</div>`
           : "";
       }
       return `
-        <div style="margin:0 auto 10px;padding:10px 16px;border-radius:14px;background:#eef2ff;border:1.5px solid #c7d2fe;color:#3730a3;font-size:0.9rem;font-weight:700;text-align:center;max-width:520px;">
+        <div class="tint-card tint-indigo" style="margin:0 auto 10px;padding:10px 16px;border-radius:14px;font-size:0.9rem;font-weight:700;text-align:center;max-width:520px;">
           🔊 Listen to the tune playing on the Host screen and pick the movie!
         </div>
       `;
     }
     const secs = Number(pr.clipSeconds || 15);
     return `
-      <div style="margin:0 auto 10px;padding:12px 16px;border-radius:14px;background:#eef2ff;border:1.5px solid #a5b4fc;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;max-width:560px;width:100%;">
+      <div class="tint-card tint-indigo" style="margin:0 auto 10px;padding:12px 16px;border-radius:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;max-width:560px;width:100%;">
         <div style="display:flex;flex-direction:column;gap:2px;">
-          <strong style="color:#3730a3;font-size:0.9rem;">🎵 ${isReveal && pr.songTitle ? `${esc(pr.songTitle)}${pr.artistName ? ` — ${esc(pr.artistName)}` : ""}` : "Host Screen Audio"}</strong>
-          <span id="host-audio-status" style="font-size:0.76rem;color:#4f46e5;">${secs}s song preview • plays on Host screen only</span>
+          <strong style="font-size:0.9rem;">🎵 ${isReveal && pr.songTitle ? `${esc(pr.songTitle)}${pr.artistName ? ` — ${esc(pr.artistName)}` : ""}` : "Host Screen Audio"}</strong>
+          <span id="host-audio-status" style="font-size:0.76rem;color:var(--tint-ink);">${secs}s song preview • plays on Host screen only</span>
         </div>
         <div style="display:flex;gap:6px;">
           <button type="button" id="btn-host-audio-play" class="btn btn-gold btn-sm">▶ ${isReveal ? "Replay Song" : "Play Tune"}</button>
@@ -1415,12 +1416,12 @@
                       const nextMeta = TEAM_META[nextTeam];
                       const isMyTeam = me && me.team === team;
                       return `
-                        <div style="background:${m.bg};border:1.5px solid ${m.border};border-radius:14px;padding:12px;">
+                        <div class="${m.tint}" style="background:var(--tint-bg);border:1.5px solid var(--tint-border);border-radius:14px;padding:12px;">
                           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-                            <strong style="color:${m.ink};font-size:0.9rem;">${m.icon} ${m.label} Team (${players.length})</strong>
+                            <strong style="color:var(--tint-ink);font-size:0.9rem;">${m.icon} ${m.label} Team (${players.length})</strong>
                             ${
                               me
-                                ? `<button class="btn btn-sm" data-trivia-team="${team}" style="background:${isMyTeam ? m.ink : "#fff"};color:${isMyTeam ? "#fff" : m.ink};border:1px solid ${m.border};padding:4px 10px;font-size:0.75rem;" ${isMyTeam ? "disabled" : ""}>${isMyTeam ? "Your Team ✓" : `Join ${m.label}`}</button>`
+                                ? `<button class="btn btn-sm" data-trivia-team="${team}" style="background:${isMyTeam ? "var(--tint-solid)" : "var(--surface)"};color:${isMyTeam ? "#fff" : "var(--tint-ink)"};border:1px solid var(--tint-border);padding:4px 10px;font-size:0.75rem;" ${isMyTeam ? "disabled" : ""}>${isMyTeam ? "Your Team ✓" : `Join ${m.label}`}</button>`
                                 : ""
                             }
                           </div>
@@ -1431,11 +1432,11 @@
                                   ${players
                                     .map(
                                       (p) => `
-                                    <div style="display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:6px 8px;">
+                                    <div style="display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px 8px;">
                                       <div class="avatar-dot" style="width:26px;height:26px;font-size:0.68rem;background:${esc(p.color)}">${esc(initials(p.name))}</div>
                                       <span style="flex:1;font-size:0.84rem;font-weight:700;color:var(--ink);">${esc(p.name)}${
                                         room.settings?.scribeMode && p.teamRole === "scribe"
-                                          ? `<span style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:0.66rem;font-weight:800;margin-left:6px;background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe;">📝 SCRIBE</span>`
+                                          ? `<span class="tint-pill tint-violet" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:0.66rem;font-weight:800;margin-left:6px;">📝 SCRIBE</span>`
                                           : ""
                                       }${p.connected ? "" : " (reconnecting)"}</span>
                                       ${
@@ -1613,13 +1614,13 @@
 
   function renderStickSvg(color, eliminated = false) {
     return `
-      <svg width="46" height="44" viewBox="0 0 46 44" aria-hidden="true" style="display:block; margin-bottom:-4px;">
-        <circle cx="23" cy="9" r="7" fill="${esc(eliminated ? "#94a3b8" : color)}" stroke="#111827" stroke-width="2"/>
-        <line x1="23" y1="16" x2="23" y2="31" stroke="#111827" stroke-width="3.2" stroke-linecap="round"/>
-        <line x1="23" y1="21" x2="11" y2="${eliminated ? 28 : 16}" stroke="#111827" stroke-width="3" stroke-linecap="round"/>
-        <line x1="23" y1="21" x2="35" y2="${eliminated ? 28 : 16}" stroke="#111827" stroke-width="3" stroke-linecap="round"/>
-        <line x1="23" y1="31" x2="15" y2="42" stroke="#111827" stroke-width="3" stroke-linecap="round"/>
-        <line x1="23" y1="31" x2="31" y2="42" stroke="#111827" stroke-width="3" stroke-linecap="round"/>
+      <svg width="46" height="44" viewBox="0 0 46 44" aria-hidden="true" style="display:block; margin-bottom:-4px; color:var(--ink);">
+        <circle cx="23" cy="9" r="7" fill="${esc(eliminated ? "#94a3b8" : color)}" stroke="currentColor" stroke-width="2"/>
+        <line x1="23" y1="16" x2="23" y2="31" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
+        <line x1="23" y1="21" x2="11" y2="${eliminated ? 28 : 16}" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        <line x1="23" y1="21" x2="35" y2="${eliminated ? 28 : 16}" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        <line x1="23" y1="31" x2="15" y2="42" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        <line x1="23" y1="31" x2="31" y2="42" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
       </svg>
     `;
   }
@@ -1840,7 +1841,7 @@
       const turnBanner =
         (s.alternatingTurns || isLightning) && activeMeta
           ? `<div style="display:flex;flex-direction:column;align-items:center;gap:6px;margin-bottom:8px;">
-               <span style="padding:6px 14px;border-radius:999px;font-weight:800;font-size:0.82rem;letter-spacing:0.04em;background:${activeMeta.pillBg};color:${activeMeta.ink};border:1.5px solid ${activeMeta.border};">
+               <span class="tint-pill ${activeMeta.tint}" style="padding:6px 14px;border-radius:999px;font-weight:800;font-size:0.82rem;letter-spacing:0.04em;">
                  ${activeMeta.icon} ${activeMeta.label.toUpperCase()} TEAM'S ${isLightning ? "LIGHTNING " : ""}TURN
                </span>
                ${
@@ -1857,7 +1858,7 @@
           : "";
       const lastFeedback =
         isLightning && lLog.length
-          ? `<div style="text-align:center;padding:6px 12px;margin-bottom:8px;border-radius:10px;font-size:0.82rem;font-weight:700;background:${lLog[0].correct ? "#ecfdf5" : "#fff1f2"};color:${lLog[0].correct ? "#047857" : "#be123c"};border:1px solid ${lLog[0].correct ? "#6ee7b7" : "#fda4af"};">
+          ? `<div class="tint-card ${lLog[0].correct ? "tint-green" : "tint-red"}" style="text-align:center;padding:6px 12px;margin-bottom:8px;border-radius:10px;font-size:0.82rem;font-weight:700;">
                ${lLog[0].correct ? `✓ Correct! +${lLog[0].points} pts${lLog[0].streakBonus ? " 🔥 Streak!" : ""}` : `✗ Missed! Answer was: ${esc(lLog[0].rightAnswer || "")}`}
              </div>`
           : "";
@@ -1887,7 +1888,7 @@
           : "";
         inputHtml = `${
           waitMsg
-            ? `<div style="text-align:center;padding:10px 14px;margin-bottom:8px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;color:#475569;font-size:0.88rem;font-weight:600;">${waitMsg}</div>`
+            ? `<div style="text-align:center;padding:10px 14px;margin-bottom:8px;border-radius:12px;background:var(--surface-inset);border:1px solid var(--border);color:var(--ink-soft);font-size:0.88rem;font-weight:600;">${waitMsg}</div>`
             : ""
         }<div class="trivia-options">${options
           .map((opt, idx) => `<div class="trivia-btn" style="cursor:default;opacity:0.85;"><span class="trivia-letter">${"ABCD"[idx]}</span><span>${esc(opt)}</span></div>`)
