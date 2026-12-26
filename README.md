@@ -10,8 +10,10 @@ Play live at **[chillinwithchai.fun](https://chillinwithchai.fun)**.
 - **Built for big living-room parties**: Supports up to **40 players per game** (hard cap **50**) on the same shared Wi-Fi network without throttling or room caps.
 - **Auto spell-check built in**: Both **Great Minds** and **Shooting Stars** automatically fix typos and match spelling variants while protecting distinct valid words.
 - **Zero-downtime Blue/Green deployments & Staging previews**: Isolated Cloud Run Staging (`great-minds-staging`) for combined PR previews, unified Production Release Management (`/admin#releases`), per-room snapshot handoff, silent SSE reconnects, and ~2-second rollback keep active games alive across updates.
-- **Owner Admin & Issue Triage**: Single owner-only dashboard on Production (`/admin`) with real-time analytics, GitHub issue priority triage (`P0`/`P1`/`prioritized`), and per-PR subset approvals for scheduled 6:00 PM rollouts.
+- **Owner Admin & Issue Triage**: Single owner-only dashboard on Production (`/admin`) with real-time analytics, GitHub issue priority triage (`P0`/`P1`/`prioritized`), and per-PR approvals for the validated hourly Blue/Green rollout.
 - **Built-in player feedback**: Tap **Help improve** in the top bar anytime mid-game to suggest features or report bugs straight to GitHub Issues — similar asks auto-upvote without interrupting your round.
+
+**Documentation:** [Design & Architecture](./docs/DESIGN.md) · [Contributing Guide](./CONTRIBUTING.md) · [Release Process & Gates](./docs/RELEASE_PROCESS.md) · [Agent Rules](./AGENTS.md)
 
 ---
 
@@ -109,8 +111,8 @@ Production hosts the single owner-only Admin dashboard (secured via Google Sign-
 
 - **📊 Analytics (`/admin#analytics`)**: Live active rooms, players, SSE connections, 30-day game activity trends, daily Arcade Hub ranking recalculation, and deployment capacity health.
 - **🚀 Releases & PRs (`/admin#releases`)**:
-  - **Change Management — 6 PM Publish Queue**: Reads live staged PRs from Staging's `/api/health`, links straight to the Staging Preview app for playtesting, and lets you **Mark Publish** / **Hold** individual PRs (or **Approve All Staged**) for the automated 6:00 PM Blue/Green production rollout. Already-merged PRs automatically move to the **Done** list.
-  - **Issue Triage — 9 AM Daily Fix Queue**: Confirm and label open player feedback issues (`P0`, `P1`, or `prioritized`) so the daily 9:00 AM issue-fixer picks up only owner-approved work.
+  - **Change Management — Per-PR Publish Queue**: Reads live staged PRs and the Gate 2 multiplayer validation badge from Staging's `/api/health`, links straight to Staging for playtesting, and lets you **Mark Publish**, **Hold**, or **Reject** individual PRs (only rejected PRs are tagged, closed, and rolled back from Staging; healthy PRs continue untouched). Already-merged PRs automatically move to the **Done** list.
+  - **Issue Triage — Prioritized Fix Queue**: Confirm and label open player feedback issues (`P0`, `P1`, or `prioritized`) so the hourly parallel issue-fixer picks up only owner-approved work.
 
 ### Isolated Staging Previews (`great-minds-staging`) & Release Pipeline
 
@@ -194,20 +196,31 @@ Players can open the **Help Me Improve** drawer from the top bar without leaving
 │   ├── audio.js                # Web Audio API synthesized sound effects
 │   └── qr.js                   # Offline QR code generator
 ├── scripts/
-│   ├── deploy_blue_green.sh    # Zero-downtime Cloud Run Blue/Green deploy, smoke-test & rollback script
-│   └── deploy_staging.sh       # Isolated Staging preview deployment script (single branch or combined PRs)
-├── tests/                      # Standard-library unittest suite (78 tests)
-├── docs/specs/                 # Design & architecture specifications (historical reference)
+│   ├── deploy_blue_green.sh    # Zero-downtime Cloud Run Blue/Green deploy, Green Gate 3 & Gate 4 auto-rollback
+│   ├── deploy_staging.sh       # Isolated Staging preview deployment script (single branch or combined PRs)
+│   ├── release_pipeline.py     # Release orchestrator (plan-fixes, worktrees, stage, diagnose, reject, promote)
+│   ├── validate_gameplay.py    # All-games multiplayer HTTP+SSE validation suite (auto-discovers published games)
+│   └── workflows/              # Interactive multi-agent workflow scripts (fix_and_stage, promote_prod)
+├── .agents/                    # Checked-in workspace skills & 6 specialist agents for automated triage/QA
+├── .github/                    # Pull request template with Gate 1 & New Game checklists
+├── tests/                      # Standard-library unittest suite (game logic, privacy, security, Blue/Green, pipeline)
+├── docs/
+│   ├── DESIGN.md               # Live system design, privacy invariants & New Game Blueprint
+│   ├── RELEASE_PROCESS.md      # 4-gate release lifecycle, selective PR rejection & hourly automations
+│   └── specs/                  # Historical design & architecture specifications
+├── CONTRIBUTING.md             # Contributor setup, branching, Gate 1 checks & PR flow
+├── AGENTS.md                   # Always-on rules shared by human and AI contributors
 ├── Dockerfile                  # Zero-dependency python:3.12-slim container
 └── .env.example                # Configuration reference
 ```
 
 ---
 
-## Tests
+## Contributing & Tests
 
-Run the full standard-library test suite (78 tests covering game logic, trivia banks, spell-fixing, Codenames, Shooting Stars, feedback, admin analytics & release management, security/shared-Wi-Fi limits, and Blue/Green handoff):
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for local setup, branching, and the New Game Blueprint. Before opening a PR, run **Gate 1**:
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -q
+python3 scripts/validate_gameplay.py --in-process
 ```

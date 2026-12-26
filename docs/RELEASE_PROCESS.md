@@ -1,6 +1,30 @@
 # Chilling with Chai — Release Process & Multiplayer Validation Gate
 
-This document defines the end-to-end release lifecycle for **Chilling with Chai**: running multiple issue fixers in parallel, combining their PRs on isolated Staging, running the mandatory all-games multiplayer gameplay validation gate, surgically rejecting only faulty PRs when needed, and promoting verified changes to Production with zero downtime.
+This document defines the end-to-end release lifecycle for **Chilling with Chai**: contributing fixes directly or via parallel issue fixers, combining healthy PRs on isolated Staging, running the mandatory all-games multiplayer gameplay validation gate, surgically rejecting only faulty PRs when needed, and promoting verified changes to Production with zero downtime.
+
+For system architecture and the New Game Blueprint, see [`docs/DESIGN.md`](./DESIGN.md). For contributor setup, see [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
+---
+
+## Manual Human Gates (Exactly 2)
+
+Both manual steps happen in **`https://chillinwithchai.fun/admin#releases`**:
+
+1. **Manual Step 1 — Issue Prioritization:** The owner selects issues from reported player issues by adding `P0`, `P1`, `urgent`, `priority:high`, or `prioritized`. Automated fixers never work on unprioritized issues or issues labeled `needs-human`.
+2. **Manual Step 2 — Staging Playtest & Per-PR Approval/Rejection:** After Gate 2 passes on Staging, the owner playtests Staging and per-PR clicks **Mark Publish** (approve for Prod) or **Reject** (roll back **only** the selected PR(s); unselected healthy PRs remain in the next Staging rollout).
+
+> **GitHub Token Requirement for `/admin#releases` Reject:** Cloud Run Production's fine-grained `GITHUB_TOKEN` needs **`Issues: Read and write`** and **`Pull requests: Read and write`** (plus optional **`Contents: Read and write`** to auto-delete rejected `fix/issue-*` branches). Without `Pull requests: Read and write`, feedback posts to the issue but closing the PR returns `403 Resource not accessible by personal access token`.
+
+---
+
+## The 4 Quality Gates
+
+| Gate | Where It Runs | What It Enforces |
+| --- | --- | --- |
+| **Gate 1** | Local / fixer branch before opening PR | `python3 -m unittest discover -s tests -q`, `python3 scripts/validate_gameplay.py --in-process`, and `git merge-tree --write-tree` compatibility check against open healthy PR branches. |
+| **Gate 2** | Isolated Staging (`great-minds-staging`) | Combined deploy of all healthy open PRs (excluding `release-rejected`/`do-not-stage`), live HTTPS + concurrent SSE validation across **every** published game returned by `/api/arcade/games`, and `staging_validation.json` receipt upload. |
+| **Gate 3** | Isolated Production Green (0% traffic) | Builds from a clean temp worktree off `origin/main` (`--from-origin-main`), stages `green` with `--no-traffic`, and runs full live multiplayer validation against Green before switching traffic. |
+| **Gate 4** | Live Production (`chillinwithchai.fun`) | Post-cutover watchdog verifies `/api/health` and `/api/arcade/games`, automatically rolling 100% traffic back to tagged `blue` (~2s) on any failure. |
 
 ---
 
@@ -31,14 +55,19 @@ flowchart LR
 
 ---
 
-## Stage 2 — Parallel Issue Fixers
+## Stage 2 — Parallel Issue Fixers (Human or Agent)
 
-### Autonomous Multi-Agent Workflow (Antigravity `run_workflow`)
-Run [`scripts/workflows/fix_and_stage_workflow.py`](../scripts/workflows/fix_and_stage_workflow.py) with `run_workflow` (uses the checked-in rules in [`AGENTS.md`](../AGENTS.md), skills in `.agents/skills/`, and specialist agents in `.agents/agents/`):
+### Direct Human Contributors
+Follow [`CONTRIBUTING.md`](../CONTRIBUTING.md): branch independently from `origin/main` (`fix/issue-<N>`), pass Gate 1 locally, and open a PR referencing `Fixes #<N>`. Your PR automatically enters the next combined Staging deploy (Gate 2) unless labeled `release-rejected` or `do-not-stage`.
+
+### Autonomous Multi-Agent Workflow (Antigravity)
+The 6 specialist agents in `.agents/agents/` (`issue-triager`, `issue-fixer`, `pr-reviewer`, `staging-qa-validator`, `failure-triager`, `prod-release-captain`) use the checked-in rules in [`AGENTS.md`](../AGENTS.md) and skills in `.agents/skills/`:
 - **Phase 1 (`issue-triager`):** Strictly filters ONLY owner-prioritized issues (Manual Step 1) and picks up to 3 conflict-free issues.
-- **Phase 2 (Parallel `issue-fixer` ↔ `pr-reviewer`):** Fans out in parallel (`parallel(...)`), giving each fixer an isolated `workspace="branch"` clone (`fix/issue-<N>`), running Gate 1 (`unittest` + `validate_gameplay.py --in-process` + `git merge-tree`), getting peer review from `pr-reviewer` before pushing, and opening independent draft PRs (`Fixes #<N>`).
+- **Phase 2 (Parallel `issue-fixer` ↔ `pr-reviewer`):** Fans out in parallel (`parallel(...)`), giving each fixer an isolated `workspace="branch"` clone (with automatic fallback to `release_pipeline.py prepare-worktrees` under `.worktrees/issue-<N>` if VCS branching is unavailable), running Gate 1 (`unittest` + `validate_gameplay.py --in-process` + `git merge-tree`), getting peer review from `pr-reviewer` before pushing, and opening independent draft PRs (`Fixes #<N>`).
 - **Phase 3 (`staging-qa-validator`):** Deploys all healthy open PRs together onto Staging, runs Gate 2 (live 8-game multiplayer validation + `staging_validation.json` upload), and runs a browser visual/console check when `public/` files changed.
 - **Phase 4 (`failure-triager`, conditional):** On Gate 2 failure, bisects & rolls back ONLY the proven culprit PR(s) while rebuilding Staging cleanly with the healthy remaining PRs.
+
+Interactive entrypoints: [`scripts/workflows/fix_and_stage_workflow.py`](../scripts/workflows/fix_and_stage_workflow.py) and [`scripts/workflows/promote_prod_workflow.py`](../scripts/workflows/promote_prod_workflow.py).
 
 ### CLI Worktrees
 ```bash
@@ -113,7 +142,7 @@ Two staggered hourly automations run the pipeline continuously without ever touc
 
 1. **`Hourly Parallel Issue Fixer & Staging Validator` (`hourly-parallel-issue-fixer`)** — top of every hour (`CRON_TZ=America/Los_Angeles 0 * * * *`):
    - Runs a fast 1-second check (`scripts/release_pipeline.py status --json`). If 0 owner-prioritized issues are waiting and `stagingNeedsSync == false`, exits immediately.
-   - Otherwise orchestrates `issue-triager` → parallel `issue-fixer` (`Workspace="branch"`) ↔ `pr-reviewer` → `staging-qa-validator` → conditional `failure-triager`.
+   - Otherwise orchestrates `issue-triager` → parallel `issue-fixer` (`Workspace="branch"` with automatic `.worktrees/issue-<N>` fallback) ↔ `pr-reviewer` → `staging-qa-validator` → conditional `failure-triager`.
 2. **`Hourly Validated Blue/Green Prod Promoter` (`hourly-prod-blue-green-promoter`)** — half past every hour (`CRON_TZ=America/Los_Angeles 30 * * * *`):
    - Checks `https://chillinwithchai.fun/api/health`. If no individual PRs are owner-approved in `/admin#releases` (Manual Step 2), exits immediately.
    - Otherwise invokes `prod-release-captain` enforcing Gate 2 (Staging receipt), Gate 3 (isolated Green 8-game validation), Gate 4 (post-cutover auto-rollback watchdog), and Staging refresh for remaining healthy PRs.
