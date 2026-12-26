@@ -900,7 +900,19 @@ def _promote(args: argparse.Namespace) -> int:
             raise PipelineError(f"Admin has not marked these PRs for publishing: {not_approved}")
         approvals = [p for p in approvals if int(p["number"]) in wanted]
     if not approvals:
-        print("❌ No PRs are marked for publishing.", file=sys.stderr)
+        print("No PRs are marked for publishing.")
+        return 0 if args.dry_run else 1
+
+    # Anyone with Cloud access can write to the queue file. Only Production can tell which entries
+    # Admin made in the admin view.
+    confirmed = _as_sha_map(_fetch_json(f"{PRODUCTION_URL}/api/health").get("adminApprovals"))
+    unconfirmed = [int(p["number"]) for p in approvals if not p.get("sha") or confirmed.get(int(p["number"])) != p["sha"]]
+    if unconfirmed:
+        print(
+            f"❌ PRs {unconfirmed} are in the queue, but Production has no approval from the admin view for them. "
+            f"Nothing was published. Admin can mark them in {PRODUCTION_URL}/admin#releases.",
+            file=sys.stderr,
+        )
         return 1
 
     staging = _fetch_json(f"{STAGING_URL}/api/health")

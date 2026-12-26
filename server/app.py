@@ -371,6 +371,8 @@ def get_health_payload() -> Dict:
         "promotionPrNumbers": promo_pr_nums,
     }
     if not staging_env:
+        # The Publisher only accepts approvals listed here, because only this server can check their signature.
+        payload["adminApprovals"] = [{"number": p["number"], "sha": p["sha"]} for p in promo.get("approvedPrs") or []]
         release = store.get_release_status()
         payload["release"] = {key: release[key] for key in ("state", "paused", "gitSha", "updatedAt")}
     if staging_env:
