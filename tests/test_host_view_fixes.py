@@ -1,0 +1,83 @@
+"""Unit tests for Issue #49: Host lobby view dark-mode room code, SMS removal, and clear game switcher UX."""
+
+import pathlib
+import re
+import unittest
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+APP_JS = ROOT / "public" / "app.js"
+STYLES_CSS = ROOT / "public" / "styles.css"
+INDEX_HTML = ROOT / "public" / "index.html"
+
+
+class TestHostViewFixesIssue49(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.css = STYLES_CSS.read_text(encoding="utf-8")
+        cls.html = INDEX_HTML.read_text(encoding="utf-8")
+
+    def test_qr_card_not_forced_white_in_dark_mode(self):
+        """Dark mode keeps .qr-box white for scanning while .qr-card uses dark surface so room code is visible."""
+        # Must NOT force .qr-card to background: #ffffff in dark mode
+        white_qr_card = re.search(
+            r'html\[data-theme="dark"\][^{]*\.qr-card[^{]*\{[^}]*background:\s*#fff(?:fff)?;',
+            self.css,
+            re.IGNORECASE,
+        )
+        self.assertIsNone(white_qr_card, ".qr-card must not be forced to white background in dark mode")
+
+        # .qr-box stays white in dark mode for QR camera scannability
+        self.assertIn('html[data-theme="dark"] .qr-box', self.css)
+        # .qr-card explicitly uses dark theme surface & ink tokens
+        dark_qr_card = re.search(
+            r'html\[data-theme="dark"\]\s*\.qr-card\s*\{([^}]*)\}',
+            self.css,
+        )
+        self.assertIsNotNone(dark_qr_card)
+        body = dark_qr_card.group(1)
+        self.assertIn("background: var(--surface)", body)
+        self.assertIn("color: var(--ink)", body)
+
+        # Room code has explicit high-contrast dark mode rule
+        dark_code = re.search(
+            r'html\[data-theme="dark"\]\s*\.qr-card\s*\.room-code-huge\s*\{([^}]*)\}',
+            self.css,
+        )
+        self.assertIsNotNone(dark_code)
+        self.assertIn("color: #f8fafc", dark_code.group(1))
+
+    def test_sms_mobile_share_option_removed(self):
+        """Issue #49: SMS share button and sms: handler are removed from lobby share block."""
+        self.assertNotIn('id="btn-share-sms"', self.js)
+        self.assertNotIn("sms:?&body=", self.js)
+        self.assertNotIn('trackShareEvent("sms"', self.js)
+        # Copy Join Link remains the primary invite action
+        self.assertIn('id="btn-copy-link"', self.js)
+
+    def test_clear_host_game_switcher_above_fold_and_in_settings(self):
+        """Host lobby exposes a high-contrast Switch Game pill in the QR header and clear Try Another Game button."""
+        self.assertIn('class="qr-card-header"', self.js)
+        self.assertIn('class="btn-switch-game-pill" data-open-switch-game="true"', self.js)
+        self.assertIn('class="btn btn-switch-game-lobby" data-open-switch-game="true"', self.js)
+        self.assertIn("no QR re-scan needed", self.js)
+        # High-contrast styles in both light and dark mode
+        self.assertIn(".btn-switch-game-pill", self.css)
+        self.assertIn(".btn-switch-game-lobby", self.css)
+        self.assertIn('html[data-theme="dark"] .btn-switch-game-pill', self.css)
+        self.assertIn('html[data-theme="dark"] .btn-switch-game-lobby', self.css)
+
+    def test_mobile_share_actions_avoid_orphan_grid_slot(self):
+        """On mobile <= 640px, Copy Join Link spans full width for a balanced layout."""
+        self.assertIn(".share-link-actions #btn-copy-link", self.css)
+        self.assertIn("grid-column: 1 / -1", self.css)
+
+    def test_asset_cache_bust_bumped(self):
+        """index.html references bumped versions for styles.css and app.js."""
+        self.assertIn('/styles.css?v=25', self.html)
+        self.assertIn('/app.js?v=27', self.html)
+
+
+if __name__ == "__main__":
+    unittest.main()

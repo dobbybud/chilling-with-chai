@@ -17,14 +17,14 @@ class TestShareCardAndInvites(unittest.TestCase):
         cls.css = STYLES_CSS.read_text(encoding="utf-8")
 
     def test_lobby_invite_copy_and_channels(self):
-        """Lobby share block provides 1-tap WhatsApp, SMS, Copy Link, and Native Share with family copy."""
+        """Lobby share block provides 1-tap WhatsApp, Copy Link, and Native Share (no SMS button per #49)."""
         self.assertIn("function buildInviteMessage(room)", self.js)
         self.assertIn("We're playing ${gameName} on Chilling with Chai!", self.js)
         self.assertIn("free, no app needed: ${joinUrl}", self.js)
         self.assertIn('https://wa.me/?text=${encodeURIComponent(inviteText)}', self.js)
-        self.assertIn('sms:?&body=${encodeURIComponent(inviteText)}', self.js)
+        self.assertNotIn('id="btn-share-sms"', self.js)
+        self.assertNotIn('sms:?&body=', self.js)
         self.assertIn('id="btn-share-whatsapp"', self.js)
-        self.assertIn('id="btn-share-sms"', self.js)
         self.assertIn('id="btn-copy-link"', self.js)
         self.assertIn('id="btn-share-link"', self.js)
 
@@ -35,7 +35,7 @@ class TestShareCardAndInvites(unittest.TestCase):
         self.assertIn("window.dataLayer.push", self.js)
         self.assertIn('event: "cwc_share_click"', self.js)
         self.assertIn('trackShareEvent("whatsapp", "lobby", room)', self.js)
-        self.assertIn('trackShareEvent("sms", "lobby", room)', self.js)
+        self.assertNotIn('trackShareEvent("sms", "lobby", room)', self.js)
 
     def test_post_game_winner_card_canvas_and_recap(self):
         """Finished view renders a vanilla HTML5 Canvas winner card and Wordle-style copyable recap."""

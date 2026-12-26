@@ -47,8 +47,11 @@ class TestMobileUiIssue45(unittest.TestCase):
         self.assertIn("overflow-x: clip;", self.styles_css)
 
     def test_styles_cache_buster_bumped(self):
+        import re
         index_html = (ROOT / "public" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("/styles.css?v=24", index_html)
+        m = re.search(r"/styles\.css\?v=(\d+)", index_html)
+        self.assertIsNotNone(m)
+        self.assertGreaterEqual(int(m.group(1)), 24)
 
 
 if __name__ == "__main__":
