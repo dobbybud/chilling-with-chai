@@ -90,9 +90,24 @@ elif [[ "$STAGED_PR_NUMBERS" != *,* ]]; then
 fi
 GIT_SHA="$(git -C "$DEPLOY_SOURCE" rev-parse HEAD)"
 
+# The tests and checks come from the PRs. On GitHub this machine also holds a login and a token that can
+# post results, so they run in a container that sees only the build's own files.
+run_from_build() {
+  local out="$1"
+  shift
+  if [[ -n "${STAGING_IMAGE:-}" ]]; then
+    docker run --rm --init --volume "${DEPLOY_SOURCE}:/build:ro" --volume "${out}:/out" --workdir /build \
+      --env PYTHONDONTWRITEBYTECODE=1 --env STAGING_URL= --env ARCADE_DATA_DIR=/tmp/data --env OUT=/out \
+      python:3.12 "$@"
+  else
+    (cd "$DEPLOY_SOURCE" && env -u GH_TOKEN STAGING_URL="" OUT="$out" "$@")
+  fi
+}
+OUT_DIR="$(mktemp -d "/tmp/cwc-staging-out.XXXXXX")"
+
 if [[ "$SKIP_TESTS" != "true" ]]; then
   echo "🧪 Running unit tests on the combined build..."
-  (cd "$DEPLOY_SOURCE" && env -u GH_TOKEN STAGING_URL="" python3 -m unittest discover -s tests -v)
+  run_from_build "$OUT_DIR" python3 -m unittest discover -s tests -v
 fi
 
 echo "🧪 Deploying ${GIT_SHA:0:7} (PRs: ${STAGED_PR_NUMBERS:-none, main only}) to '${SERVICE}'..."
@@ -138,10 +153,14 @@ if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
   echo ""
   echo "🎮 Running all-games live multiplayer gameplay validation against Staging..."
   # The checks must match the deployed code, not this checkout.
-  if env -u GH_TOKEN python3 "$DEPLOY_SOURCE/scripts/validate_gameplay.py" --base-url "$TARGET_URL" --report "$REPORT_FILE"; then
+  # shellcheck disable=SC2016
+  if run_from_build "$OUT_DIR" sh -c 'exec python3 scripts/validate_gameplay.py --base-url "$1" --report "$OUT/report.json"' sh "$TARGET_URL"; then
     GAMEPLAY_OK="passed"
   else
     GAMEPLAY_OK="failed"
+  fi
+  if [[ -f "$OUT_DIR/report.json" && ! -L "$OUT_DIR/report.json" ]]; then
+    cp "$OUT_DIR/report.json" "$REPORT_FILE"
   fi
   if [[ -f "$REPORT_FILE" ]]; then
     echo "📤 Uploading staging_validation.json receipt to ${STAGING_BUCKET}..."

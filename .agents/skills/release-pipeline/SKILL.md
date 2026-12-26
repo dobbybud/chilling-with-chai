@@ -14,7 +14,7 @@ description: >-
 Full specification: [`docs/RELEASE_PROCESS.md`](../../../docs/RELEASE_PROCESS.md).
 
 ## Who You Are
-Set `CWC_TEAM`, or pass `--team` before the command: `masala` (Claude), `ginger` (Antigravity) or `cardamom` (third team). Every team fixes issues and opens PRs. The Publish workflow on GitHub publishes to Production; no team does, unless Admin asks Team Ginger to step in.
+Set `CWC_TEAM`, or pass `--team` before the command: `masala`, `ginger` or `cardamom` (third team). Every team fixes issues and opens PRs. The Publish workflow on GitHub publishes to Production; no team does, unless Admin asks Team Ginger to step in.
 
 Always go through `release_pipeline.py`. The deploy scripts refuse to run on their own because they need its locks. Exit codes: `0` done or nothing to do, `1` failed, `2` bad usage, `3` busy (stop and leave it for the next run).
 

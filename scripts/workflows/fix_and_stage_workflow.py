@@ -1,4 +1,4 @@
-"""Multi-agent Antigravity workflow: Triage -> Parallel Fix & Peer Review -> Staging QA -> Self-Heal.
+"""Multi-agent workflow: Triage -> Parallel Fix & Peer Review -> Staging QA -> Self-Heal.
 
 Run via `run_workflow(ScriptPath="/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/fix_and_stage_workflow.py", Args={...})`.
 
@@ -259,7 +259,7 @@ else:
                     t2_prompt = (
                         f"Turn 2 — Peer review APPROVED ({review.get('notes', 'ok')}).\n"
                         f"Push branch `{t1.get('branch', branch)}` to `origin` and open a PR that is ready for review (not a draft) via "
-                        f"`gh pr create --repo {repo} --base main --head {t1.get('branch', branch)}` "
+                        f"`python3 scripts/release_pipeline.py --team {team} open-pr --head {t1.get('branch', branch)} --title '...' --body-file <file>` "
                         f"with `Fixes #{num}` in the body. Return PR number, URL, and summary via `finish`."
                     )
                 else:
