@@ -6,6 +6,7 @@ Uses atomic temp-file writes so zero external database packages are needed.
 
 import copy
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -570,6 +571,10 @@ def _default_games() -> List[Dict]:
         wrap(trivia_showdown_live, featured=True),
         wrap(quick_bluff_live, featured=True),
     ]
+
+
+# Signs approvals given in the admin view. Without the setting they stop counting when the server restarts.
+_APPROVAL_KEY = (os.environ.get("ARCADE_SESSION_SECRET", "") or secrets.token_hex(32)).encode("utf-8")
 
 
 class ArcadeStore:
@@ -1927,6 +1932,15 @@ class ArcadeStore:
     def promotion_path(self) -> Path:
         return self.path.parent / "promotion_approval.json"
 
+    def _approval_signature(self, entry: Dict) -> str:
+        """Proof that this server recorded the approval for a signed-in admin."""
+        fields = [entry["number"], entry["sha"], entry["approvedAt"], entry["approvedBy"]]
+        message = "approval:" + json.dumps(fields)
+        return hmac.new(_APPROVAL_KEY, message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def _is_admin_approval(self, entry: Dict) -> bool:
+        return hmac.compare_digest(entry["signature"].encode("utf-8"), self._approval_signature(entry).encode("utf-8"))
+
     def _idle_promotion(self) -> Dict:
         return {
             "status": "idle",
@@ -1960,21 +1974,25 @@ class ArcadeStore:
                 "title": str(item.get("title") or "").strip()[:180],
                 "approvedAt": int(item.get("approvedAt") or 0),
                 "approvedBy": str(item.get("approvedBy") or "").strip()[:120],
+                "signature": str(item.get("signature") or "").strip()[:64],
             }
         return [by_num[k] for k in sorted(by_num.keys())]
 
     def get_promotion_approval(self) -> Dict:
-        """Read the latest promotion approval directly from disk."""
+        """Read the latest promotion approval directly from disk.
+
+        Entries that were written into the file without going through the admin view are ignored.
+        """
         p = self.promotion_path
         if not p.exists():
             return self._idle_promotion()
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                approved_prs = self._normalize_approved_prs(raw.get("approvedPrs"))
-                pr_num = str(raw.get("prNumber") or "").strip()[:20]
-                if not pr_num and approved_prs:
-                    pr_num = str(approved_prs[0]["number"])
+                approved_prs = [p for p in self._normalize_approved_prs(raw.get("approvedPrs")) if self._is_admin_approval(p)]
+                if not approved_prs:
+                    return self._idle_promotion()
+                pr_num = str(approved_prs[0]["number"])
                 return {
                     "status": str(raw.get("status") or "idle"),
                     "revision": str(raw.get("revision") or "").strip(),
@@ -2032,6 +2050,7 @@ class ArcadeStore:
                 entry["approvedAt"] = now_ms
             if not entry.get("approvedBy"):
                 entry["approvedBy"] = by_clean
+            entry["signature"] = self._approval_signature(entry)
         resolved_pr = str(pr_number or "").strip()[:20] or (str(norm_prs[0]["number"]) if norm_prs else "")
         payload = {
             "status": "approved",
@@ -2075,16 +2094,15 @@ class ArcadeStore:
             # Staging is rebuilt. Publishing re-checks the commit and drops any that changed.
             existing_prs = list(current.get("approvedPrs") or []) if current.get("status") == "approved" else []
             existing_prs = [p for p in existing_prs if int(p.get("number") or 0) != num]
-            existing_prs.append(
-                {
-                    "number": num,
-                    "branch": str(branch or "").strip()[:120],
-                    "sha": str(sha or "").strip()[:64],
-                    "title": str(title or "").strip()[:180],
-                    "approvedAt": now_ms,
-                    "approvedBy": by_clean,
-                }
-            )
+            approval = {
+                "number": num,
+                "branch": str(branch or "").strip()[:120],
+                "sha": str(sha or "").strip()[:64],
+                "title": str(title or "").strip()[:180],
+                "approvedAt": now_ms,
+                "approvedBy": by_clean,
+            }
+            existing_prs.append({**approval, "signature": self._approval_signature(approval)})
             norm_prs = self._normalize_approved_prs(existing_prs)
             payload = {
                 "status": "approved",

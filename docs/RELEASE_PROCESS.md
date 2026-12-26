@@ -80,7 +80,7 @@ python3 scripts/release_pipeline.py hold --prs 14 --reason "..."         # someo
 
 ## 4. Review on Staging
 
-Admin marks PRs one by one in **Issues & Releases**. An approval covers the exact commit that was on Staging. It survives later Staging deploys, and stops counting if the PR gets new commits.
+Admin marks PRs one by one in **Issues & Releases**. Only an approval made there counts: the server signs it, and `promote` refuses an entry written into the queue file any other way. Agents never record an approval, even when Admin agreed in a chat. An approval covers the exact commit that was on Staging. It survives later Staging deploys, and stops counting if the PR gets new commits.
 
 The view follows each issue through Prioritized, Claimed, PR, Staging, Approved and Publishing. It reads GitHub, Staging and the release status file, so nobody updates it by hand.
 
