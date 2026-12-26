@@ -316,6 +316,7 @@
     state.pendingJoinPreview = null;
     state.pendingJoinEditCode = false;
     state.pendingJoinLoading = false;
+    closeLeaveModal();
     clearRoomSession();
     render();
   }
@@ -473,6 +474,7 @@
 
     const inActiveGame = Boolean(state.room) || state.view === "bubble" || state.view === "custom";
 
+    updateLeaveModal();
     if (state.room) {
       roomPill.classList.remove("hidden");
       roomPill.textContent = `${state.room.gameIcon || "🎮"} ${state.room.code}`;
@@ -2212,6 +2214,7 @@
       !document.getElementById("rules-modal")?.classList.contains("hidden") ||
       !document.getElementById("rename-modal")?.classList.contains("hidden") ||
       !document.getElementById("switch-game-modal")?.classList.contains("hidden") ||
+      !document.getElementById("leave-modal")?.classList.contains("hidden") ||
       window.ChaiFeedback?.isDrawerOpen?.();
     if (modalOpen) return;
 
@@ -4576,7 +4579,10 @@
     const renameInput = document.getElementById("rename-input");
 
     document.getElementById("btn-home")?.addEventListener("click", () => {
-      if (state.room) return;
+      if (state.room) {
+        openLeaveModal();
+        return;
+      }
       stopBubbleGame();
       clearPendingJoin();
       state.view = "arcade";
@@ -4685,8 +4691,10 @@
       updateTopbar();
     });
 
-    document.getElementById("btn-leave")?.addEventListener("click", async () => {
-      if (!confirm("Leave this room?")) return;
+    document.getElementById("btn-leave")?.addEventListener("click", openLeaveModal);
+    document.querySelectorAll("[data-close-leave]").forEach((el) => el.addEventListener("click", closeLeaveModal));
+    document.getElementById("btn-confirm-leave")?.addEventListener("click", async () => {
+      closeLeaveModal();
       await sendAction({ type: "leave_room" });
       disconnectRoom();
     });
@@ -4696,8 +4704,40 @@
         rulesModal?.classList.add("hidden");
         renameModal?.classList.add("hidden");
         closeSwitchGameModal();
+        closeLeaveModal();
       }
     });
+  }
+
+  let leaveModalOpener = null;
+
+  function openLeaveModal() {
+    const modal = document.getElementById("leave-modal");
+    if (!state.room || !modal) return;
+    leaveModalOpener = document.activeElement;
+    updateLeaveModal();
+    modal.classList.remove("hidden");
+    document.getElementById("btn-stay")?.focus();
+  }
+
+  function closeLeaveModal() {
+    const modal = document.getElementById("leave-modal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
+    leaveModalOpener?.focus?.();
+    leaveModalOpener = null;
+  }
+
+  // Players come and go while the question is open, so this also runs on every room update.
+  function updateLeaveModal() {
+    const text = document.getElementById("leave-text");
+    if (!text || !state.room) return;
+    const others = (state.room.players || []).some((p) => p.connected && p.id !== state.clientId);
+    text.textContent = !state.room.isHost
+      ? "The game goes on without you."
+      : others
+      ? "You're the host. When you leave, another connected player becomes the host and the game goes on."
+      : "Nobody else is playing right now.";
   }
 
   function closeSwitchGameModal() {

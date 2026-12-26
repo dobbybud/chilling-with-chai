@@ -781,8 +781,9 @@ def broadcast_room(room: Dict, event: Optional[str] = None, payload: Optional[Di
             pass
 
 
-def ensure_room_host(room: Dict) -> None:
-    connected_ids = {cid for cid, _ in subscribers.get(room["code"], [])}
+def ensure_room_host(room: Dict, leaving: str = "") -> None:
+    # A player who leaves still has an open stream for a while, so it must not count.
+    connected_ids = {cid for cid, _ in subscribers.get(room["code"], []) if cid != leaving}
     if room["hostId"] in connected_ids:
         return
     if connected_ids:
@@ -1000,7 +1001,7 @@ def handle_action(data: Dict, user: Optional[Dict] = None) -> Tuple[int, Dict]:
             was_host = client_id == room["hostId"]
             remove_player(room, client_id)
             if was_host:
-                ensure_room_host(room)
+                ensure_room_host(room, leaving=client_id)
             room_code = room.get("code") or code
             if not room["players"] and not subscribers.get(room_code):
                 rooms.pop(room_code, None)

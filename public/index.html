@@ -229,6 +229,24 @@
       </div>
     </div>
 
+    <!-- Leave Room Modal -->
+    <div id="leave-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="leave-title" aria-describedby="leave-text">
+      <div class="modal-backdrop" data-close-leave="true"></div>
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2 id="leave-title">Leave this room?</h2>
+          <button class="icon-btn" data-close-leave="true" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <p id="leave-text" class="rule-intro"></p>
+          <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:4px;">
+            <button id="btn-stay" type="button" class="btn btn-ghost btn-sm" data-close-leave="true">Stay</button>
+            <button id="btn-confirm-leave" type="button" class="btn btn-coral btn-sm">Leave room</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Switch Game Modal (Host only) -->
     <div id="switch-game-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="switch-game-title">
       <div class="modal-backdrop" data-close-switch-game="true"></div>
