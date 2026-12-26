@@ -334,6 +334,7 @@ def screen_prs(
             sha.lower() in {m.lower() for m in _HOLD_RE.findall(str(c.get("body") or ""))}
             for c in comments
             if str(c.get("author_association") or "").upper() in WRITE_ASSOCIATIONS
+            or (c.get("user") or {}).get("login") == "github-actions[bot]"
         ):
             skip("hold", ["this commit failed a check. A new commit makes it eligible again"])
         elif pr["authorAssociation"].upper() not in WRITE_ASSOCIATIONS and not any(
@@ -343,7 +344,7 @@ def screen_prs(
         ):
             skip(
                 "outside",
-                [f"it needs Admin's approval to run on Staging. Admin can comment `/allow-staging {sha}`"],
+                ["it is from outside the project, so Team Masala checks the code before it runs on Staging. There is nothing you need to do"],
                 notify=True,
             )
         else:

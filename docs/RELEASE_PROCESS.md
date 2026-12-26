@@ -9,10 +9,11 @@ Architecture and the New Game Blueprint: [`docs/DESIGN.md`](./DESIGN.md). Contri
 | Who | Does |
 | --- | --- |
 | **Admin** (repository owner) | Prioritizes issues, reviews on Staging, approves or sends back, resumes publishing after a failure |
-| **Team Masala** (Claude) | Fixes issues, deploys Staging |
-| **Team Ginger** (Antigravity) | Fixes issues, deploys Staging. Backup for publishing when Admin asks |
+| **Team Masala** (Claude) | Fixes issues. Checks outside contributors' code before Staging |
+| **Team Ginger** (Antigravity) | Fixes issues. Backup for publishing when Admin asks |
 | **Publish workflow** (GitHub) | The only **Publisher**: releases what Admin marked |
-| **Team Cardamom** (open place) | Fixes issues, deploys Staging |
+| **Team Cardamom** (open place) | Fixes issues |
+| **Deploy Staging workflow** (GitHub) | Puts every ready PR on Staging and runs the game checks |
 | **Contributors** | Claim an issue with `/claim`, open a PR |
 
 Each team sets its name once: `export CWC_TEAM=masala` (or `ginger`, `cardamom`).
@@ -58,20 +59,21 @@ python3 scripts/validate_gameplay.py --in-process
 
 ## 3. Deploy to Staging
 
-```bash
-python3 scripts/release_pipeline.py stage
-```
+Teams do nothing here. `.github/workflows/stage.yml` looks for new PRs and commits every 15 minutes. To start it right away: **Actions, Deploy Staging, Run workflow**.
 
-A team without its own Google Cloud access starts the same command on GitHub: **Actions, Deploy Staging, Run workflow** (`.github/workflows/stage.yml`).
+It takes the Staging lock, merges the exact latest commit of every ready PR onto `main`, runs the tests, deploys, and checks all published games with the checks from the deployed code.
 
-One command for every team. It takes the Staging lock, merges the exact latest commit of every ready PR onto `main`, runs the tests, deploys, and checks all published games with the checks from the deployed code.
-
-- **Left out, with a comment saying why:** PRs without a claimed issue, PRs that conflict with an older one, and outside contributors' commits Admin has not allowed. Drafts and PRs labeled `release-rejected` or `do-not-stage` are left out silently.
-- **Outside contributors:** Admin comments `/allow-staging <full commit id>`. A new commit needs a new OK, because their code runs with Staging's access.
-- **Does nothing** when no PR, commit or `main` changed. Exit code 3 means another team is deploying or someone is playing on Staging; try again on the next run.
+- **Left out, with a comment saying why:** PRs without a claimed issue, PRs that conflict with an older one, and outside contributors' commits that have not been checked. Drafts and PRs labeled `release-rejected` or `do-not-stage` are left out silently.
+- **Outside contributors:** anyone can open a PR, and the code would run with Staging's access. So Team Masala reads the whole diff first and comments `/allow-staging <full commit id>` when it is safe. A new commit is checked again. Admin has no step here and only hears about code that looks harmful.
+  - Not safe without Admin: changes to `.github/`, `scripts/`, `Dockerfile` or `.agents/`; reading environment variables, files or cloud metadata the feature does not need; new network calls; hidden or encoded code; tests that do more than test.
+- **Does nothing** when no PR, commit or `main` changed. When someone is playing on Staging, it waits for a later run.
 - A failed game is run up to two more times. If it then passes, it is listed as flaky in the report. File an issue for it.
 
 ### When Staging fails
+
+GitHub tests `main` alone and then each PR alone. A PR that breaks a game by itself is held: that commit stays out, its owner is told, and the next run deploys the others. `plan-fixes` returns the PR to its team, which pushes a fix to the same PR. When no single PR is to blame, nothing is held and GitHub emails Admin about the failed run.
+
+By hand:
 
 ```bash
 python3 scripts/release_pipeline.py diagnose --report <file> --isolate   # main alone, then each suspect alone
@@ -123,7 +125,7 @@ The same release is never retried automatically. GitHub emails Admin when a run 
 
 ## Access
 
-- **Builders:** GitHub write access, and deploy rights to the Staging service and bucket only.
+- **Builders:** GitHub write access. No Google Cloud access is needed.
 - **Deploy Staging workflow:** signs in without a stored key as `staging-deployer`, which can only change the Staging service, its bucket and its image repository. Google Cloud accepts it only from that workflow file on `main`.
 - **Staging runs as its own account** (`great-minds-staging-runner`) with its own session secret and invite code, so code under review cannot reach Production's data or sign an approval.
 - **Publish workflow:** signs in without a stored key as `production-publisher`, accepted only from that workflow file on `main`. The key that moves `main` is in the `production` environment, which only `main` can use.
@@ -132,7 +134,7 @@ The same release is never retried automatically. GitHub emails Admin when a run 
 
 ## Antigravity schedule
 
-- **Hourly at :00**, `fix_and_stage_workflow.py`: checks `status --json` first and stops at once when there is nothing to do.
+- `fix_and_stage_workflow.py` claims, fixes and opens PRs. It stops at once when there is nothing to do. It does not deploy.
 - `promote_prod_workflow.py` is only the backup for the Publish workflow. Keep its schedule off.
 
 Scheduled prompts saved in Antigravity should only call these commands with `--team ginger`, and start from the latest `main`.

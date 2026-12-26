@@ -237,6 +237,31 @@ class TestClaiming(FakeServicesCase):
         self.assertEqual([i["number"] for i in chosen], [5, 4])
         self.assertEqual(pipeline.select_issues_for_parallel_fix(issues, prs, explicit_issues=[1], team="masala"), [])
 
+    def test_a_pr_left_out_of_staging_comes_back_to_its_team_only(self):
+        self.svc.issues = {1: make_issue(1, "P0", "claimed:masala")}
+        self.svc.prs = {9: make_pr(9)}
+        plan = lambda team: json.loads(self.cli("plan-fixes", "--json", team=team)[1])["issues"]
+        with patch.object(pipeline, "_health", lambda _url: {}):
+            self.assertEqual(plan("masala"), [])
+            self.svc.comments[9] = [{"id": 1, "body": f"<!-- staging-hold:{SHA_A} -->", "user": {"login": "github-actions[bot]"}}]
+            self.assertEqual([(i["number"], i["fixPr"]) for i in plan("masala")], [(1, 9)])
+            self.assertEqual(plan("ginger"), [])
+        self.svc.comments[9] = []
+        with patch.object(pipeline, "_health", lambda _url: {"skippedPrs": [{"number": 9, "sha": SHA_A, "reason": "conflict"}]}):
+            self.assertEqual([i["fixPr"] for i in plan("masala")], [9])
+
+    def test_only_a_pr_proven_to_break_staging_is_held(self):
+        self.svc.prs = {9: make_pr(9), 10: make_pr(10, sha=SHA_B)}
+        report = Path(tempfile.mkdtemp()) / "report.json"
+        report.write_text(json.dumps({"failedGames": ["flag-quest"]}))
+        for found, held in (
+            ({"mainPasses": False, "culprits": [], "cleared": []}, []), ({"mainPasses": True, "culprits": [], "cleared": [9, 10]}, []),
+            ({"mainPasses": True, "culprits": [10], "cleared": [9]}, [10]),
+        ):
+            with patch.object(pipeline, "_isolate", lambda *_: found):
+                pipeline._hold_culprits(REPO, str(report), [9, 10])
+            self.assertEqual([n for n in (9, 10) if self.svc.comments.get(n)], held)
+
     def test_no_new_work_while_five_prs_wait(self):
         self.svc.issues = {1: make_issue(1, "P0")}
         self.svc.prs = {n: make_pr(n, body=f"Fixes #{n + 100}") for n in range(10, 15)}

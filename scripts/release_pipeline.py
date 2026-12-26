@@ -63,7 +63,7 @@ PRODUCTION_URL = "https://chillinwithchai.fun"
 WORKTREES_DIR = REPO_ROOT / ".worktrees"
 
 # The publish workflow on GitHub is the Publisher. Team Ginger is the backup when Admin asks for it.
-PUBLISHERS = {"github": "The publish workflow", "ginger": TEAMS["ginger"]}
+PUBLISHERS = {"github": "GitHub", "ginger": TEAMS["ginger"]}
 NEEDS_HUMAN_LABEL = "needs-human"
 CONTRIBUTOR_LABELS = {"help wanted", "good first issue"}
 MAX_AUTO_REWORK_ATTEMPTS = 2
@@ -170,19 +170,26 @@ def select_issues_for_parallel_fix(
     max_parallel: int = 3,
     explicit_issues: Optional[Sequence[int]] = None,
     team: str = "",
+    broken_prs: Sequence[int] = (),
 ) -> List[Dict[str, Any]]:
-    """Issues this team may work on: its own unfinished claims first, then unclaimed priorities."""
+    """Issues this team may work on: its own unfinished claims first, then unclaimed priorities.
+
+    `broken_prs` are open PRs that Staging left out until their owner fixes them. Their issues
+    come back to that owner with `fixPr` set.
+    """
     in_flight: Set[int] = set()
+    to_fix: Dict[int, Dict[str, Any]] = {}
     for pr in open_prs:
         if {n.lower() for n in label_names(pr.get("labels"))} & EXCLUDED_STAGE_LABELS:
             continue
-        in_flight.update(
-            linked_issue_numbers(
-                str(pr.get("headRefName") or pr.get("branch") or ""),
-                str(pr.get("title") or ""),
-                str(pr.get("body") or ""),
-            )
+        linked = linked_issue_numbers(
+            str(pr.get("headRefName") or pr.get("branch") or ""),
+            str(pr.get("title") or ""),
+            str(pr.get("body") or ""),
         )
+        if pr.get("number") in broken_prs:
+            to_fix.update({n: pr for n in linked[:1]})  # one entry per PR, however many issues it has
+        in_flight.update(linked)
 
     explicit_set = set(explicit_issues or [])
     candidates: List[Tuple[Tuple[int, int, int, int, int], Dict[str, Any]]] = []
@@ -197,9 +204,10 @@ def select_issues_for_parallel_fix(
         if claim["owner"] and not mine:
             continue  # someone else holds it, even when asked for by number
         prio_rank = min((PRIORITY_ORDER[l] for l in low_labels if l in PRIORITY_ORDER), default=99)
-        needs_rework = "needs-rework" in low_labels
+        fix_pr = to_fix.get(num) if mine else None
+        needs_rework = bool(fix_pr) or "needs-rework" in low_labels
         if not explicit_set:
-            if num in in_flight or NEEDS_HUMAN_LABEL in low_labels:
+            if (num in in_flight and not fix_pr) or NEEDS_HUMAN_LABEL in low_labels:
                 continue
             if not mine and (low_labels & CONTRIBUTOR_LABELS or (prio_rank == 99 and not needs_rework)):
                 continue
@@ -219,7 +227,8 @@ def select_issues_for_parallel_fix(
                     "claimedByUs": mine,
                     "paused": claim["paused"],
                     "votes": votes,
-                    "branch": f"fix/issue-{num}",
+                    "branch": fix_pr["headRefName"] if fix_pr else f"fix/issue-{num}",
+                    "fixPr": fix_pr["number"] if fix_pr else 0,
                     "url": str(issue.get("html_url") or issue.get("url") or ""),
                 },
             )
@@ -385,6 +394,16 @@ def _need_owner(args: argparse.Namespace) -> str:
     return owner
 
 
+def _broken_prs(repo: str, issues: Sequence[Dict[str, Any]], prs: Sequence[Dict[str, Any]]) -> List[int]:
+    """Open PRs whose latest commit failed a Staging check or conflicts with an older PR."""
+    comments = {p["number"]: support.list_comments(repo, p["number"]) for p in prs}
+    _, left_out = support.screen_prs(prs, {int(i["number"]): i for i in issues}, comments)
+    held = {p["number"] for p in left_out if p["reason"] == "hold"}
+    skipped = (_health(STAGING_URL).get("skippedPrs") or []) if prs else []
+    conflicts = _as_sha_map([p for p in skipped if p.get("reason") == "conflict"])
+    return sorted(held | {p["number"] for p in prs if conflicts.get(p["number"]) == p["headSha"]})
+
+
 def _plan(args: argparse.Namespace) -> List[Dict[str, Any]]:
     issues = support.list_open_issues(args.repo)
     prs = support.list_open_prs(args.repo)
@@ -392,7 +411,8 @@ def _plan(args: argparse.Namespace) -> List[Dict[str, Any]]:
     if args.issues and not explicit:
         raise PipelineError(f"No issue numbers found in --issues {args.issues!r}")
     selected = select_issues_for_parallel_fix(
-        issues, prs, max_parallel=args.max_parallel, explicit_issues=explicit, team=_owner(args)
+        issues, prs, max_parallel=args.max_parallel, explicit_issues=explicit, team=_owner(args),
+        broken_prs=_broken_prs(args.repo, issues, prs),
     )
     waiting = [
         p for p in prs
@@ -415,6 +435,8 @@ def cmd_plan_fixes(args: argparse.Namespace) -> int:
     print(f"{len(selected)} issue(s) ready:")
     for item in selected:
         flags = [f for f, on in (("ours", item["claimedByUs"]), ("paused", item["paused"]), ("needs-rework", item["needsRework"])) if on]
+        if item["fixPr"]:
+            flags.append(f"push a fix to PR #{item['fixPr']}")
         if item["priority"]:
             flags.append(item["priority"])
         print(f"  #{item['number']:<4} [{', '.join(flags)}] {item['title']}")
@@ -572,7 +594,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
         print(f"   ⏭️  PR #{pr['number']} left out: {'; '.join(pr['details'])}")
     support.notify_left_out(args.repo, left_out, comments)
 
-    with support.deploy_lock(STAGING_LOCK, TEAMS.get(owner, owner), "Staging"):
+    with support.deploy_lock(STAGING_LOCK, {**TEAMS, **PUBLISHERS}.get(owner, owner), "Staging"):
         # Read Staging inside the lock, so a deploy that just finished is not repeated.
         health = _health(STAGING_URL)
         state = _staging_state(args.repo, ready, health)
@@ -611,7 +633,26 @@ def cmd_stage(args: argparse.Namespace) -> int:
         print("\n🔎 Looking for the PR behind the failed checks...")
         args_diag = argparse.Namespace(report=str(report_path), prs="", repo=args.repo, json=False, isolate=False)
         cmd_diagnose(args_diag)
+        if args.hold_culprits:
+            _hold_culprits(args.repo, str(report_path), [p["number"] for p in build["included"]])
     return 1 if code else 0
+
+
+def _hold_culprits(repo: str, report_path: str, staged: Sequence[int]) -> None:
+    """Leave out the PRs that break a failed game on their own. The next run deploys the others."""
+    games = json.loads(Path(report_path).read_text(encoding="utf-8")).get("failedGames") or []
+    if not games or not staged:
+        return
+    found = _isolate(repo, games, staged)
+    if not found["mainPasses"]:
+        print("The failed games also fail on main alone, so no PR is held. File an issue.")
+    elif not found["culprits"]:
+        print("No PR fails on its own, so no PR is held.")
+    else:
+        cmd_hold(argparse.Namespace(
+            repo=repo, prs=",".join(map(str, found["culprits"])), report=report_path,
+            reason="With only this PR added to main, these games fail their checks.",
+        ))
 
 
 def _isolate(repo: str, games: Sequence[str], suspects: Sequence[int]) -> Dict[str, Any]:
@@ -711,8 +752,11 @@ def cmd_hold(args: argparse.Namespace) -> int:
             f"Commit `{pr['headSha'][:7]}` stays out. Push a fix and the new commit is picked up automatically.",
         )
         print(f"⏸️  PR #{num} left out of Staging at {pr['headSha'][:7]}")
-    support.remove_approvals(PROD_BUCKET, {n: "" for n in numbers})
-    support.remove_approvals(STAGING_BUCKET, {n: "" for n in numbers})
+    # The Staging workflow has no access to Production's queue. That is safe: a held commit
+    # leaves Staging, and only commits on Staging can be published.
+    for bucket in (PROD_BUCKET, STAGING_BUCKET):
+        with contextlib.suppress(PipelineError):
+            support.remove_approvals(bucket, {n: "" for n in numbers})
     return 0
 
 
@@ -873,7 +917,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         print("\n🔄 Refreshing Staging with the remaining PRs...")
         with contextlib.suppress(LockBusy):
             cmd_stage(argparse.Namespace(
-                repo=args.repo, team=args.team, report="", force=False, skip_unit_tests=True, skip_gameplay_tests=False,
+                repo=args.repo, team=args.team, report="", hold_culprits=False, force=False, skip_unit_tests=True, skip_gameplay_tests=False,
             ))
     return code
 
@@ -1172,6 +1216,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_stage.add_argument("--skip-unit-tests", action="store_true")
     p_stage.add_argument("--skip-gameplay-tests", action="store_true")
     p_stage.add_argument("--report", default="")
+    p_stage.add_argument("--hold-culprits", action="store_true", help="If games fail, leave out each PR proven to break them")
     p_stage.set_defaults(func=cmd_stage)
 
     p_diag = sub.add_parser("diagnose", help="Find which PR broke a check")
