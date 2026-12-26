@@ -2018,7 +2018,7 @@
         const overrideHtml = room.isHost
           ? `<div class="ss-override-wrap">
                <span>Judge:</span>
-               <select class="ss-override-select" data-ss-override="${esc(r.playerId)}">
+               <select id="ss-override-${esc(r.playerId)}" class="ss-override-select" data-ss-override="${esc(r.playerId)}">
                  ${tierOrder
                    .map((tid) => {
                      const m = STARSHOT_TIER_META[tid];
@@ -3772,15 +3772,68 @@
   }
 
   // --- Main Render ---
+  let lastScreen = "";
+
   function render() {
     updateTopbar();
     syncUrl();
     const root = document.getElementById("view-root");
     if (!root) return;
 
-    const wasTyping = document.activeElement && document.activeElement.id === "answer-input";
-    const selStart = wasTyping ? document.activeElement.selectionStart : null;
+    // Room updates redraw the screen while people type and scroll in it. Put back what they had,
+    // but only on the same screen: a new round starts empty.
+    const { code, phase, round, gameId } = state.room || {};
+    const screen = state.room ? [code, gameId, phase, round].join("|") : "";
+    const restore = screen && screen === lastScreen ? captureViewState(root) : null;
+    lastScreen = screen;
+    renderView(root);
+    if (restore) restore();
+  }
 
+  function captureViewState(root) {
+    // Fields the player changed. An untouched field keeps following the room.
+    const fields = [...root.querySelectorAll("input[id], textarea[id], select[id]")]
+      .filter((el) =>
+        el.tagName === "SELECT"
+          ? [...el.options].some((o) => o.selected !== o.defaultSelected) && el.selectedIndex > -1
+          : el.value !== el.defaultValue
+      )
+      .map((el) => [el, el.value]);
+    const active = root.contains(document.activeElement) && document.activeElement.id ? document.activeElement : null;
+    const selection = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+    const page = [window.scrollX, window.scrollY];
+    // Scrolled boxes have no ids, so remember each one by its class and position among those.
+    const boxes = [...root.querySelectorAll("[class]")]
+      .filter((el) => el.scrollTop || el.scrollLeft)
+      .map((el) => [el, el.className, [...root.getElementsByClassName(el.className)].indexOf(el), el.scrollTop, el.scrollLeft]);
+
+    return () => {
+      for (const [old, value] of fields) {
+        const el = document.getElementById(old.id);
+        // The room has a newer value, for example the clue as it was just accepted.
+        if (el && el !== old && el.defaultValue === old.defaultValue) el.value = value;
+      }
+      for (const [old, className, index, top, left] of boxes) {
+        const el = root.getElementsByClassName(className)[index];
+        if (el && el !== old) {
+          el.scrollTop = top;
+          el.scrollLeft = left;
+        }
+      }
+      const next = active && document.getElementById(active.id);
+      if (next && next !== active) {
+        next.focus({ preventScroll: true });
+        if (selection && selection[0] !== null) {
+          try { next.setSelectionRange(...selection); } catch {}
+        }
+      }
+      if (window.scrollX !== page[0] || window.scrollY !== page[1]) {
+        window.scrollTo({ left: page[0], top: page[1], behavior: "instant" });
+      }
+    };
+  }
+
+  function renderView(root) {
     if (state.room) {
       const phase = state.room.phase;
       if (state.room.template === "bubble-pop" && phase === "writing") {
@@ -3828,8 +3881,7 @@
           activeStarshotLaunch.setResults(state.room.starshotResults || [], { fromPad: false });
           const listEl = document.getElementById("ss-results-list");
           if (listEl) {
-            listEl.innerHTML = renderStarshotResultCards(state.room);
-            bindStarshotOverrideEvents();
+            updateStarshotResultCards(listEl);
           }
           const lockBtn = document.getElementById("btn-lock-scores");
           if (lockBtn) {
@@ -3850,45 +3902,15 @@
       }
       stopStarshotLaunch();
       if (state.room.template === "codenames") {
-        const clueInput = document.getElementById("cn-clue-word");
-        const wasClueTyping = document.activeElement && clueInput && document.activeElement === clueInput;
-        const clueVal = clueInput ? clueInput.value : "";
-        const clueCountEl = document.getElementById("cn-clue-count");
-        const clueCountVal = clueCountEl ? clueCountEl.value : "2";
         if (phase === "lobby") root.innerHTML = renderCodenamesLobby(state.room);
         else root.innerHTML = renderCodenamesPlay(state.room);
         bindCodenamesEvents(state.room);
-        if (wasClueTyping) {
-          const nextInput = document.getElementById("cn-clue-word");
-          const nextCount = document.getElementById("cn-clue-count");
-          if (nextInput) {
-            nextInput.value = clueVal;
-            nextInput.focus();
-          }
-          if (nextCount) nextCount.value = clueCountVal;
-        }
         return;
       }
       if (state.room.template === "imposter") {
-        const clueEl = document.getElementById("imp-clue-input");
-        const guessEl = document.getElementById("imp-guess-input");
-        const activeId = document.activeElement ? document.activeElement.id : "";
-        const savedVal =
-          activeId === "imp-clue-input" && clueEl
-            ? clueEl.value
-            : activeId === "imp-guess-input" && guessEl
-            ? guessEl.value
-            : null;
         if (phase === "lobby") root.innerHTML = renderImposterLobby(state.room);
         else root.innerHTML = renderImposterPlay(state.room);
         bindImposterEvents(state.room);
-        if (savedVal !== null && activeId) {
-          const nextEl = document.getElementById(activeId);
-          if (nextEl) {
-            nextEl.value = savedVal;
-            nextEl.focus();
-          }
-        }
         return;
       }
       if (phase === "lobby") root.innerHTML = renderLobby(state.room);
@@ -3898,15 +3920,6 @@
       else if (phase === "scored") root.innerHTML = renderScored(state.room);
       else if (phase === "finished") root.innerHTML = renderFinished(state.room);
       bindRoomEvents(phase);
-      if (phase === "writing" && wasTyping) {
-        const input = document.getElementById("answer-input");
-        if (input) {
-          input.focus();
-          if (selStart !== null) {
-            try { input.setSelectionRange(selStart, selStart); } catch {}
-          }
-        }
-      }
       return;
     }
 
@@ -4087,8 +4100,26 @@
     });
   }
 
-  function bindStarshotOverrideEvents() {
-    document.querySelectorAll("[data-ss-override]").forEach((sel) => {
+  // Replaces only the cards that changed and never moves the others, so a judge's open menu stays open.
+  function updateStarshotResultCards(listEl) {
+    const next = document.createElement("div");
+    next.innerHTML = renderStarshotResultCards(state.room);
+    const kept = new Map([...listEl.children].map((card) => [card.outerHTML, card]));
+    const cards = [...next.children].map((card) => {
+      const same = kept.get(card.outerHTML);
+      if (!same) bindStarshotOverrideEvents(card);
+      return same || card;
+    });
+    [...listEl.children].filter((card) => !cards.includes(card)).forEach((card) => card.remove());
+    let at = listEl.firstElementChild;
+    for (const card of cards) {
+      if (card === at) at = at.nextElementSibling;
+      else listEl.insertBefore(card, at);
+    }
+  }
+
+  function bindStarshotOverrideEvents(root = document) {
+    root.querySelectorAll("[data-ss-override]").forEach((sel) => {
       sel.addEventListener("change", () => {
         sendAction({
           type: "starshot_override_tier",
@@ -4097,7 +4128,7 @@
         });
       });
     });
-    document.querySelectorAll("[data-ss-revalidate]").forEach((btn) => {
+    root.querySelectorAll("[data-ss-revalidate]").forEach((btn) => {
       btn.addEventListener("click", () => {
         sendAction({
           type: "starshot_revalidate",

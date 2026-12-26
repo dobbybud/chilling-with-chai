@@ -87,6 +87,15 @@ class TestHostViewFixesIssue49(unittest.TestCase):
         self.assertIn('/styles.css?v=26', self.html)
         self.assertIn('/app.js?v=28', self.html)
 
+    def test_room_updates_keep_typing_focus_and_scroll(self):
+        """Issue #15: every screen keeps fields, caret and scroll, not a hand-picked few."""
+        render = self.js[self.js.index("  function render() {") : self.js.index("  function captureViewState(")]
+        self.assertIn("screen === lastScreen ? captureViewState(root)", render)
+        self.assertLess(render.index("captureViewState(root)"), render.index("renderView(root)"))
+        view = self.js[self.js.index("  function renderView(root) {") : self.js.index("  function bindArcadeEvents(")]
+        self.assertNotIn(".focus()", view)
+        self.assertIn("updateStarshotResultCards(listEl)", view)
+
 
 if __name__ == "__main__":
     unittest.main()
