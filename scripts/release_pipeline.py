@@ -577,7 +577,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
         if health and not state["needsSync"] and not args.force:
             print("Staging already has every ready PR at its latest commit. Nothing to deploy.")
             return 0
-        if int(health.get("activeSse") or 0) > 0 and not args.force:
+        # Not activeSse: closed connections stay counted for a while, including our own checks'.
+        if int(health.get("recentPlayers", health.get("activePlayers")) or 0) > 0 and not args.force:
             print("Someone is playing in a Staging room, so it was not redeployed. Try again later.")
             return EXIT_BUSY
 
@@ -969,7 +970,6 @@ def _promote(args: argparse.Namespace) -> int:
             support.add_comment(repo, pr["number"], f"🚀 Published to {PRODUCTION_URL} in `{build['sha'][:7]}`.")
             for issue in pr["issues"]:
                 support.gh_api(f"repos/{repo}/issues/{issue}", "PATCH", {"state": "closed", "state_reason": "completed"})
-                support.delete_branch(repo, support.claim_branch(issue))
             if pr["sameRepo"] and pr["headRefName"].startswith(("fix/", "rework/")):
                 support.delete_branch(repo, pr["headRefName"])
         except PipelineError as exc:

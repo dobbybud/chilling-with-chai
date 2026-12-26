@@ -40,7 +40,7 @@ python3 scripts/release_pipeline.py resume --issues 16
 python3 scripts/release_pipeline.py release-claim --issues 16   # dropped for good
 ```
 
-- A claim is a `claimed:<team or login>` tag. A `claim/issue-N` branch makes it exclusive if two teams try at the same moment.
+- A claim is a `claimed:<team or login>` tag. If two teams try at the same moment, the earliest claim comment wins and the other backs off.
 - A person's claim beats a team's. An assignee without a tag counts as a person's claim.
 - Claims do not expire. A paused issue stays with its team, which returns to it first. Only the owner or Admin releases a claim.
 - `plan-fixes` skips issues held by others, `needs-human`, and `help wanted` / `good first issue` (left for contributors). It offers no new issues while 5 PRs wait for review.
@@ -48,7 +48,7 @@ python3 scripts/release_pipeline.py release-claim --issues 16   # dropped for go
 
 ## 2. Open a PR
 
-Every PR, including docs, scripts and reverts, has `Fixes #N` for one to three issues, all claimed by whoever opened it. Run the local checks first:
+Every PR, including docs, scripts and reverts, has `Fixes #N` for one to three issues, all claimed by whoever opened it. Do not change the `?v=` numbers in `public/index.html`: the server sets them from each file's content. Run the local checks first:
 
 ```bash
 python3 -m unittest discover -s tests -q

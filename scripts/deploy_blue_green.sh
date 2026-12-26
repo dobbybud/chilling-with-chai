@@ -251,10 +251,11 @@ if [[ "$WAIT_FOR_IDLE" == "true" ]]; then
   WAIT_STARTED_AT="$(date +%s)"
   echo "⏳ Waiting for active live players on Blue to finish (--wait, max ${WAIT_MAX_SECONDS}s)..."
   while true; do
-    INFO="$(curl -fsS --max-time 10 "${LIVE_DOMAIN}/api/health" 2>/dev/null || echo '{"activeRooms":0,"activePlayers":0,"activeSse":0}')"
-    read -r ACTIVE_ROOMS ACTIVE_PLAYERS ACTIVE_SSE <<< "$(echo "$INFO" | python3 -c "import json,sys; d=json.load(sys.stdin); print(int(d.get('activeRooms', 0) or 0), int(d.get('activePlayers', 0) or 0), int(d.get('activeSse', 0) or 0))")"
-    if [[ "$ACTIVE_ROOMS" -eq 0 ]] || [[ "$ACTIVE_PLAYERS" -eq 0 && "$ACTIVE_SSE" -eq 0 ]]; then
-      echo "   Idle window reached (${ACTIVE_ROOMS} room(s), ${ACTIVE_PLAYERS} player(s), ${ACTIVE_SSE} SSE) — safe to switch!"
+    INFO="$(curl -fsS --max-time 10 "${LIVE_DOMAIN}/api/health" 2>/dev/null || echo '{}')"
+    # activeSse is not used: closed connections stay counted for a while, including our own checks'.
+    PLAYERS="$(python3 -c "import json,sys; d=json.load(sys.stdin); print(int(d.get('recentPlayers', d.get('activePlayers')) or 0))" <<< "$INFO")"
+    if [[ "$PLAYERS" -eq 0 ]]; then
+      echo "   Nobody is playing — safe to switch!"
       break
     fi
     ELAPSED="$(( $(date +%s) - WAIT_STARTED_AT ))"
@@ -263,7 +264,7 @@ if [[ "$WAIT_FOR_IDLE" == "true" ]]; then
       sleep 3
       break
     fi
-    echo "   Currently active: ${ACTIVE_ROOMS} room(s), ${ACTIVE_PLAYERS} player(s), ${ACTIVE_SSE} SSE... checking again in 10s"
+    echo "   ${PLAYERS} player(s) in a live game... checking again in 10s"
     sleep 10
   done
 else

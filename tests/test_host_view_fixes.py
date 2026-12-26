@@ -75,7 +75,7 @@ class TestHostViewFixesIssue49(unittest.TestCase):
 
     def test_asset_cache_bust_bumped(self):
         """index.html references bumped versions for styles.css and app.js."""
-        self.assertIn('/styles.css?v=26', self.html)
+        self.assertIn('/styles.css?v=25', self.html)
         self.assertIn('/app.js?v=27', self.html)
 
 

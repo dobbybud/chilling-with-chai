@@ -51,6 +51,7 @@ class FakeServices:
         self.issues, self.prs, self.comments, self.refs = {}, {}, {}, {"heads/main": SHA_C}
         self.objects, self.generation, self.real_run = {}, 0, support.run
         self.before_label = None
+        self.next_id = 100
 
     def gh_api(self, path, method="GET", payload=None):
         path, _, _query = path.replace(f"repos/{REPO}/", "").partition("?")
@@ -58,15 +59,11 @@ class FakeServices:
             return {}
         if path == "git/ref/heads/main":
             return {"object": {"sha": self.refs["heads/main"]}}
-        if path == "git/refs":
-            name = payload["ref"].replace("refs/", "")
-            if name in self.refs:
-                raise support.GitHubError("Reference already exists", 422)
-            self.refs[name] = payload["sha"]
-            return {}
         if path.startswith("git/refs/") and method == "DELETE":
-            if self.refs.pop(path[len("git/refs/"):], None) is None:
-                raise support.GitHubError("Reference does not exist", 422)
+            raise support.GitHubError("Reference does not exist", 422)
+        if path.startswith("issues/comments/") and method == "DELETE":
+            gone = int(path.rpartition("/")[2])
+            self.comments = {n: [c for c in items if c["id"] != gone] for n, items in self.comments.items()}
             return None
         if path == "pulls":
             return [self.raw_pr(p) for p in self.prs.values() if p["state"] == "open"]
@@ -76,8 +73,10 @@ class FakeServices:
         kind, number, sub, rest = match.group(1), int(match.group(2)), match.group(3), match.group(4)
         if sub == "comments":
             if method == "POST":
-                self.comments.setdefault(number, []).append({"body": payload["body"], "author_association": "OWNER"})
-                return {}
+                self.next_id += 1
+                comment = {"id": self.next_id, "body": payload["body"], "author_association": "OWNER"}
+                self.comments.setdefault(number, []).append(comment)
+                return comment
             return self.comments.get(number, [])
         target = self.prs.get(number) if kind == "pulls" or number in self.prs else self.issues[number]
         if sub == "labels":
@@ -133,7 +132,7 @@ class FakeServices:
 class FakeServicesCase(unittest.TestCase):
     def setUp(self):
         self.svc = FakeServices()
-        for target, value in (("gh_api", self.svc.gh_api), ("run", self.svc.run)):
+        for target, value in (("gh_api", self.svc.gh_api), ("run", self.svc.run), ("CLAIM_SETTLE_SECONDS", 0)):
             p = patch.object(support, target, value)
             p.start()
             self.addCleanup(p.stop)
@@ -191,7 +190,6 @@ class TestClaiming(FakeServicesCase):
         self.assertEqual(code, 1)
         self.assertIn("Team Masala", out)
         self.assertEqual(self.labels(1), ["claimed:masala"])
-        self.assertIn("heads/claim/issue-1", self.svc.refs)
 
     def test_contributor_claims_are_limited_and_cannot_use_a_team_name(self):
         self.svc.issues = {n: make_issue(n) for n in (1, 2, 3)}
@@ -206,7 +204,18 @@ class TestClaiming(FakeServicesCase):
         self.svc.before_label = lambda: self.svc.issues[1]["labels"].append({"name": "claimed:dev-a"})
         self.assertEqual(self.cli("claim", "--issues", "1")[0], 1)
         self.assertEqual(self.labels(1), ["claimed:dev-a"])
-        self.assertNotIn("heads/claim/issue-1", self.svc.refs)
+        self.assertEqual(self.svc.comments[1], [])
+
+    def test_earliest_claim_wins_a_race_and_release_clears_it(self):
+        self.svc.issues[1] = make_issue(1)
+        rival = {"id": 5, "body": "<!-- claim:ginger -->\nClaimed by Team Ginger.", "author_association": "OWNER"}
+        self.svc.comments[1] = [{**rival, "id": 4, "author_association": "NONE"}, rival]  # the first is a forgery
+        code, out = self.cli("claim", "--issues", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("Team Ginger", out)
+        self.assertEqual((self.labels(1), len(self.svc.comments[1])), ([], 2))
+        self.assertEqual(self.cli("release-claim", "--issues", "1", team="ginger")[0], 0)
+        self.assertEqual(self.cli("claim", "--issues", "1")[0], 0)
 
     def test_only_the_owner_pauses_or_releases(self):
         self.svc.issues[1] = make_issue(1, "claimed:masala")
@@ -608,6 +617,32 @@ class TestValidationRetries(unittest.TestCase):
         payload = self.run_flaky(3)
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["failedGames"], ["flag-quest"])
+
+
+class TestSharedStaging(FakeServicesCase):
+    def stage(self, health):
+        self.svc.issues = {1: make_issue(1, "claimed:masala")}
+        self.svc.prs = {9: make_pr(9)}
+        with patch.object(pipeline, "_health", lambda _url: health), patch.object(
+            support, "combined_build", side_effect=support.PipelineError("reached the build")
+        ):
+            return self.cli("stage")
+
+    def test_waits_for_players_but_not_for_leftover_connections(self):
+        self.assertEqual(self.stage({"status": "ok", "recentPlayers": 2})[0], pipeline.EXIT_BUSY)
+        self.assertIn("reached the build", self.stage({"status": "ok", "recentPlayers": 0, "activePlayers": 3, "activeSse": 34})[1])
+        self.assertIsNone(self.svc.get(support.STAGING_LOCK))
+
+    def test_asset_versions_follow_file_content(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app_mod, "PUBLIC_DIR", Path(tmp)):
+            asset, page = Path(tmp) / "app.js", '<script src="/app.js?v=27"></script><script src="/gone.js?v=1"></script>'
+            asset.write_text("one")
+            first = app_mod.stamp_asset_versions(page)
+            self.assertEqual(first, app_mod.stamp_asset_versions(page))
+            asset.write_text("longer")
+            self.assertNotEqual(first, app_mod.stamp_asset_versions(page))
+            self.assertNotIn("v=27", first)
+            self.assertIn("/gone.js?v=1", first)
 
 
 class TestAdminView(unittest.TestCase):

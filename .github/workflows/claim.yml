@@ -7,7 +7,7 @@ on:
     types: [created]
 
 permissions:
-  contents: write # creates the claim/issue-N branch that makes a claim exclusive
+  contents: read
   issues: write
 
 concurrency:

@@ -125,7 +125,7 @@ echo "   /api/arcade/games -> ${GAMES_COUNT} published games OK"
 
 GAMEPLAY_OK="skipped"
 if [[ "$SKIP_GAMEPLAY_TESTS" != "true" ]]; then
-  REPORT_FILE="${VALIDATION_REPORT:-$(mktemp "/tmp/cwc-staging-validation.XXXXXX.json")}"
+  REPORT_FILE="${VALIDATION_REPORT:-$(mktemp "/tmp/cwc-staging-validation.XXXXXX")}"
   echo ""
   echo "🎮 Running all-games live multiplayer gameplay validation against Staging..."
   # The checks must match the deployed code, not this checkout.

@@ -155,6 +155,10 @@ def add_comment(repo: str, number: int, body: str) -> None:
     gh_api(f"repos/{repo}/issues/{number}/comments", "POST", {"body": body})
 
 
+CLAIM_RELEASED_MARK = "<!-- claim-released -->"
+CLAIM_SETTLE_SECONDS = 2.0
+_CLAIM_MARK_RE = re.compile(r"<!-- claim:([\w-]+) -->")
+
 LABEL_META: Dict[str, Tuple[str, str]] = {
     "release-rejected": ("b60205", "Excluded from Staging and Production until reworked"),
     "needs-rework": ("d93f0b", "Rejected on Staging, rework requested"),
@@ -203,20 +207,23 @@ def ignore_missing() -> Iterator[None]:
 # ---------------------------------------------------------------------------
 
 
-def claim_branch(number: int) -> str:
-    return f"claim/issue-{number}"
+def _active_claim_comments(repo: str, number: int) -> List[Dict[str, Any]]:
+    """Claim comments since the last release, oldest first. Only builders and our own automation count."""
+    active: List[Dict[str, Any]] = []
+    for comment in sorted(list_comments(repo, number), key=lambda c: int(c["id"])):
+        trusted = str(comment.get("author_association") or "").upper() in WRITE_ASSOCIATIONS
+        if not trusted and (comment.get("user") or {}).get("login") != "github-actions[bot]":
+            continue
+        body = str(comment.get("body") or "")
+        if CLAIM_RELEASED_MARK in body:
+            active = []
+        elif _CLAIM_MARK_RE.search(body):
+            active.append(comment)
+    return active
 
 
 def claim_issue(repo: str, number: int, owner: str, work_branch: str = "", files: str = "") -> Tuple[bool, str]:
-    """Claim an issue. Creating the claim branch is the atomic step: GitHub lets only one caller do it."""
-    main_sha = gh_api(f"repos/{repo}/git/ref/heads/main")["object"]["sha"]
-    created = True
-    try:
-        gh_api(f"repos/{repo}/git/refs", "POST", {"ref": f"refs/heads/{claim_branch(number)}", "sha": main_sha})
-    except GitHubError as exc:
-        if exc.status != 422:
-            raise
-        created = False
+    """Claim an issue. If several callers try at once, the earliest claim comment wins."""
 
     def holder() -> Dict[str, Any]:
         issue = gh_api(f"repos/{repo}/issues/{number}")
@@ -224,37 +231,35 @@ def claim_issue(repo: str, number: int, owner: str, work_branch: str = "", files
             return {"owner": "closed", "label": "nobody: it is not an open issue"}
         return issue_claim(issue.get("labels"), issue.get("assignees") or [])
 
-    try:
-        current = holder()
-        if current["owner"] == owner:
-            return True, f"Issue #{number} is already claimed by you."
-        if current["owner"]:
-            if created:
-                delete_branch(repo, claim_branch(number))
-            return False, f"Issue #{number} is held by {current['label']}."
-        if not created:
-            return False, (
-                f"Issue #{number} is being claimed by someone else right now. "
-                f"If that claim was interrupted, run: release-claim --issues {number}"
-            )
-        add_labels(repo, number, [f"{CLAIM_LABEL_PREFIX}{owner}"])
-        # A person may have claimed it by hand in the same moment. People win.
-        after = holder()
-        if after["owner"] != owner:
-            remove_label(repo, number, f"{CLAIM_LABEL_PREFIX}{owner}")
-            delete_branch(repo, claim_branch(number))
-            return False, f"Issue #{number} is held by {after['label']}."
-    except PipelineError:
-        if created:
-            with contextlib.suppress(PipelineError):
-                delete_branch(repo, claim_branch(number))
-        raise
-    lines = [f"Claimed by {TEAMS.get(owner, '@' + owner)}."]
+    current = holder()
+    if current["owner"] == owner:
+        return True, f"Issue #{number} is already claimed by you."
+    if current["owner"]:
+        return False, f"Issue #{number} is held by {current['label']}."
+
+    lines = [f"<!-- claim:{owner} -->\nClaimed by {TEAMS.get(owner, '@' + owner)}."]
     if work_branch:
         lines.append(f"Working branch: `{work_branch}`.")
     if files:
         lines.append(f"Expected files: {files}.")
-    add_comment(repo, number, " ".join(lines))
+    mine = gh_api(f"repos/{repo}/issues/{number}/comments", "POST", {"body": " ".join(lines)})["id"]
+
+    def back_off(winner: str) -> Tuple[bool, str]:
+        gh_api(f"repos/{repo}/issues/comments/{mine}", "DELETE")
+        return False, f"Issue #{number} is held by {winner}."
+
+    time.sleep(CLAIM_SETTLE_SECONDS)  # let a claim made at the same moment become visible
+    first = _active_claim_comments(repo, number)[0]
+    if first["id"] != mine:
+        name = _CLAIM_MARK_RE.search(first["body"]).group(1)
+        return back_off(TEAMS.get(name, f"@{name}"))
+    label = f"{CLAIM_LABEL_PREFIX}{owner}"
+    add_labels(repo, number, [label])
+    # A person may have added a tag by hand in the same moment. People win.
+    after = holder()
+    if after["owner"] != owner:
+        remove_label(repo, number, label)
+        return back_off(after["label"])
     return True, f"Claimed issue #{number}."
 
 
@@ -266,9 +271,9 @@ def release_claim(repo: str, number: int, owner: str, as_admin: bool = False, re
     for name in label_names(issue.get("labels")):
         if name.lower().startswith(CLAIM_LABEL_PREFIX) or name.lower() == PAUSED_LABEL:
             remove_label(repo, number, name)
-    delete_branch(repo, claim_branch(number))
-    if current["owner"]:
-        add_comment(repo, number, f"Claim by {current['label']} released." + (f" {reason}" if reason else ""))
+    if current["owner"] or _active_claim_comments(repo, number):
+        who = f"Claim by {current['label']}" if current["owner"] else "Unfinished claim"
+        add_comment(repo, number, f"{CLAIM_RELEASED_MARK}\n{who} released." + (f" {reason}" if reason else ""))
     return True, f"Released issue #{number}."
 
 

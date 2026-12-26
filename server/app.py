@@ -1,5 +1,6 @@
 """Zero-dependency Python 3 server for the Community Game Arcade (HTTP + SSE)."""
 
+import hashlib
 import html
 import json
 import mimetypes
@@ -280,6 +281,7 @@ rooms: Dict[str, Dict] = {}
 subscribers: Dict[str, List[Tuple[str, "queue.Queue"]]] = {}
 sse_ip_counts: Dict[str, int] = {}
 SERVER_STARTED_AT = time.time()
+RECENT_PLAY_SECONDS = 15 * 60
 is_draining = False
 
 
@@ -307,6 +309,14 @@ def get_health_payload() -> Dict:
             if not r.get("isPreview") and (bool(r.get("players")) or bool(subscribers.get(code)))
         )
         active_players = sum(len(r.get("players") or []) for r in rooms.values() if not r.get("isPreview"))
+        # Someone actually playing: activeSse keeps counting connections for a while after they close,
+        # and activePlayers includes people who left without saying so.
+        recent_cutoff = int((time.time() - RECENT_PLAY_SECONDS) * 1000)
+        recent_players = sum(
+            len(r.get("players") or [])
+            for r in rooms.values()
+            if not r.get("isPreview") and int(r.get("updatedAt") or 0) >= recent_cutoff
+        )
         active_sse = sum(sse_ip_counts.values())
         unique_ips = len(sse_ip_counts)
     current_rev = os.environ.get("K_REVISION") or "local"
@@ -350,6 +360,7 @@ def get_health_payload() -> Dict:
         "activeRooms": active_rooms,
         "activePlayers": active_players,
         "activeSse": active_sse,
+        "recentPlayers": recent_players,
         "uniqueLiveIps": unique_ips,
         "uptimeSeconds": int(max(0, time.time() - SERVER_STARTED_AT)),
         "promotionPending": promo_pending,
@@ -1451,6 +1462,31 @@ def _replace_head_meta(html_text: str, pattern: str, replacement: str) -> str:
     return re.sub(pattern, lambda _m: replacement, html_text, count=1, flags=re.IGNORECASE | re.DOTALL)
 
 
+_ASSET_REF_RE = re.compile(r'((?:href|src)="/([\w.-]+\.(?:css|js)))(?:\?v=[^"]*)?"')
+_asset_versions: Dict[Tuple[str, int, int], str] = {}
+
+
+def stamp_asset_versions(page_html: str) -> str:
+    """Give each script and stylesheet a version taken from its content.
+
+    Browsers then fetch a file exactly when it changed, and PRs never have to edit the same
+    version numbers in index.html, which made every pair of UI changes conflict.
+    """
+
+    def stamp(match: "re.Match[str]") -> str:
+        path = PUBLIC_DIR / match.group(2)
+        try:
+            info = path.stat()
+            key = (match.group(2), info.st_mtime_ns, info.st_size)
+            if key not in _asset_versions:
+                _asset_versions[key] = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+        except OSError:
+            return match.group(0)
+        return f'{match.group(1)}?v={_asset_versions[key]}"'
+
+    return _ASSET_REF_RE.sub(stamp, page_html)
+
+
 def render_seo_index_html(
     base_html: str,
     pathname: str,
@@ -2066,10 +2102,12 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             if not index_path.is_file():
                 self.send_error(404, "Not found")
                 return
-            rendered = render_seo_index_html(
-                index_path.read_text(encoding="utf-8"),
-                pathname=pathname,
-                query=parsed.query,
+            rendered = stamp_asset_versions(
+                render_seo_index_html(
+                    index_path.read_text(encoding="utf-8"),
+                    pathname=pathname,
+                    query=parsed.query,
+                )
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
