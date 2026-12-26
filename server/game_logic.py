@@ -474,6 +474,14 @@ def rename_player(room: Dict, player_id: str, raw_name: str) -> Optional[Dict]:
     return player
 
 
+def required_players(room: Dict) -> int:
+    """How many players the game needs to start: its own minimum, and two for team play."""
+    needed = max(1, int((room.get("gameConfig") or {}).get("minPlayers") or 2))
+    if room.get("template") == "trivia" and room.get("settings", {}).get("teamMode"):
+        needed = max(2, needed)
+    return needed
+
+
 def draw_next_prompt(room: Dict) -> Dict:
     if not room["deck"] or room["deckIndex"] >= len(room["deck"]):
         room["deck"] = _build_deck_for_game(room.get("gameConfig"), room["settings"]["customPrompts"])
@@ -835,7 +843,8 @@ def all_active_players_locked(room: Dict) -> bool:
     ):
         eligible = [p for p in connected if trivia_can_answer(room, p)]
         return bool(eligible) and all(p["locked"] for p in eligible)
-    if len(connected) < 2:
+    # One player finishes the round alone only in a game made for one.
+    if len(connected) < min(2, required_players(room)):
         return False
     return all(p["locked"] for p in connected)
 
@@ -1580,6 +1589,7 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         "gameTitle": room.get("gameTitle", "Great Minds"),
         "gameIcon": room.get("gameIcon", "🧠"),
         "gameTagline": room.get("gameTagline", ""),
+        "minPlayers": required_players(room),
         "template": template,
         "theme": room.get("theme", "midnight"),
         "phase": room["phase"],

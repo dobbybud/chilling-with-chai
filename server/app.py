@@ -65,6 +65,7 @@ from server.game_logic import (
     merge_groups,
     remove_player,
     rename_player,
+    required_players,
     reset_game,
     serialize_room_for_client,
     skip_prompt,
@@ -1150,8 +1151,17 @@ def handle_action(data: Dict, user: Optional[Dict] = None) -> Tuple[int, Dict]:
                 ok_start, start_err = imposter_validate_start(room)
                 if not ok_start:
                     return 400, {"type": "error", "message": start_err}
-            elif len(room["players"]) < 2:
-                add_bot_players(room, count=2 - len(room["players"]))
+            else:
+                missing = required_players(room) - len(room["players"])
+                if missing > 0 and (room.get("isPreview") or is_staging_env()):
+                    add_bot_players(room, count=missing)
+                elif missing > 0 and (action_type == "start_game" or not room["players"]):
+                    # A game that lost players may go on with those who stayed.
+                    needed = required_players(room)
+                    return 400, {
+                        "type": "error",
+                        "message": f"Need at least {needed} player{'' if needed == 1 else 's'} to start.",
+                    }
             if action_type == "start_game" and room["phase"] != Phases.LOBBY:
                 if not room.get("isPreview") and (room.get("_funnelCompleted") or int(room.get("round") or 0) >= 1):
                     store.record_funnel_event(
