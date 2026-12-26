@@ -126,7 +126,7 @@ python3 scripts/validate_gameplay.py --local           # Full HTTP+SSE validatio
 export CWC_TEAM=masala                                 # masala, ginger or cardamom
 python3 scripts/release_pipeline.py plan-fixes         # Issues this team may pick up
 python3 scripts/release_pipeline.py claim --issues 16  # Claim before starting work
-python3 scripts/release_pipeline.py stage              # Deploy every ready PR to the shared Staging site and check all games
+# Staging: .github/workflows/stage.yml deploys every ready PR to the shared Staging site and checks all games
 # Publishing: .github/workflows/publish.yml releases the commits Admin approved
 ```
 

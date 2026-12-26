@@ -264,6 +264,11 @@ class TestClaiming(FakeServicesCase):
             with patch.object(pipeline, "_isolate", lambda *_: found):
                 pipeline._hold_culprits(REPO, str(report), list(self.svc.prs.values()))
             self.assertEqual([n for n in (9, 10) if self.svc.comments.get(n)], held)
+        # The checks outside the games failed, so everything is run again for each PR.
+        report.write_text(json.dumps({"ok": False, "failedGames": []}))
+        with patch.object(pipeline, "_isolate", lambda games, _prs: {"mainPasses": True, "culprits": [9] if games == [] else [], "cleared": []}):
+            pipeline._hold_culprits(REPO, str(report), list(self.svc.prs.values()))
+        self.assertIn("site checks fail", self.svc.comments[9][0]["body"])
 
     def test_no_new_work_while_five_prs_wait(self):
         self.svc.issues = {1: make_issue(1, "P0")}
@@ -751,6 +756,13 @@ class TestPublishing(FakeServicesCase):
         self.assertEqual(len(self.deploys), 1)
         self.cli("resume-publishing", team="ginger")
         self.assertEqual(self.promote()[0], 0)
+
+    def test_a_killed_release_pauses_because_nobody_knows_what_is_live(self):
+        self.approve(11)
+        self.deploy_code = -9
+        self.assertEqual(self.promote()[0], 1)
+        self.assertIn("stopped halfway", self.status()["message"])
+        self.assertTrue(self.status()["paused"])
 
     def test_only_the_reviewed_commit_is_published(self):
         self.approve(11, sha=SHA_A)

@@ -653,10 +653,11 @@ def _hold_culprits(repo: str, report_path: str, staged: Sequence[Dict[str, Any]]
     Without a report the deploy stopped before the game checks, so the unit tests are run instead.
     """
     report = Path(report_path)
-    games = json.loads(report.read_text(encoding="utf-8")).get("failedGames") or [] if report.exists() else None
-    if not staged or games == []:
+    result = json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
+    if not staged or (result and result.get("ok")):
         return
-    what = "these games fail their checks" if games else "the unit tests fail"
+    games = result.get("failedGames") or [] if result else None  # [] means the checks outside the games failed
+    what = "the unit tests fail" if games is None else "these games fail their checks" if games else "the site checks fail"
     found = _isolate(games, staged)
     if not found["mainPasses"]:
         print("The same checks also fail on main alone, so no PR is held. File an issue.")
@@ -691,15 +692,7 @@ def _isolate(games: Optional[Sequence[str]], suspects: Sequence[Dict[str, Any]])
                 cmd = [sys.executable, "scripts/validate_gameplay.py", "--in-process"]
                 if known:
                     cmd += ["--games", ",".join(known)]
-            env = {"GH_TOKEN": "", "STAGING_URL": ""}
-            if os.environ.get("STAGING_IMAGE"):
-                # On GitHub: keep code from PRs away from the login and the token, as deploy_staging.sh does.
-                cmd = [
-                    "docker", "run", "--rm", "--init", "--volume", f"{build['path']}:/build:ro", "--workdir", "/build",
-                    "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "STAGING_URL=", "--env", "ARCADE_DATA_DIR=/tmp/data",
-                    "python:3.12", "python3", *cmd[1:],
-                ]
-            return _run(cmd, cwd=build["path"], check=False, capture=True, env=env).returncode == 0
+            return _run_from_build(cmd, build["path"], capture=True) == 0
 
     if not passes([]):
         return {"mainPasses": False, "culprits": [], "cleared": []}
@@ -709,6 +702,17 @@ def _isolate(games: Optional[Sequence[str]], suspects: Sequence[Dict[str, Any]])
         "culprits": [n for n, ok in results.items() if ok is False],
         "cleared": [n for n, ok in results.items() if ok],
     }
+
+
+def _run_from_build(cmd: Sequence[str], path: Path, capture: bool = False) -> int:
+    """Run Python code from PRs. On GitHub it runs in a container, away from the login and the token."""
+    if os.environ.get("STAGING_IMAGE") or os.environ.get("TEST_IN_CONTAINER"):
+        cmd = [
+            "docker", "run", "--rm", "--init", "--volume", f"{path}:/build:ro", "--workdir", "/build",
+            "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "STAGING_URL=", "--env", "ARCADE_DATA_DIR=/tmp/data",
+            "python:3.12", "python3", *cmd[1:],
+        ]
+    return _run(cmd, cwd=path, check=False, capture=capture, env={"GH_TOKEN": "", "STAGING_URL": ""}).returncode
 
 
 def _has_game(path: Path, game_id: str) -> bool:
@@ -1073,10 +1077,7 @@ def cmd_test_release(args: argparse.Namespace) -> int:
                 result["tree"] = _tree(build["path"])
             if build["included"]:
                 print(f"🧪 Testing {_csv(build['included'])} on main {build['baseSha'][:7]}")
-                code = _run(
-                    [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
-                    cwd=build["path"], check=False, env={"STAGING_URL": "", "GH_TOKEN": ""},
-                ).returncode
+                code = _run_from_build([sys.executable, "-m", "unittest", "discover", "-s", "tests"], build["path"])
                 result["passed"] = "true" if code == 0 else "false"
     if args.output:
         with open(args.output, "a", encoding="utf-8") as fh:
@@ -1110,7 +1111,7 @@ def _promote(args: argparse.Namespace) -> int:
         approvals = [p for p in approvals if int(p["number"]) in wanted]
     if not approvals:
         print("No PRs are marked for publishing.")
-        return 0 if args.dry_run else 1
+        return 0 if args.dry_run or args.tested_tree else 1
 
     # Anyone with Cloud access can write to the queue file. Only Production can tell which entries
     # Admin made in the admin view.
@@ -1150,7 +1151,7 @@ def _promote(args: argparse.Namespace) -> int:
         prs = build["included"]
         if not prs:
             print("Nothing to publish.")
-            return 1
+            return 0
         if args.tested_tree and args.tested_tree != _tree(build["path"]):
             print("main or the approvals changed after the tests ran, so nothing was published. The next run tests again.")
             return EXIT_BUSY
@@ -1202,12 +1203,12 @@ def _promote(args: argparse.Namespace) -> int:
 
 
 def _release_failed(repo: str, prs: Sequence[Dict[str, Any]], code: int, git_sha: str) -> int:
-    after_switch = code in (EXIT_ROLLED_BACK, EXIT_ROLLBACK_FAILED)
-    message = {
+    killed = code < 0 or code >= 128  # by a signal, perhaps after the switch
+    message = "The release was stopped halfway. Check that Production and main match before resuming." if killed else {
         EXIT_ROLLED_BACK: "The release failed its checks after going live, so the previous version was restored.",
         EXIT_ROLLBACK_FAILED: "The release failed after going live AND the previous version could not be restored. Production needs attention now.",
     }.get(code, "The release failed its checks before going live. Players were not affected.")
-    _write_release_status("failed", prs, paused=after_switch, message=message, git_sha=git_sha)
+    _write_release_status("failed", prs, paused=killed or code in (EXIT_ROLLED_BACK, EXIT_ROLLBACK_FAILED), message=message, git_sha=git_sha)
     _clear_queue(prs)
     for pr in prs:
         with contextlib.suppress(PipelineError):
