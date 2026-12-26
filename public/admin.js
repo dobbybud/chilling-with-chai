@@ -862,8 +862,8 @@
     const release = dep.release || {};
     const checksPassed = dep.stagingChecks === "passed";
     const checksFailed = dep.stagingChecks === "failed";
-    const canValidate = (p) => checksPassed && p.verification?.state === "passed";
-    const readyPrs = stagedOpenPrs.filter((p) => canValidate(p) && !p.approved && !p.stagingOutdated);
+    const canValidate = (p) => checksPassed && p.verification?.state === "passed" && !p.stagingOutdated;
+    const readyPrs = stagedOpenPrs.filter((p) => canValidate(p) && !p.approved);
     const unapprovedStagedCount = readyPrs.length;
 
     const renderClaimChip = (issue) => {
@@ -1240,6 +1240,8 @@
                                           ? `<span class="admin-prio-pill is-p0">❌ Checks failed</span><span class="admin-muted">A team has to fix this first</span>`
                                           : !checksPassed
                                           ? `<span class="admin-meta-chip">⏳ Checks running</span><span class="admin-muted">An agent validates it next</span>`
+                                          : pr.stagingOutdated
+                                          ? `<span class="admin-meta-chip">⏳ Newer commits</span><span class="admin-muted">Waiting for the next Staging deploy</span>`
                                           : pr.verification?.state === "failed"
                                           ? `<span class="admin-prio-pill is-p1">↩️ Sent back by the agent</span>${verificationHtml}`
                                           : `<span class="admin-meta-chip">🔎 Agent validating</span><span class="admin-muted">You can review it when the agent confirms it</span>`
@@ -1250,7 +1252,7 @@
                                     <span class="admin-safe-deploy-pill">✅ Ready for you to validate</span>
                                     ${verificationHtml}
                                     <div class="admin-rel-btn-row">
-                                      <button type="button" class="btn btn-teal btn-sm" data-approve-pr="${esc(pr.number)}" ${isPrBusy || pr.stagingOutdated ? "disabled" : ""}>${isPrBusy ? "Marking…" : "Mark Publish"}</button>
+                                      <button type="button" class="btn btn-teal btn-sm" data-approve-pr="${esc(pr.number)}" ${isPrBusy ? "disabled" : ""}>${isPrBusy ? "Marking…" : "Mark Publish"}</button>
                                       ${rejectBtnHtml}
                                     </div>
                                     ${dep.stagingUrl ? `<a class="admin-muted-link" href="${esc(dep.stagingUrl)}" target="_blank" rel="noopener">Test on Staging ↗</a>` : ""}
@@ -1910,7 +1912,8 @@
       adminState.busyKey = "";
       if (res.ok) {
         adminState.data = res.data;
-        showAdminToast(`Queued ${refLabel} for the next hourly Production rollout.`);
+        const queued = (res.data?.health?.promotionPrNumbers || []).map((n) => `#${n}`).join(", ");
+        showAdminToast(`Queued ${queued || refLabel} for the next hourly Production rollout.`);
       } else {
         adminState.error = res.data?.error || "Could not mark revision for publish.";
       }

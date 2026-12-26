@@ -765,6 +765,26 @@ class TestAdminView(unittest.TestCase):
         self.assertEqual(claims[1]["label"], "Team Masala")
         self.assertTrue(claims[2]["paused"])
 
+    def test_agent_result_is_read_from_every_page_of_comments(self):
+        comments = [{"body": f"<!-- staging-verified:{SHA_A} -->", "author_association": "OWNER"}]
+        comments += [{"body": "chat", "author_association": "OWNER"}] * 120
+        broken_page = []
+
+        def http(method, url, headers=None, payload=None, timeout=6.0):
+            page = int(url.rpartition("page=")[2])
+            return (500, {}) if page in broken_page else (200, comments[(page - 1) * 100 : page * 100])
+
+        def state():
+            svc = GitHubFeedbackService(store_ref=self.store, http_fn=http)
+            with patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_testtoken123456", "GITHUB_REPO": REPO}):
+                return svc.pr_verification(9, SHA_A).get("state")
+
+        self.assertEqual(state(), "passed")
+        comments.append({"body": f"<!-- staging-hold:{SHA_A} -->", "author_association": "OWNER"})
+        self.assertEqual(state(), "failed")
+        broken_page.append(2)
+        self.assertIsNone(state())
+
     def test_rejecting_a_contributors_pr_keeps_it_open_and_returns_every_issue(self):
         calls = []
 

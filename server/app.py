@@ -12,6 +12,7 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -573,6 +574,11 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
     release_status = store.get_release_status()
     publishing_prs = {p["number"] for p in release_status["prs"]} if release_status["state"] == "publishing" else set()
 
+    on_staging = {int(p["number"]): staged_shas.get(int(p["number"])) or str(p.get("sha") or "") for p in open_prs_raw}
+    on_staging = {n: sha for n, sha in on_staging.items() if n in staged_pr_set}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        verifications = dict(zip(on_staging, pool.map(pr_verification, on_staging, on_staging.values())))
+
     open_prs_list: List[Dict] = []
     for pr in open_prs_raw:
         num = int(pr["number"])
@@ -603,7 +609,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
                 "onStaging": num in staged_pr_set,
                 "stagedSha": staged_sha,
                 "stagingOutdated": num in staged_pr_set and bool(staged_sha and head_sha and staged_sha != head_sha),
-                "verification": pr_verification(num, staged_sha or head_sha) if num in staged_pr_set else {},
+                "verification": verifications.get(num, {}),
                 "skippedReason": skipped.get("reason", "") if skipped.get("sha") == head_sha else "",
                 "approved": num in approved_pr_set and not approval_stale,
                 "approvalStale": approval_stale,
@@ -2450,6 +2456,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 if not approved_prs:
                     self._send_json(409, {"error": "An agent has not validated these PRs on Staging yet."})
                     return
+                # Approve All adds to the queue. Only Hold, Reject and Clear take a PR out.
+                new_numbers = {int(p["number"]) for p in approved_prs}
+                approved_prs += [p for p in store.get_promotion_approval()["approvedPrs"] if p["number"] not in new_numbers]
                 try:
                     store.approve_promotion(
                         rev,
