@@ -4,13 +4,14 @@ name: Collect the next release
 # from every team go out together. Deploy Staging decides what happens: while a release is being
 # reviewed, new PRs wait for the next one.
 #
-# team.yml starts this for the PRs it opens, because GitHub starts nothing for those itself.
+# team.yml starts this for the PRs it opens. `opened` is not listed below, because GitHub would leave a
+# run waiting for approval on each of those.
 # It uses `pull_request` because GitHub blocks `pull_request_target` on public repositories. No code
 # from the PR is checked out or run here. PRs from forks wait for the timer in stage.yml.
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, ready_for_review, reopened]
+    types: [synchronize, ready_for_review, reopened]
   workflow_dispatch:
 
 permissions: {}

@@ -12,7 +12,7 @@ def read(name):
 class TestReleaseWorkflows(unittest.TestCase):
     def test_prs_are_collected_before_staging_starts(self):
         text = read("collect-release.yml")
-        self.assertIn("types: [opened, synchronize, ready_for_review, reopened]", text)
+        self.assertIn("types: [synchronize, ready_for_review, reopened]", text)
         self.assertIn("\n  workflow_dispatch:\n", text)
         self.assertIn("!github.event.pull_request.draft", text)
         self.assertIn("head.repo.full_name == github.repository", text)
@@ -38,7 +38,7 @@ class TestReleaseWorkflows(unittest.TestCase):
 
     def test_every_push_is_tested_without_write_access(self):
         text = read("tests.yml")
-        self.assertIn("branches-ignore: [main]", text)
+        self.assertIn("\non:\n  push:\n    branches-ignore: [main]\n\n", text)
         self.assertIn("\njobs:\n  tests:\n", text)  # find_failed_tests looks for this name
         self.assertNotIn(": write", text)
 
