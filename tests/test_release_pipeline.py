@@ -9,12 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server.app as app_mod
-from scripts.release_pipeline import (
-    GAME_FILE_SIGNATURES,
-    attribute_failures_to_prs,
-    compute_staging_sync_state,
-    select_issues_for_parallel_fix,
-)
+from scripts.release_pipeline import select_issues_for_parallel_fix
 from scripts.validate_gameplay import (
     GAME_VALIDATORS,
     InProcessArcadeClient,
@@ -163,35 +158,14 @@ class TestReleasePipelineAndGameplayValidation(unittest.TestCase):
             {"number": 3, "title": "P0 critical", "labels": [{"name": "P0"}], "body": ""},
             {"number": 4, "title": "Already has open PR", "labels": [{"name": "P0"}], "body": ""},
             {"number": 5, "title": "Rejected rework issue", "labels": [{"name": "P1"}, {"name": "needs-rework"}], "body": ""},
-            {"number": 6, "title": "Old PR rejected so eligible again", "labels": [{"name": "P1"}], "body": ""},
+            {"number": 6, "title": "Prioritized P1", "labels": [{"name": "P1"}], "body": ""},
             {"number": 7, "title": "Escalated after 2 failures", "labels": [{"name": "P0"}, {"name": "needs-rework"}, {"name": "needs-human"}], "body": ""},
         ]
         open_prs = [
             {"number": 20, "headRefName": "fix/issue-4", "title": "Fix #4", "body": "Fixes #4", "labels": []},
-            {"number": 21, "headRefName": "fix/issue-6", "title": "Fix #6", "body": "Fixes #6", "labels": [{"name": "release-rejected"}]},
         ]
         selected = select_issues_for_parallel_fix(open_issues, open_prs, max_parallel=3)
         self.assertEqual([i["number"] for i in selected], [5, 3, 6])
-
-    def test_compute_staging_sync_state_detects_rejected_pr_needing_staging_rollback(self):
-        # PR #42 was rejected by owner -> stageable is [41, 43], but Staging still has [41, 42, 43]
-        state = compute_staging_sync_state(
-            ready_prs=[41, 43],
-            staged_prs=[41, 42, 43],
-            gameplay_validation={"status": "validated", "ok": True, "stale": False},
-        )
-        self.assertTrue(state["needsSync"])
-        self.assertEqual(state["removedFromStaging"], [42])
-        self.assertEqual(state["missingFromStaging"], [])
-
-        # Once Staging rebuilds with [41, 43] and passes validation -> needsSync becomes False
-        synced = compute_staging_sync_state(
-            ready_prs=[41, 43],
-            staged_prs=[41, 43],
-            gameplay_validation={"status": "validated", "ok": True, "stale": False},
-        )
-        self.assertFalse(synced["needsSync"])
-        self.assertEqual(synced["removedFromStaging"], [])
 
     def test_checked_in_agentic_workflow_assets_are_complete(self):
         repo = Path(__file__).resolve().parent.parent
@@ -206,42 +180,18 @@ class TestReleasePipelineAndGameplayValidation(unittest.TestCase):
             "issue-triager",
             "issue-fixer",
             "pr-reviewer",
-            "staging-qa-validator",
-            "failure-triager",
-            "prod-release-captain",
+            "goal-validator",
         ):
             p = repo / ".agents" / "agents" / f"{agent_name}.md"
             self.assertTrue(p.is_file(), f"Missing agent: {p}")
             text = p.read_text(encoding="utf-8")
             self.assertTrue(text.startswith("---"), f"Agent missing frontmatter: {p}")
             self.assertIn(f"name: {agent_name}", text)
-        for wf in ("fix_and_stage_workflow.py", "promote_prod_workflow.py"):
-            p = repo / "scripts" / "workflows" / wf
-            self.assertTrue(p.is_file(), f"Missing workflow: {p}")
+        self.assertTrue((repo / "scripts" / "workflows" / "fix_and_stage_workflow.py").is_file())
 
-    def test_attribute_failures_to_prs_ranks_culprit_above_unrelated_prs(self):
-        report = {
-            "ok": False,
-            "failedGames": ["english-codenames"],
-            "checks": [
-                {"game": "great-minds", "name": "round 1", "passed": True, "detail": "ok"},
-                {"game": "english-codenames", "name": "hints", "passed": False, "detail": "Hint hit assassin"},
-            ],
-        }
-        pr_details = [
-            {"number": 11, "title": "Fix dark mode CSS", "headRefName": "fix/issue-1", "author": {"login": "a"}, "files": [{"path": "public/styles.css"}]},
-            {"number": 12, "title": "Update English Codenames words", "headRefName": "fix/issue-2", "author": {"login": "b"}, "files": [{"path": "server/english_words.py"}, {"path": "server/game_logic.py"}]},
-            {"number": 13, "title": "Add flag", "headRefName": "fix/issue-3", "author": {"login": "c"}, "files": [{"path": "server/flag_bank.py"}]},
-        ]
-        diag = attribute_failures_to_prs(report, pr_details)
-        self.assertEqual(diag["suspectPrNumbers"], [12])
-        self.assertEqual(diag["likelyUnaffectedPrNumbers"], [11, 13])
-        self.assertEqual(diag["rankedPrs"][0]["number"], 12)
-        self.assertEqual(diag["rankedPrs"][0]["confidence"], "high")
-
-    def test_all_builtin_games_have_multiplayer_validator_and_blame_signatures(self):
+    def test_all_builtin_games_have_a_multiplayer_validator(self):
         """Every built-in game (published or unpublished) must follow standard catalog patterns
-        and register both a multiplayer validator (GAME_VALIDATORS) and blame mapping (GAME_FILE_SIGNATURES).
+        and register a multiplayer validator (GAME_VALIDATORS).
         """
         for game in _default_games():
             gid = str(game["id"])
@@ -255,11 +205,6 @@ class TestReleasePipelineAndGameplayValidation(unittest.TestCase):
                 gid,
                 GAME_VALIDATORS,
                 f"Built-in game '{gid}' is missing a multiplayer validator in scripts/validate_gameplay.py (GAME_VALIDATORS)",
-            )
-            self.assertIn(
-                gid,
-                GAME_FILE_SIGNATURES,
-                f"Built-in game '{gid}' is missing blame file signatures in scripts/release_pipeline.py (GAME_FILE_SIGNATURES)",
             )
             if game.get("published"):
                 self.assertIn(

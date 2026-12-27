@@ -3,7 +3,7 @@ name: github-pr-hygiene
 description: >-
   GitHub issue filtering, claims, label contracts, conflict-free independent branching, and
   PR-to-PR merge-tree compatibility checks for Chilling with Chai. Use when triaging
-  prioritized issues, creating independent fix PRs, or handling Staging rejections.
+  prioritized issues, creating independent fix PRs, or handling PRs that were sent back.
 ---
 
 # GitHub Issue & PR Hygiene
@@ -17,10 +17,8 @@ Repository: `sivaedupuganti/chilling-with-chai`.
 | `P0`, `urgent` | Critical owner-selected issue | Highest fix priority (after `needs-rework`) |
 | `P1`, `priority:high` | High-priority owner-selected issue | Picked ahead of plain `prioritized` |
 | `prioritized` | Confirmed by owner in `/admin#releases` | Eligible for automated fixing |
-| `needs-rework` | Previous PR rejected on Staging | Top priority — **read ALL comments** via `gh issue view --comments` before coding |
-| `release-rejected` | Excluded from Staging & Prod | Automatically skipped by `stage` and `promote` |
-| `do-not-stage` | Held out of Staging previews | Automatically skipped by `stage` |
-| `needs-human` | Circuit breaker (rejected twice) | **NEVER** auto-fix; skip until owner removes label |
+| `needs-rework` | Sent back (issue or PR) | Top priority — **read ALL comments** via `gh issue view --comments` before coding |
+| `needs-human` | Sent back twice | **NEVER** auto-fix; skip until owner removes label |
 | `claimed:<team or login>` | Someone holds this issue | Work on it only if it is your claim |
 | `paused` | The holder will come back to it | Leave it alone unless it is your claim |
 
@@ -38,9 +36,8 @@ python3 scripts/release_pipeline.py --team <team> release-claim --issues 12  # t
 ```
 
 - Claim before you start. A person's claim beats a team's, and claims do not expire.
-- Every PR must link at least one issue, and its opener must hold the claim on every linked issue. Otherwise it is not deployed to Staging.
+- Every PR must link at least one issue, and its opener must hold the claim on every linked issue.
 - A PR may fix up to 3 related issues, each with its own `Fixes #<N>`.
-- No new issues are started while 5 PRs wait for review.
 - Never use `--as-admin` on your own. It is only for something Admin asked for.
 
 ## Independent Branch & PR-to-PR Conflict Check
@@ -50,4 +47,4 @@ python3 scripts/release_pipeline.py --team <team> release-claim --issues 12  # t
    git merge-tree --write-tree origin/<other-branch> HEAD
    ```
    If non-zero (e.g., two PRs appended helpers/CSS at the exact same EOF line), relocate your new helper/CSS near its own feature section while keeping your branch independent of `main`, re-run tests, and re-verify `git merge-tree` exits `0`.
-3. Open a PR with `release_pipeline.py --team <team> open-pr` (never `gh pr create`), ready for review (drafts are not deployed to Staging), with `Fixes #<N>` for each issue and a concise 1–2 sentence plain-English summary of the user-facing change (plus how any `needs-rework` feedback was addressed). Never merge directly into `main`.
+3. Open a PR with `release_pipeline.py --team <team> open-pr` (never `gh pr create`), ready for review (drafts are not merged), with `Fixes #<N>` for each issue and a concise 1–2 sentence plain-English summary of the user-facing change (plus how any `needs-rework` feedback was addressed). Never merge your own PR.
