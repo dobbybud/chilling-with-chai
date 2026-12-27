@@ -1964,8 +1964,7 @@ def run_validation_suite(
             msg = (
                 f"Published game '{gid}' (template='{tpl}') has no multiplayer validator in "
                 "scripts/validate_gameplay.py (GAME_VALIDATORS). Register a validator covering "
-                "setup, SSE privacy, host guards, scoring, win & reset, and add file signatures "
-                "in scripts/release_pipeline.py (GAME_FILE_SIGNATURES)."
+                "setup, SSE privacy, host guards, scoring, win & reset."
             )
             report.games[gid] = GameSummary(game_id=gid, template=tpl, passed=False, error=msg)
             report.add(gid, "validator registration", False, msg)

@@ -15,17 +15,17 @@ Zero-dependency multi-client HTTP + live SSE verifier covering every published g
 (`great-minds`, `starshot`, `melody-movie-maestro`, `trivia-showdown` Solo Sprint + Team Blitz,
 `flag-quest`, `quick-bluff`, `english-codenames`, `telugu-codenames`, `imposter-word`, plus `bubble-hop` if published).
 A failed game is run again up to twice. If it then passes, it counts as passed and is listed in
-`flakyGames`: file an issue for it, and reject nobody.
+`flakyGames`: file an issue for it.
 
 ```bash
-# Fast zero-socket verification (Gate 1 inside fixer branch / CI sandbox)
+# Fast zero-socket verification (what every PR runs)
 python3 scripts/validate_gameplay.py --in-process
 
 # Local ephemeral HTTP+SSE server (full socket test without cloud deploy)
 python3 scripts/validate_gameplay.py --local
 
-# Live Staging validation + upload staging_validation.json receipt (Gate 2)
-python3 scripts/release_pipeline.py validate --target staging --upload-receipt
+# The Staging site (the Deploy Staging workflow runs this for every version)
+python3 scripts/validate_gameplay.py --base-url https://great-minds-staging-4tmq3f3fcq-uc.a.run.app
 
 # Target specific games or emit machine-readable JSON
 python3 scripts/validate_gameplay.py --base-url https://great-minds-staging-4tmq3f3fcq-uc.a.run.app \
@@ -43,17 +43,14 @@ Staging (`https://great-minds-staging-4tmq3f3fcq-uc.a.run.app`):
 2. Toggle light & dark themes (`html[data-theme="dark"]`) to verify button/badge contrast.
 3. Spot-check the specific screen/game affected by the PR, then leave any test room cleanly.
 
-## 3. Bisecting Multi-PR Failures on Staging
+## 3. When Staging Fails
 
-When a combined Staging deploy fails Gate 2 and multiple PRs touched shared files (`game_logic.py`, `app.py`):
-1. Run `python3 scripts/release_pipeline.py --team <team> diagnose --report <report.json> --isolate --json`. It runs the failed
-   games on `main` alone, then on `main` plus each suspect alone.
-2. Act only on `isolation.culprits`: `reject` your own PR, `hold` anyone else's. If `isolation.mainPasses`
-   is `false`, no PR is to blame.
+The failed run lists the games. Look at what was merged since the last good run, run those games on each
+of these commits with `--in-process --games <ids>`, and fix or revert the one that breaks them.
 
 ## 4. Adding a Validator for Every New Game (Enforced Automatically)
 
-`scripts/validate_gameplay.py` dynamically inspects `/api/arcade/games` and **fails loudly** if any published game lacks a validator in `GAME_VALIDATORS`. `tests/test_release_pipeline.py` also fails Gate 1 if any built-in game in `server/store.py` (`_default_games()`) is missing from `GAME_VALIDATORS` or `GAME_FILE_SIGNATURES`.
+`scripts/validate_gameplay.py` dynamically inspects `/api/arcade/games` and **fails loudly** if any published game lacks a validator in `GAME_VALIDATORS`. `tests/test_release_pipeline.py` also fails if any built-in game in `server/store.py` (`_default_games()`) is missing from `GAME_VALIDATORS`.
 
 Every new game validator in `scripts/validate_gameplay.py` MUST use `RoomSession` and assert:
 1. **Setup & SSE Sync:** `create_room`, multi-player `join_room` (+ TV display if applicable), and live concurrent SSE updates.
