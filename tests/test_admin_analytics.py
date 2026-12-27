@@ -15,6 +15,10 @@ from server.store import ADMIN_EMAIL, ArcadeStore
 
 class TestAdminAnalytics(unittest.TestCase):
     def setUp(self):
+        # A developer's own GitHub login must not be used: marking a PR changes labels on GitHub.
+        no_login = mock.patch.dict(os.environ, {"GITHUB_TOKEN": "", "GH_TOKEN": ""})
+        no_login.start()
+        self.addCleanup(no_login.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.test_store = ArcadeStore(Path(self._tmp.name) / "arcade.json")
         self._orig_store = app_mod.store

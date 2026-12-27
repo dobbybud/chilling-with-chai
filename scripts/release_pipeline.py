@@ -649,8 +649,6 @@ def cmd_stage(args: argparse.Namespace) -> int:
         wait = release_wait(state, ready, health) if health and not (args.now or args.force) else ""
         if wait:
             print(wait)
-            if state["missingFromStaging"] or state["updatedSinceStaging"]:
-                _tell_workflow("next", "30")
             return 0
         if not state["mainMoved"] and not args.force and _is_publishing():
             print("A release is being published from what is on Staging, so it was not changed. Try again later.")
@@ -690,14 +688,14 @@ def cmd_stage(args: argparse.Namespace) -> int:
         args_diag = argparse.Namespace(report=str(report_path), prs="", repo=args.repo, json=False, isolate=False)
         cmd_diagnose(args_diag)
     if code != 0 and args.hold_culprits and _hold_culprits(args.repo, str(report_path), build["included"]):
-        _tell_workflow("next", "5")  # the next release has the others
+        _tell_workflow("retry", "true")  # the next release has the others
     if code == 0:
         _tell_workflow("deployed", "true")
     return 1 if code else 0
 
 
 def _tell_workflow(name: str, value: str) -> None:
-    """Set an output of the Deploy Staging workflow. `next` is in how many minutes it should look again."""
+    """Set an output of the Deploy Staging workflow."""
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write(f"{name}={value}\n")

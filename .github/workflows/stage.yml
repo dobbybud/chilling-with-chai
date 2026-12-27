@@ -5,8 +5,8 @@ name: Deploy Staging
 # `release_wait` in scripts/release_pipeline.py has the rules.
 #
 # collect-release.yml starts this after PRs change, and publish.yml after a release. When there is more
-# to do, `look-again` starts it later: Staging was busy, a PR was held, or PRs wait for a long review
-# to end. The timer is only a backup, because GitHub can start it late or skip it.
+# to do, `look-again` starts it after 5 minutes: Staging was busy or a PR was held. The timer is a backup and
+# ends reviews that take over 2 hours. GitHub can start it late or skip it.
 #
 # Google Cloud only accepts this file on `main`, and the account it signs in as can only change Staging.
 on:
@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       deployed: ${{ steps.deploy.outputs.deployed }}
-      next: ${{ steps.deploy.outputs.next }}
+      retry: ${{ steps.deploy.outputs.retry }}
     env:
       IMAGE_HOST: us-central1-docker.pkg.dev
     steps:
@@ -66,33 +66,33 @@ jobs:
           python3 scripts/release_pipeline.py stage "${ARGS[@]}" || code=$?
           if [[ "$code" == 3 ]]; then
             echo "::notice::Staging is busy. Nothing was deployed. It is tried again in 5 minutes."
-            echo "next=5" >> "$GITHUB_OUTPUT"
+            echo "retry=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           exit "$code"
 
   look-again:
     needs: stage
-    if: ${{ !cancelled() && needs.stage.outputs.next != '' }}
+    if: ${{ !cancelled() && needs.stage.outputs.retry == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write # starts collect-release.yml
     steps:
-      - name: Look again later
+      - name: Look again in 5 minutes
         env:
           GH_TOKEN: ${{ github.token }}
-          MINUTES: ${{ needs.stage.outputs.next }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/collect-release.yml/dispatches" -f ref=main -f "inputs[minutes]=$MINUTES"
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/collect-release.yml/dispatches" -f ref=main
 
   # Publish does nothing while Staging is being checked, so marks made just before are picked up here.
+  # They get the same 5-minute wait as other marks, so that PRs marked together go out together.
   publish-marked:
     needs: stage
     if: needs.stage.outputs.deployed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write # starts the Publish workflow
+      actions: write # starts publish-after-mark.yml
     steps:
       - name: Publish what Admin already marked
         env:
@@ -100,5 +100,5 @@ jobs:
         run: |
           marked="$(curl -fsS --max-time 20 https://chillinwithchai.fun/api/health | jq '.adminApprovals | length')"
           if [[ "$marked" -gt 0 ]]; then
-            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/dispatches" -f ref=main
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish-after-mark.yml/dispatches" -f ref=main
           fi
