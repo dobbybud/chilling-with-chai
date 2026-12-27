@@ -4,7 +4,7 @@ Thank you for contributing to **Chilling with Chai** (`sivaedupuganti/chilling-w
 
 Start by reading:
 - **[`docs/DESIGN.md`](./docs/DESIGN.md)** — architecture, invariants, and the New Game Blueprint
-- **[`docs/RELEASE_PROCESS.md`](./docs/RELEASE_PROCESS.md)** — the 4-gate validation & release pipeline
+- **[`docs/RELEASE_PROCESS.md`](./docs/RELEASE_PROCESS.md)** — how an issue becomes a live change
 - **[`AGENTS.md`](./AGENTS.md)** — workspace rules shared by human and AI contributors
 
 ---
@@ -90,5 +90,7 @@ New games must follow the **New Game Blueprint** in [`docs/DESIGN.md`](./docs/DE
 2. Fill out the PR template checklist (`.github/PULL_REQUEST_TEMPLATE.md`) and mark the PR ready for review. Drafts are not deployed.
 3. **What happens next:**
    - **Shared Staging:** Ready PRs from everyone are deployed together and all published games are checked. If yours is left out, a comment says why. A PR from outside the team waits until Team Masala has read each new commit, because its code runs there.
+   - **Validation:** An agent that did not write the change checks on Staging that it does what the issue asked for, and comments the result on your PR. If something is missing, push a fix to the same PR.
    - **Admin review:** Admin tries it on Staging and marks it for publishing or sends it back with feedback. Your PR stays open if it is sent back: push a fix and it is picked up again. New commits after approval need a new review.
-   - **Production:** The approved commit is tested next to the live site, switched live, and checked again. Only then does `main` move, and GitHub shows your PR as merged.
+   - **Production:** Publishing starts 5 minutes after Admin's last mark, so PRs marked together go out as one release. The new version is tested next to the live site, switched live, and checked again. Only then does `main` move, your issue closes, and GitHub shows your PR as merged. Nobody merges PRs by hand.
+   - **If a release fails:** The PRs in it get a comment and stay open. Admin has to mark them again.
