@@ -13,7 +13,7 @@ Authenticated endpoints read `Authorization: Bearer <session_token>`.
 | `GET` | `/api/arcade/games` | Public | — | Returns `{ games: [...], themes }` for published games sorted by `(featured desc, plays desc, title asc)` |
 | `GET` | `/api/arcade/game?id=<id>` | Public | — | Returns `{ game: liveConfig, version }` |
 | `GET` | `/api/arcade/custom-html?id=<id>&mode=live\|draft` | Public | — | Serves sandboxed `text/html` bundle with strict CSP; injects runtime error reporter when `mode=draft` |
-| `GET` | `/api/events?room=<CODE>&clientId=<ID>` | Public | — | Server-Sent Events stream pushing viewer-scoped room `state` snapshots + 15s `: ping` heartbeats |
+| `GET` | `/api/events?room=<CODE>&clientId=<ID>` | Public | — | Server-Sent Events stream pushing viewer-scoped room `state` snapshots + a `ping` message after 5s without one |
 | `POST` | `/api/action` | Public (optional Bearer for `previewDraft`) | 120 req / 60s per IP | Executes a real-time room action (see Section 2) |
 | `POST` | `/api/feature-request` | Public (optional Bearer) | 10 req / 60s per user/IP | Submits a kid-safe feature request `{ title, details, category?, contact?, gameId?, gameTitle? }` |
 

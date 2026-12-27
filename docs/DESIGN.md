@@ -95,6 +95,7 @@ All multiplayer state updates pass through `serialize_room_for_client(room, view
 
 - On **last player `leave_room`** with no remaining SSE subscribers, the room is immediately removed from memory and its snapshot is marked deleted.
 - `GET /api/health` counts `activeRooms` strictly as non-preview rooms with at least 1 player or 1 active SSE connection (empty ghost rooms are excluded).
+- An open stream sends a `ping` message after 5 seconds of silence (`SSE_PING_SECONDS`). When a phone hears nothing for 15 seconds (`STREAM_SILENT_MS` in `public/app.js`), its connection has died without an error, so it fetches the room again and opens a new stream.
 - On **`SIGTERM`**, the server flushes active room snapshots to `/data/rooms/<CODE>.json` and sends a `reconnect` SSE event so clients seamlessly hydrate on the new Green revision.
 - While it has rooms, each revision asks the site's own address every 2 seconds which revision is live. When traffic has moved to another one (a release or a rollback), it saves unsaved changes, drops the rooms from memory and sends the same `reconnect` event, so open games move within seconds instead of staying on the old revision.
 
