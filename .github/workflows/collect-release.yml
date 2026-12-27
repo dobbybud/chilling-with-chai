@@ -12,11 +12,7 @@ on:
   pull_request:
     branches: [main]
     types: [synchronize, ready_for_review, reopened, closed]
-  workflow_dispatch:
-    inputs:
-      minutes:
-        description: How long to wait
-        default: "5"
+  workflow_dispatch: # team.yml, and stage.yml when it has to try again
 
 permissions: {}
 
@@ -26,7 +22,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     # On the job, so that a draft or a fork does not stop a wait.
     concurrency:
       group: collect-release
@@ -35,9 +31,7 @@ jobs:
       actions: write # starts the Deploy Staging workflow
     steps:
       - name: Wait for more PRs
-        env:
-          MINUTES: ${{ inputs.minutes || '5' }}
-        run: sleep "${MINUTES}m"
+        run: sleep 300
       - name: Start Deploy Staging
         env:
           GH_TOKEN: ${{ github.token }}

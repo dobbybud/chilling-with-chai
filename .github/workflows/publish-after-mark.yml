@@ -11,7 +11,7 @@ name: Publish after a mark
 on:
   issues:
     types: [labeled]
-  workflow_dispatch: # publish.yml, when it has to try again
+  workflow_dispatch: # publish.yml, when it has to try again, and stage.yml, for marks made during a deploy
 
 permissions: {}
 

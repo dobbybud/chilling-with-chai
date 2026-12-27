@@ -528,7 +528,7 @@ class TestReleaseCutOff(FakeServicesCase):
     def test_a_new_pr_waits_for_the_next_release(self):
         self.assertIsNone(self.stage())
         self.assertIn("being reviewed: #9. Next release: #10.", self.out)
-        self.assertEqual(self.look_again, "next=30\n")
+        self.assertEqual(self.look_again, "")
         self.comment(9, "verified", SHA_A)  # now it waits for Admin
         self.assertIsNone(self.stage())
         self.assertEqual(self.stage("--now"), [9, 10])
@@ -584,6 +584,9 @@ class TestReleaseCutOff(FakeServicesCase):
         self.svc.check_runs[SHA_B] = [run("skipped", "3"), run("failure", "2"), run("success", "1")]
         self.assertEqual(self.stage(), [9])
         self.assertIn("tests fail", self.svc.comments[10][0]["body"])
+        for conclusion in ("timed_out", "startup_failure"):
+            self.svc.check_runs[SHA_B] = [run(conclusion, "2"), run("success", "1")]
+            self.assertEqual(self.stage(), [9])
         self.svc.check_runs[SHA_B] = [run("failure", "1"), run("success", "2"), run("failure", "3", app="other"), run(None, "")]
         self.assertEqual(self.stage(), [9, 10])
 
