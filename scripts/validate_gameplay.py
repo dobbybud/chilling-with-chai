@@ -219,7 +219,6 @@ class ValidationReport:
             "environment": str(self.health_before.get("environment") or ""),
             "gitRef": str(self.health_before.get("gitRef") or ""),
             "gitSha": str(self.health_before.get("gitSha") or ""),
-            "stagedPrNumbers": list(self.health_before.get("stagedPrNumbers") or []),
             "passed": self.passed_count,
             "failed": self.failed_count,
             "totalGames": len(game_list),

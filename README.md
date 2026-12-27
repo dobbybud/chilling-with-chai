@@ -83,7 +83,7 @@ See [`.env.example`](./.env.example) for the configuration template:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` (`8080` in Docker) | HTTP server listen port |
-| `ARCADE_DATA_DIR` | `./data` | Persistent directory for `arcade.json`, `starshot_verified.json`, `promotion_approval.json`, and `rooms/` snapshots |
+| `ARCADE_DATA_DIR` | `./data` | Persistent directory for `arcade.json`, `starshot_verified.json`, and `rooms/` snapshots |
 | `APP_ENV` | `production` | Runtime environment (`production` or `staging`; Staging redirects `/admin` to Production) |
 | `PRODUCTION_URL` | `https://chillinwithchai.fun` | Canonical Production URL (used by Admin & Staging redirects) |
 | `STAGING_URL` | `https://great-minds-staging-4tmq3f3fcq-uc.a.run.app` | Isolated Staging preview URL queried by Production `/admin#releases` |
@@ -133,6 +133,7 @@ Production hosts the single owner-only Admin dashboard (secured via Google Sign-
 
 - **📊 Analytics (`/admin#analytics`)**: Live active rooms, players, SSE connections, 30-day game activity trends, daily Arcade Hub ranking recalculation, and deployment capacity health.
 - **🚀 Releases & PRs (`/admin#releases`)**:
+  - **Versions**: Which version is on Staging and on Production, with a link to approve the newer one on GitHub.
   - **Issue Triage — Prioritized Fix Queue**: Confirm and label open player feedback issues (`P0`, `P1`, or `prioritized`) so the teams pick up only owner-approved work.
 
 ### Staging (`great-minds-staging`)
@@ -184,7 +185,7 @@ Players can open the **Help Me Improve** drawer from the top bar without leaving
 │   ├── game_logic.py           # Multi-template room state machine & viewer-scoped serialization
 │   ├── spell_fix.py            # Great Minds offline spell-check, US/UK & OOV typo grouping engine
 │   ├── room_persistence.py     # Per-room atomic JSON snapshots (/data/rooms/<CODE>.json) for handoff
-│   ├── store.py                # Atomic JSON persistence, analytics, promotion queue, daily ranking & seeding
+│   ├── store.py                # Atomic JSON persistence, analytics, daily ranking & seeding
 │   ├── github_feedback.py      # Direct GitHub Issues feedback, PR listing, issue priority labels & auto-upvoting
 │   ├── live_validator.py       # Optional Gemini live fact-checker with caching & offline fallback
 │   ├── security.py             # Shared-Wi-Fi rate limiter, abuse guard, kid-safe filter & origin checks

@@ -29,9 +29,6 @@ _KEYWORD_LINK_RE = re.compile(
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 
 
-_VERIFY_RE = re.compile(r"<!--\s*staging-(verified|hold):([0-9a-f]{40})\s*-->", re.I)
-
-
 def pr_association(raw: Dict[str, Any]) -> str:
     """How the PR's author relates to the repository.
 
@@ -42,33 +39,6 @@ def pr_association(raw: Dict[str, Any]) -> str:
     if (raw.get("user") or {}).get("login") == WORKFLOW_LOGIN and head and head == base:
         return "MEMBER"
     return str(raw.get("author_association") or "")
-
-
-def staging_marks(comment: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """The (verified or hold, commit) marks in a comment that somebody with write access or our workflow posted."""
-    body = str(comment.get("body") or "")
-    if str(comment.get("author_association") or "").upper() in WRITE_ASSOCIATIONS:
-        return [(kind.lower(), sha.lower()) for kind, sha in _VERIFY_RE.findall(body)]
-    if (comment.get("user") or {}).get("login") == WORKFLOW_LOGIN:
-        # Workflow comments can quote names and titles from a PR, so only a mark at the very start counts.
-        first = _VERIFY_RE.match(body)
-        return [(first[1].lower(), first[2].lower())] if first else []
-    return []
-
-
-def staging_verification(comments: Iterable[Dict[str, Any]], sha: str) -> Dict[str, str]:
-    """The newest agent result for exactly this commit: state `passed` or `failed`, or {} without one."""
-    for comment in reversed(list(comments)):
-        marks = {kind for kind, mark_sha in staging_marks(comment) if mark_sha == sha.lower()}
-        if marks:
-            body = str(comment.get("body") or "")
-            notes = re.sub(r"^\s*#+ .*\n", "", _HTML_COMMENT_RE.sub("", body).strip()).strip()
-            return {
-                "state": "failed" if "hold" in marks else "passed",
-                "notes": notes[:600],
-                "url": str(comment.get("html_url") or ""),
-            }
-    return {}
 
 
 def label_names(labels: Any) -> List[str]:

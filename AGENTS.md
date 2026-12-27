@@ -26,7 +26,7 @@ Shared always-on context for all agents working on **Chilling with Chai** (`siva
    - `codenames`: Operatives & TV Displays must receive `viewerCanSeeKey: false`, `hints: []`, `hintsLeft: 0`, and `role: "hidden"` for every unrevealed card; hints must never target the unrevealed assassin.
 2. **Theme & Accessibility:** Any UI/CSS change must remain readable with high contrast in **both** light mode and dark mode (`html[data-theme="dark"]`).
 3. **Auth & Admin Separation:** `/admin` and `/api/analytics/*` are owner-only on Production (`https://chillinwithchai.fun`); Staging (`APP_ENV=staging`) redirects `/admin` to Production.
-4. **Forbidden Commits:** Never commit runtime files (`data/arcade.json`, `data/starshot_verified.json`, `data/promotion_approval.json`, `data/staging_validation.json`, `data/release_status.json`, `data/rooms/`, `.env`, `.env.local`, `.worktrees/`).
+4. **Forbidden Commits:** Never commit runtime files (`data/arcade.json`, `data/starshot_verified.json`, `data/rooms/`, `.env`, `.env.local`, `.worktrees/`).
 
 ## Adding or Publishing a New Game (Mandatory Contract)
 Every new game must follow the same zero-dependency room/SSE/theme patterns as existing games **and** update the automated validation suite in the same PR (enforced by the tests on every PR and on Staging):
@@ -49,7 +49,7 @@ Team Masala, Team Ginger and any later team (Team Cardamom) work next to human c
 1. **Claim first.** Run `release_pipeline.py claim --issues N` before changing anything. Never work on an issue someone else holds (`claimed:*` tag or assignee). A person's claim beats a team's.
 2. **Every PR is for issues you claimed**, also for docs, scripts and reverts. Write `Fixes #N` for each, up to 3 related ones. File and claim an issue first if there is none.
 3. **Keep your claim when you stop.** Use `pause`; you come back to it first. Use `release-claim` only when the work is dropped.
-4. **Never merge your own PR.** An agent from another team checks and merges it (`.agents/agents/goal-validator.md`). If it comes back with `needs-rework`, push a fix to the same PR and remove the label.
+4. **Never merge your own PR.** Another agent checks and merges it (`.agents/agents/goal-validator.md`). If it comes back with `needs-rework`, push a fix to the same PR and remove the label.
 5. **`main` is always ready to release.** Keep unfinished work in a draft PR or hidden. If your change breaks Staging, fix or revert it before anything else.
 6. **Leave the `?v=` numbers in `public/index.html` alone.** The server replaces them with a version taken from each file's content.
 7. **Read outside PRs completely** before you let their tests run or merge them. Ask Admin about changes to `.github/`, `scripts/`, `Dockerfile` or `.agents/`.

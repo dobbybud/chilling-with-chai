@@ -28,10 +28,10 @@ flowchart LR
         Sec["server/security.py & auth.py<br/>Rate Limits, Kid-Safe Filter, OAuth"]
         Persist["server/room_persistence.py<br/>Per-Room Atomic Snapshots"]
         Store["server/store.py<br/>Catalog, Analytics, Queues"]
-        GH["server/github_feedback.py<br/>Issues, Labels, PR Rejection"]
+        GH["server/github_feedback.py<br/>Issues, Labels, PR Lists"]
     end
 
-    GCS[("GCS Bucket mounted at /data<br/>arcade.json · rooms/*.json<br/>promotion_approval.json<br/>staging_validation.json")]
+    GCS[("GCS Bucket mounted at /data<br/>arcade.json · rooms/*.json")]
 
     TV -- "POST /api/action + GET /api/events (SSE)" --> HTTP
     Phone -- "POST /api/action + GET /api/events (SSE)" --> HTTP
@@ -61,10 +61,10 @@ flowchart LR
 | `server/app.py` | HTTP router, REST APIs (`/api/health`, `/api/arcade/games`, `/api/action`, `/api/events` SSE, `/api/analytics/*`), background timer ticker, empty-room cleanup on last `leave_room`, and graceful `SIGTERM` room flush. |
 | `server/game_logic.py` | Pure multi-template room state machine (`Phases`: `lobby`, `writing`, `voting`, `reveal`, `scored`, `finished`) and viewer-scoped serialization (`serialize_room_for_client(room, viewer_id)`). |
 | `server/room_persistence.py` | Atomic per-room JSON snapshots (`/data/rooms/<CODE>.json`) enabling zero-downtime Blue/Green handoff with lazy room hydration on the new revision. |
-| `server/store.py` | Persistent `arcade.json` store, built-in game seeding (`_default_games()`), daily Arcade Hub ranking, analytics, `promotion_approval.json`, and `staging_validation.json`. |
+| `server/store.py` | Persistent `arcade.json` store, built-in game seeding (`_default_games()`), daily Arcade Hub ranking, and analytics. |
 | `server/auth.py` | Owner-only Google Sign-In verification and signed `HttpOnly` admin sessions. |
 | `server/security.py` | Shared-Wi-Fi rate limiting, abuse guards, kid-safe content filter, and origin validation. |
-| `server/github_feedback.py` | Player feedback issue creation/auto-upvoting, open PR listing, issue priority triage, and surgical per-PR rejection (`reject_release_prs`). |
+| `server/github_feedback.py` | Player feedback issue creation/auto-upvoting, PR listing, and issue priority triage. |
 | `server/spell_fix.py` | Offline spell-check, US/UK variant normalization, and OOV typo grouping for Great Minds & Shooting Stars. |
 | `server/live_validator.py` | Optional Gemini-backed live fact validation for Shooting Stars with persistent cache and deterministic offline fallback. |
 | `server/*_bank*.py`, `server/*_words.py`, `server/*_clues.py`, `server/prompts.py` | Curated game prompt, trivia, flag, melody, and Codenames word/clue banks. |

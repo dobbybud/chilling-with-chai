@@ -7733,7 +7733,7 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
 /* --- Issues & Releases Pipeline Redesign --- */
 .admin-env-strip {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: stretch;
   gap: 10px;
 }
@@ -7772,11 +7772,6 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
 .admin-env-card.is-active-stage {
   border-color: var(--primary-border);
   background: linear-gradient(180deg, var(--primary-soft) 0%, var(--surface) 75%);
-}
-
-.admin-env-card.is-queued {
-  border-color: rgba(13, 148, 136, 0.45);
-  background: linear-gradient(180deg, rgba(13, 148, 136, 0.08) 0%, var(--surface) 75%);
 }
 
 .admin-env-head {
@@ -7833,14 +7828,18 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
   line-height: 1.4;
 }
 
-.admin-env-sub a {
+.admin-env-sub a:not(.btn) {
   color: var(--primary);
   font-weight: 600;
   text-decoration: none;
 }
 
-.admin-env-sub a:hover {
+.admin-env-sub a:not(.btn):hover {
   text-decoration: underline;
+}
+
+.admin-env-ids summary {
+  cursor: pointer;
 }
 
 .admin-env-sub-actions {
@@ -8098,12 +8097,6 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
   border-color: var(--primary-border);
 }
 
-.admin-stepper.is-ready-ship .admin-step.is-current {
-  color: #047857;
-  background: #ecfdf5;
-  border-color: #a7f3d0;
-}
-
 .admin-rel-pr-line {
   display: flex;
   align-items: center;
@@ -8145,15 +8138,10 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
   text-decoration: underline;
 }
 
-.admin-pr-note,
 .admin-rel-also {
   font-size: 0.76rem;
   line-height: 1.4;
   white-space: normal;
-}
-
-.admin-pr-note {
-  color: #9a3412;
 }
 
 .admin-rel-also {
@@ -8185,10 +8173,6 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
 .admin-release-alert ul {
   margin: 6px 0 0;
   padding-left: 18px;
-}
-
-html[data-theme="dark"] .admin-pr-note {
-  color: #fdba74;
 }
 
 /* Pending Issues Triage List */
@@ -8274,7 +8258,6 @@ html[data-theme="dark"] .admin-safe-deploy-pill {
 }
 
 html[data-theme="dark"] .admin-step.is-done,
-html[data-theme="dark"] .admin-stepper.is-ready-ship .admin-step.is-current,
 html[data-theme="dark"] .admin-prio-opt.is-prio-active {
   background: rgba(16, 185, 129, 0.16);
   color: #6ee7b7;
@@ -8321,111 +8304,6 @@ html[data-theme="dark"] .admin-prio-pill.is-rework {
   background: rgba(245, 158, 11, 0.18);
   color: #fcd34d;
   border-color: rgba(245, 158, 11, 0.38);
-}
-
-.admin-btn-reject {
-  background: rgba(239, 68, 68, 0.08);
-  color: #b91c1c;
-  border: 1px solid rgba(239, 68, 68, 0.28);
-}
-
-.admin-btn-reject:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.16);
-  border-color: rgba(239, 68, 68, 0.45);
-}
-
-html[data-theme="dark"] .admin-btn-reject {
-  background: rgba(244, 63, 94, 0.14);
-  color: #fda4af;
-  border-color: rgba(244, 63, 94, 0.32);
-}
-
-html[data-theme="dark"] .admin-btn-reject:hover:not(:disabled) {
-  background: rgba(244, 63, 94, 0.24);
-  border-color: rgba(244, 63, 94, 0.5);
-}
-
-.admin-btn-reject-submit {
-  background: #dc2626;
-  color: #ffffff;
-  border: 1px solid #b91c1c;
-}
-
-.admin-btn-reject-submit:hover:not(:disabled) {
-  background: #b91c1c;
-}
-
-.admin-reject-modal-card {
-  max-width: 540px;
-}
-
-.admin-reject-context {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border);
-}
-
-.admin-reject-hint {
-  margin: 8px 0 0;
-  font-size: 0.82rem;
-  line-height: 1.45;
-  color: var(--text-muted);
-}
-
-.admin-env-validation-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 8px 0 4px;
-}
-
-.admin-rel-pr-checklist {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.admin-rel-pr-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  font-size: 0.84rem;
-  cursor: pointer;
-}
-
-.admin-rel-pr-check.is-selected {
-  border-color: rgba(220, 38, 38, 0.55);
-  background: rgba(220, 38, 38, 0.08);
-}
-
-.admin-rel-impact-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.admin-reject-textarea {
-  width: 100%;
-  min-height: 112px;
-  resize: vertical;
-  font-family: inherit;
-  line-height: 1.45;
-}
-
-.admin-reject-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 6px;
 }
 
 /* --- Admin Growth & Attribution Funnel --- */
