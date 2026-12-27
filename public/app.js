@@ -205,7 +205,7 @@ function renderView(root) {
     }
     stopBubbleGame();
     mpBubbleWord = "";
-    if (state.room.template === "starshot" && phase === "reveal") {
+    if (state.room.template === "starshot" && phase === "reveal" && !state.room.waitingForPlayers) {
       const ssKey = `${state.room.code}:${state.room.round}`;
       const existingCanvas = document.getElementById("starshot-canvas");
       if (existingCanvas && activeStarshotLaunch && activeStarshotKey === ssKey && activeStarshotLaunch.canvas === existingCanvas) {
@@ -232,6 +232,11 @@ function renderView(root) {
       return;
     }
     stopStarshotLaunch();
+    if (state.room.waitingForPlayers) {
+      root.innerHTML = renderWaitingForPlayers(state.room);
+      bindShareLinkEvents(state.room);
+      return;
+    }
     if (state.room.template === "codenames") {
       if (phase === "lobby") root.innerHTML = renderCodenamesLobby(state.room);
       else root.innerHTML = renderCodenamesPlay(state.room);
