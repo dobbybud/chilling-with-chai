@@ -303,6 +303,8 @@ subscribers: Dict[str, List[Tuple[str, "queue.Queue"]]] = {}
 sse_ip_counts: Dict[str, int] = {}
 SERVER_STARTED_AT = time.time()
 RECENT_PLAY_SECONDS = 15 * 60
+# Browsers replace a stream that was silent for STREAM_SILENT_MS (public/app.js), so keep this well below it.
+SSE_PING_SECONDS = 5
 is_draining = False
 
 
@@ -686,6 +688,22 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
     }
 
 
+def push_message(q: "queue.Queue", message: Dict) -> None:
+    """Queue a message for one browser. When its queue is full, drop the oldest message, never the newest.
+
+    Every state message holds the whole room, so a browser that fell behind only needs the last one.
+    """
+    while True:
+        try:
+            q.put_nowait(message)
+            return
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+
+
 def begin_graceful_drain() -> int:
     """Flush all active rooms to shared storage and instruct SSE clients to seamlessly reconnect."""
     global is_draining
@@ -695,10 +713,7 @@ def begin_graceful_drain() -> int:
         saved = room_snapshots.flush_dirty(snapshot_copy, force_all=True)
         for subs in list(subscribers.values()):
             for _cid, q in list(subs):
-                try:
-                    q.put_nowait({"type": "reconnect"})
-                except queue.Full:
-                    pass
+                push_message(q, {"type": "reconnect"})
     return saved
 
 
@@ -729,10 +744,7 @@ def hand_off_rooms() -> int:
         for code in moving:
             rooms.pop(code, None)
             for _cid, q in subscribers.get(code, []):
-                try:
-                    q.put_nowait({"type": "reconnect"})
-                except queue.Full:
-                    pass
+                push_message(q, {"type": "reconnect"})
     return len(moving)
 
 
@@ -828,10 +840,7 @@ def broadcast_room(room: Dict, event: Optional[str] = None, payload: Optional[Di
             "event": event,
             "payload": payload,
         }
-        try:
-            q.put_nowait(message)
-        except queue.Full:
-            pass
+        push_message(q, message)
 
 
 def ensure_room_host(room: Dict, leaving: str = "") -> None:
@@ -2114,13 +2123,14 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 while True:
                     try:
-                        msg = q.get(timeout=15)
+                        msg = q.get(timeout=SSE_PING_SECONDS)
                         self.wfile.write(f"data: {json.dumps(msg)}\n\n".encode("utf-8"))
                         self.wfile.flush()
                         if msg.get("type") == "reconnect":
                             break
                     except queue.Empty:
-                        self.wfile.write(b": ping\n\n")
+                        # A real message, because browsers hide ": comment" lines from the page.
+                        self.wfile.write(b'data: {"type": "ping"}\n\n')
                         self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass

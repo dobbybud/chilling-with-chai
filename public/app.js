@@ -273,6 +273,7 @@
     )}`;
     const es = new EventSource(url);
     state.eventSource = es;
+    streamHeardAt = Date.now();
 
     es.onopen = () => {
       if (state.eventSource === es) connectionBack();
@@ -284,6 +285,10 @@
       if (es.readyState === EventSource.CLOSED) retryResyncLater();
     };
     es.onmessage = (evt) => {
+      if (state.eventSource === es) {
+        streamHeardAt = Date.now();
+        if (connectionLostAt) connectionBack();
+      }
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === "reconnect") {
@@ -307,7 +312,10 @@
         if (msg.type === "state" && msg.room) {
           applyRoomState(msg.room, msg.event);
         }
-      } catch {}
+      } catch (err) {
+        // Goes into the player's bug report. Without it, a screen that failed to draw just looks stuck.
+        recordClientError(`Room update failed: ${err?.message || err}`);
+      }
     };
   }
 
@@ -316,7 +324,13 @@
   const SHOW_RECONNECT_AFTER_MS = 4000;
   // A stream can look open after the phone slept, so replace it after this long in the background.
   const STALE_AFTER_HIDDEN_MS = 5000;
+  // The first request can go out on a dead connection too, so give up on it sooner than on later ones.
+  const FIRST_RESYNC_TIMEOUT_MS = 4000;
   const RESYNC_TIMEOUT_MS = 8000;
+  // The server sends something at least every 5 seconds (SSE_PING_SECONDS). When a phone changes network,
+  // its stream can go silent without an error, so replace a stream that was silent for this long.
+  const STREAM_SILENT_MS = 15000;
+  let streamHeardAt = 0;
   let connectionLostAt = 0;
   let resyncAttempt = 0;
   let resyncFailures = 0;
@@ -357,7 +371,7 @@
     clearTimeout(resyncTimer);
     const attempt = ++resyncAttempt;
     const abort = new AbortController();
-    const timeout = setTimeout(() => abort.abort(), RESYNC_TIMEOUT_MS);
+    const timeout = setTimeout(() => abort.abort(), resyncFailures ? RESYNC_TIMEOUT_MS : FIRST_RESYNC_TIMEOUT_MS);
     let data = null;
     try {
       const res = await apiFetch("/api/action", {
@@ -382,6 +396,13 @@
     }
     applyRoomState(data.room, null);
     connectSSE();
+  }
+
+  function checkStream() {
+    if (!state.room || !state.eventSource || document.visibilityState !== "visible") return;
+    if (Date.now() - streamHeardAt < STREAM_SILENT_MS) return;
+    streamHeardAt = Date.now(); // give this attempt time before the next one
+    resyncRoom();
   }
 
   function onVisibilityChange() {
@@ -4900,6 +4921,7 @@
 
     document.getElementById("btn-reconnect")?.addEventListener("click", resyncRoom);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    setInterval(checkStream, 2000);
     window.addEventListener("offline", connectionLost);
     window.addEventListener("online", () => {
       if (state.room) resyncRoom();
