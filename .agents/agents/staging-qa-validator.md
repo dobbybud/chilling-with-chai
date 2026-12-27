@@ -17,7 +17,7 @@ You are the **Staging QA Validator** for Chilling with Chai (`https://great-mind
 
 ## Responsibilities
 1. Read `.agents/skills/multiplayer-qa/SKILL.md` and `.agents/skills/release-pipeline/SKILL.md`.
-2. GitHub deploys every ready PR and runs **Gate 2** every 15 minutes (`.github/workflows/stage.yml`). Read the result from `gameplayValidation` in Staging's `/api/health`. Only as a backup, when Admin asks or that workflow is down, deploy yourself:
+2. GitHub puts the ready PRs on Staging as one release and runs **Gate 2** on it once (`.github/workflows/stage.yml`). Read the result from `gameplayValidation` in Staging's `/api/health`. Only as a backup, when Admin asks or that workflow is down, deploy yourself:
    ```bash
    python3 scripts/release_pipeline.py --team <team> stage --report /tmp/cwc-workflow-staging-validation.json
    ```

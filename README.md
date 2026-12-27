@@ -106,8 +106,8 @@ See [`.env.example`](./.env.example) for the configuration template:
 ## How a Change Goes Live
 
 1. **Prioritize.** The owner prioritizes an issue in the [admin view](https://chillinwithchai.fun/admin#releases).
-2. **Build.** A team or contributor claims it and opens a PR with `Fixes #N`.
-3. **Staging.** GitHub puts all ready PRs on the shared [Staging site](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) together and plays through every published game.
+2. **Build.** A team or contributor claims it and opens a PR with `Fixes #N`. Every push runs the quick tests.
+3. **Release.** GitHub collects the ready PRs of all teams into one release, puts it on the shared [Staging site](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) and plays through every published game once. The release then stays as it is while it is reviewed. Later PRs join the next one.
 4. **Validate.** An agent that did not write the change checks on Staging that it does what the issue asked for.
 5. **Mark.** The owner tries it on Staging and clicks **Mark Publish** or **Reject**.
 6. **Publish.** 5 minutes after the last mark, GitHub tests the marked PRs together, checks the new version without players, switches the live site to it, and checks again. If a check fails after the switch, the previous version comes back.
@@ -117,8 +117,9 @@ Steps 1 and 5 are the owner's. Nobody merges PRs or pushes to `main` by hand, so
 
 | Workflow | What it does | Starts |
 | --- | --- | --- |
-| [`stage.yml`](./.github/workflows/stage.yml) | Deploys every ready PR to Staging and checks all games | When a PR is opened or updated, after each release, on a backup timer, or by hand |
-| [`stage-after-update.yml`](./.github/workflows/stage-after-update.yml) | Waits 2 minutes after the last update to a PR, then starts Deploy Staging | On new commits, or when a draft becomes ready |
+| [`tests.yml`](./.github/workflows/tests.yml) | Runs the unit tests and plays every game on a local server | On every push |
+| [`collect-release.yml`](./.github/workflows/collect-release.yml) | Waits until no PR was opened or updated for 5 minutes, then starts Deploy Staging | When a PR is opened, updated or sent back |
+| [`stage.yml`](./.github/workflows/stage.yml) | Puts the next release on Staging and checks all games, unless a release is still being reviewed | After PRs are collected, after each release, on a backup timer, or by hand |
 | [`publish-after-mark.yml`](./.github/workflows/publish-after-mark.yml) | Waits 5 minutes after the last mark, then starts Publish | When the owner marks a PR |
 | [`publish.yml`](./.github/workflows/publish.yml) | Publishes what the owner marked, and nothing else | After a mark, on a backup timer, or by hand |
 | [`claim.yml`](./.github/workflows/claim.yml) | Handles `/claim` and `/unclaim` comments on issues | On a comment |
