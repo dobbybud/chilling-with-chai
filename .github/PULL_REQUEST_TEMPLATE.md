@@ -11,7 +11,7 @@ Fixes #
 - [ ] New game (follow the New Game Blueprint in `docs/DESIGN.md`)
 - [ ] Docs / release pipeline / tests
 
-## Pre-PR Checklist (Gate 1)
+## Pre-PR Checklist
 - [ ] I claimed every issue linked above
 - [ ] Zero backend third-party dependencies (Python 3 stdlib only) & zero frontend build step
 - [ ] No runtime files committed (`data/*.json`, `data/rooms/`, `.env`, `.worktrees/`)
@@ -27,5 +27,4 @@ Fixes #
 - [ ] Seeded in `server/store.py` (`_default_games()`, `maxPlayers >= 40`)
 - [ ] End-to-end multiplayer validator registered in `scripts/validate_gameplay.py` (`GAME_VALIDATORS`)
 - [ ] Added to `PUBLISHED_EXPECTED_GAMES` (if published) and `CORE_STATIC_ASSETS` (if adding `public/*.js`)
-- [ ] File signatures added to `GAME_FILE_SIGNATURES` in `scripts/release_pipeline.py`
 - [ ] `python3 -m unittest tests/test_release_pipeline.py -v` passes

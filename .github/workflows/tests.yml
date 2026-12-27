@@ -1,27 +1,25 @@
 name: Tests
 
-# The quick checks for every push to this repository. PRs from forks are tested on the combined build.
-# Deploy Staging leaves out a PR whose `tests` job failed.
-# The checks on the real site run once per release, on Staging.
+# Runs on every PR. `main` only accepts a PR when this passes on top of the latest `main`.
+# PRs from forks run here without any secrets.
 on:
-  push:
-    branches-ignore: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  tests:
+  tests: # the rule that protects `main` requires this name
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Unit tests
         run: python3 -m unittest discover -s tests

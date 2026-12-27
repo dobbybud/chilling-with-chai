@@ -1,11 +1,8 @@
 import os
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from server.github_feedback import PUBLISH_SOON_LABEL, GitHubFeedbackService
-
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "publish-after-mark.yml"
 
 
 class TestPublishAfterMark(unittest.TestCase):
@@ -37,14 +34,6 @@ class TestPublishAfterMark(unittest.TestCase):
         self.assertFalse(self._start(403)[0])
         self.assertEqual(self._start(200, token=""), (False, []))
         self.assertEqual(self._start(200, linked=0), (False, []))
-
-    def test_workflow_waits_for_this_label_and_never_runs_pr_code(self):
-        text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn(f"github.event.label.name == '{PUBLISH_SOON_LABEL}'", text)
-        self.assertIn("sleep 300", text)
-        self.assertIn("cancel-in-progress: true", text)
-        self.assertNotIn("actions/checkout", text)
-        self.assertIn("\non:\n  issues:\n    types: [labeled]\n", text)
 
 
 if __name__ == "__main__":

@@ -1,104 +1,48 @@
 name: Deploy Staging
 
-# Puts the next release on Staging: every ready PR, together, with one run of all checks.
-# While agents and Admin review a release it does not change, and new PRs wait for the next one.
-# `release_wait` in scripts/release_pipeline.py has the rules.
-#
-# collect-release.yml starts this after PRs change, and publish.yml after a release. When there is more
-# to do, `look-again` starts it after 5 minutes: Staging was busy or a PR was held. The timer is a backup and
-# ends reviews that take over 2 hours. GitHub can start it late or skip it.
+# Every change to `main` goes to Staging, and every game is played there. A version that passes is
+# offered to the owner for Production (publish.yml).
 #
 # Google Cloud only accepts this file on `main`, and the account it signs in as can only change Staging.
 on:
-  schedule:
-    - cron: "0,15,30,45 * * * *"
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      now:
-        description: Add the waiting PRs now, even though the release on Staging is being reviewed
-        type: boolean
-        default: false
 
-permissions:
-  checks: read # leaves out PRs whose tests failed
-  contents: read
-  id-token: write # signs in to Google Cloud without a stored key
-  issues: write # tells authors why a PR was left out
-  pull-requests: write
+permissions: {}
 
 concurrency:
-  group: staging
+  group: staging # one at a time; while one runs, only the newest version waits
 
 jobs:
   stage:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    outputs:
-      deployed: ${{ steps.deploy.outputs.deployed }}
-      retry: ${{ steps.deploy.outputs.retry }}
-    env:
-      IMAGE_HOST: us-central1-docker.pkg.dev
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # signs in to Google Cloud without a stored key
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           project_id: great-minds-party-8472
           workload_identity_provider: projects/357576762111/locations/global/workloadIdentityPools/github/providers/stage-workflow
           service_account: staging-deployer@great-minds-party-8472.iam.gserviceaccount.com
-      - name: Deploy
-        id: deploy
-        env:
-          NOW: ${{ inputs.now }}
-          CWC_TEAM: github
-          GH_TOKEN: ${{ github.token }}
-          STAGING_IMAGE: ${{ env.IMAGE_HOST }}/great-minds-party-8472/staging/chilling-with-chai
+      - name: Deploy and play every game
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          gcloud auth configure-docker "$IMAGE_HOST" --quiet
-          ARGS=(--hold-culprits)
-          if [[ "$NOW" == "true" ]]; then ARGS+=(--now); fi
-          code=0
-          python3 scripts/release_pipeline.py stage "${ARGS[@]}" || code=$?
-          if [[ "$code" == 3 ]]; then
-            echo "::notice::Staging is busy. Nothing was deployed. It is tried again in 5 minutes."
-            echo "retry=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          exit "$code"
+          gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+          ./scripts/deploy_staging.sh
 
-  look-again:
+  ask-for-approval:
     needs: stage
-    if: ${{ !cancelled() && needs.stage.outputs.retry == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write # starts collect-release.yml
+      actions: write # starts publish.yml, which waits for the owner
     steps:
-      - name: Look again in 5 minutes
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/collect-release.yml/dispatches" -f ref=main
-
-  # Publish does nothing while Staging is being checked, so marks made just before are picked up here.
-  # They get the same 5-minute wait as other marks, so that PRs marked together go out together.
-  publish-marked:
-    needs: stage
-    if: needs.stage.outputs.deployed == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write # starts publish-after-mark.yml
-    steps:
-      - name: Publish what Admin already marked
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          marked="$(curl -fsS --max-time 20 https://chillinwithchai.fun/api/health | jq '.adminApprovals | length')"
-          if [[ "$marked" -gt 0 ]]; then
-            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish-after-mark.yml/dispatches" -f ref=main
-          fi
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/dispatches" -f ref=main -f "inputs[version]=$GITHUB_SHA"

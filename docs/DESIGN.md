@@ -109,8 +109,7 @@ Every new game must follow the exact same patterns and ship with automated multi
 3. **Privacy (`serialize_room_for_client`):** Strip secret answers, roles, tiers, or host-only media per `viewer_id`.
 4. **Persistence (`server/room_persistence.py`):** Keep room state JSON-serializable (or add explicit roundtrip logic like Starshot) for Blue/Green handoff.
 5. **UI (`public/`):** Pure vanilla HTML/CSS/JS with TV/Host + Phone views and light + dark contrast (`html[data-theme="dark"]`). **No 1-phone Pass-and-Play mode.**
-6. **Mandatory Validation & Release Wiring** (enforced by Gate 1 unit tests and Gate 2 live discovery):
+6. **Mandatory Validation & Release Wiring** (enforced by the tests on every PR and on Staging):
    - Add an end-to-end `RoomSession` validator to `GAME_VALIDATORS` in `scripts/validate_gameplay.py` covering setup, SSE sync, `403` host guards, viewer-scoped privacy, scoring, win condition, `reset_game`, and clean `leave_room` teardown.
    - If published, add its ID to `PUBLISHED_EXPECTED_GAMES` (and any new `public/<game>.js` to `CORE_STATIC_ASSETS`) in `scripts/validate_gameplay.py`.
-   - Register its source files in `GAME_FILE_SIGNATURES` inside `scripts/release_pipeline.py` so automated Staging blame attribution works.
-   - Add focused unit tests in `tests/` and confirm `tests/test_release_pipeline.py` passes (`test_all_builtin_games_have_multiplayer_validator_and_blame_signatures`).
+   - Add focused unit tests in `tests/` and confirm `tests/test_release_pipeline.py` passes (`test_all_builtin_games_have_a_multiplayer_validator`).

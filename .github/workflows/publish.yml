@@ -1,108 +1,60 @@
 name: Publish
+run-name: Publish ${{ inputs.version }}
 
-# Publishes the commits Admin marked in the admin view. Does nothing when none are marked.
+# Releases one version of `main` that passed on Staging, after the owner approves it.
+# stage.yml starts this. To go back to an older version, run it by hand with that commit.
 #
-# Google Cloud only accepts this file on `main`, and its account can only release Production.
-# The key that moves `main` is kept in the `production` environment, which only `main` can use.
+# The approval is the required reviewer of the `production` environment. Google Cloud only accepts
+# this file on `main`, and only from a job in that environment, so the approval cannot be skipped.
 on:
-  schedule:
-    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+    inputs:
+      version:
+        description: Full commit id on main that passed on Staging
+        required: true
 
 permissions: {}
 
-concurrency:
-  group: publish
-
 jobs:
-  test:
+  request:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     permissions:
+      actions: write # cancels older requests
       contents: read
-      issues: read
-      pull-requests: read
-    outputs:
-      tree: ${{ steps.test.outputs.tree }}
-      passed: ${{ steps.test.outputs.passed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Test what is marked for publishing
-        id: test
+      - name: Check the version and show what it changes
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_IN_CONTAINER: "true" # code from PRs never runs next to the token
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python3 scripts/release_pipeline.py test-release --output "$GITHUB_OUTPUT"
+          VERSION: ${{ inputs.version }}
+        run: ./scripts/request_approval.sh
 
   publish:
-    needs: test
-    outputs:
-      retry: ${{ steps.publish.outputs.retry }}
-    if: needs.test.outputs.tree != ''
+    needs: request
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment: production
+    timeout-minutes: 40
+    environment:
+      name: production
+      url: https://chillinwithchai.fun
+    concurrency:
+      group: production
     permissions:
-      contents: write # deletes published fix/ branches
+      contents: read
       id-token: write # signs in to Google Cloud without a stored key
-      issues: write
-      pull-requests: write
-      actions: write # starts the Staging refresh
-    env:
-      IMAGE_HOST: us-central1-docker.pkg.dev
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
-          ssh-key: ${{ secrets.MAIN_DEPLOY_KEY }}
+          ref: ${{ inputs.version }}
+          persist-credentials: false
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           project_id: great-minds-party-8472
           workload_identity_provider: projects/357576762111/locations/global/workloadIdentityPools/github-publish/providers/publish-workflow
           service_account: production-publisher@great-minds-party-8472.iam.gserviceaccount.com
-      - name: Publish
-        id: publish
-        env:
-          CWC_TEAM: github
-          GH_TOKEN: ${{ github.token }}
-          PRODUCTION_IMAGE: ${{ env.IMAGE_HOST }}/great-minds-party-8472/production/chilling-with-chai
-          TREE: ${{ needs.test.outputs.tree }}
-          PASSED: ${{ needs.test.outputs.passed }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          gcloud auth configure-docker "$IMAGE_HOST" --quiet
-          ARGS=(--wait --no-stage --tested-tree "$TREE")
-          if [[ "$PASSED" == "false" ]]; then ARGS+=(--tests-failed); fi
-          code=0
-          python3 scripts/release_pipeline.py promote "${ARGS[@]}" || code=$?
-          if [[ "$code" == 3 ]]; then
-            echo "::notice::Nothing was published this time. It is tried again in 5 minutes."
-            echo "retry=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          exit "$code"
-      - name: Refresh Staging
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/stage.yml/dispatches" -f ref=main
-
-  try-again:
-    needs: publish
-    if: needs.publish.outputs.retry == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write # starts publish-after-mark.yml
-    steps:
-      - name: Try again in 5 minutes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish-after-mark.yml/dispatches" -f ref=main
+      - name: Release
+        run: ./scripts/deploy_blue_green.sh

@@ -37,7 +37,7 @@ Open `http://localhost:3000` (or the LAN URL printed in your terminal to test on
 ## Finding Work & Branching
 
 1. **Issue selection:** Look for open issues labeled `P0`, `P1`, `urgent`, `priority:high`, `prioritized`, or `needs-rework` (avoid issues labeled `needs-human`, which are paused for owner review).
-2. **Read all comments first:** Issues labeled `needs-rework` include exact feedback from Staging review — every comment is a mandatory requirement.
+2. **Read all comments first:** Issues labeled `needs-rework` were sent back with exact feedback — every comment is a mandatory requirement.
 3. **Claim it before you start:** Comment `/claim` on the issue. It gets a `claimed:<your-name>` tag, and nobody else will work on it. You can hold 2 at a time. Comment `/unclaim` to give one back. Issues that already have a `claimed:` tag or an assignee are taken.
 4. **Create an independent branch from `origin/main`:**
    ```bash
@@ -49,7 +49,7 @@ Open `http://localhost:3000` (or the LAN URL printed in your terminal to test on
 
 ---
 
-## Mandatory Local Checks (Gate 1)
+## Mandatory Local Checks
 
 Before opening or updating a PR, run all three checks:
 
@@ -77,8 +77,7 @@ New games must follow the **New Game Blueprint** in [`docs/DESIGN.md`](./docs/DE
 2. Follow `Phases`, host-only `403` guards, `serialize_room_for_client` viewer-scoped privacy, and JSON-serializable room snapshots (`server/room_persistence.py`).
 3. Support TV/Host + Phone layouts in light & dark mode (no 1-phone Pass-and-Play).
 4. Add an end-to-end validator in `scripts/validate_gameplay.py` (`GAME_VALIDATORS`, plus `PUBLISHED_EXPECTED_GAMES` if published and `CORE_STATIC_ASSETS` if adding a new `public/*.js`).
-5. Register the game's source files in `GAME_FILE_SIGNATURES` inside `scripts/release_pipeline.py`.
-6. Add focused unit tests in `tests/`.
+5. Add focused unit tests in `tests/`.
 
 `scripts/validate_gameplay.py` dynamically discovers all published games from `/api/arcade/games` and **fails loudly** if a validator is missing.
 
@@ -87,10 +86,8 @@ New games must follow the **New Game Blueprint** in [`docs/DESIGN.md`](./docs/DE
 ## Opening a Pull Request
 
 1. Every PR must be for an issue **you claimed**, including docs and script changes. Write `Fixes #<NUMBER>` in the description for each issue it fixes. Related issues can share a PR (up to 3). If there is no issue yet, open one and claim it.
-2. Fill out the PR template checklist (`.github/PULL_REQUEST_TEMPLATE.md`) and mark the PR ready for review. Drafts are not deployed.
+2. Fill out the PR template checklist (`.github/PULL_REQUEST_TEMPLATE.md`) and mark the PR ready for review. Drafts are not merged.
 3. **What happens next:**
-   - **Shared Staging:** Ready PRs from everyone go to Staging together as one release, and all published games are checked. While a release is reviewed, new PRs wait for the next one. If yours is left out, a comment says why. A PR from outside the team waits until Team Masala has read each new commit, because its code runs there.
-   - **Validation:** An agent that did not write the change checks on Staging that it does what the issue asked for, and comments the result on your PR. If something is missing, push a fix to the same PR.
-   - **Admin review:** Admin tries it on Staging and marks it for publishing or sends it back with feedback. Your PR stays open if it is sent back: push a fix and it is picked up again. New commits after approval need a new review.
-   - **Production:** Publishing starts 5 minutes after Admin's last mark, so PRs marked together go out as one release. The new version is tested next to the live site, switched live, and checked again. Only then does `main` move, your issue closes, and GitHub shows your PR as merged. Nobody merges PRs by hand.
-   - **If a release fails:** The PRs in it get a comment and stay open. Admin has to mark them again.
+   - **Tests:** GitHub runs the unit tests and plays every game. For your first PR, somebody from the team reads it before the tests start.
+   - **Check and merge:** Somebody who did not write the change tries it, comments the result and merges it. If something is missing, push a fix to the same PR. If GitHub says the branch is behind `main`, click **Update branch**.
+   - **Staging and Production:** `main` goes to Staging by itself, and every game is played there. After Admin approves that version, it goes live.
