@@ -4,7 +4,7 @@ How a change goes from an issue to the live site, with several teams working at 
 
 1. **Claim.** Admin prioritizes issues in the [admin view](https://chillinwithchai.fun/admin#releases). A team or contributor claims one, so nobody else works on it.
 2. **PR.** It says `Fixes #N` for each issue it fixes. GitHub runs the unit tests and plays every game (`tests.yml`).
-3. **Check and merge.** An agent from another team runs the PR's version, confirms that it does what the issue asked for, writes down what it tried, and merges it.
+3. **Check and merge.** Another agent, never the one that wrote it, runs the PR's version, confirms that it does what the issue asked for, writes down what it tried, and merges it.
 4. **Staging.** Every change to `main` goes to [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) by itself, and every game is played there (`stage.yml`).
 5. **Approval.** GitHub asks Admin to approve that version, and lists what is new in it. Admin tries it on Staging, then approves or rejects it on GitHub or in the GitHub mobile app.
 6. **Production.** The build that passed on Staging goes live (`publish.yml`).

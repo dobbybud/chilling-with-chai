@@ -15,7 +15,7 @@ Start by reading:
 - **Zero frontend build step:** Vanilla HTML, CSS, and JS in `public/`. Do not introduce npm, bundlers, or transpilers.
 - **No 1-phone Pass-and-Play modes:** Every game uses separate phones/devices per player (plus an optional shared TV/Host screen).
 - **Both themes:** All UI/CSS changes must have high contrast in both light mode and dark mode (`html[data-theme="dark"]`).
-- **No runtime files in git:** Never commit `data/arcade.json`, `data/starshot_verified.json`, `data/promotion_approval.json`, `data/staging_validation.json`, `data/release_status.json`, `data/rooms/`, `.env`, `.env.local`, or `.worktrees/`.
+- **No runtime files in git:** Never commit `data/arcade.json`, `data/starshot_verified.json`, `data/rooms/`, `.env`, `.env.local`, or `.worktrees/`.
 
 ---
 

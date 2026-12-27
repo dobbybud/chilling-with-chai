@@ -12,7 +12,7 @@
     rangeDays: 14, // 14 | 30
     growthRange: 30, // 7 | 30
     activeTab: "", // "analytics" | "releases" (driven by top-level menu)
-    pipelineFilter: "all", // all | publish | staging | pr | prioritized
+    pipelineFilter: "all", // all | pr | claimed | prioritized
     newKindFilter: "all", // all | bug | feature
     olderKindFilter: "all", // all | bug | feature
     olderExpanded: false,
@@ -23,10 +23,6 @@
     refreshTimer: null,
     gsiLoading: false,
     mounted: false,
-    rejectPr: null, // { prNumber, issueNumber, title, branch }
-    rejectFeedback: "",
-    rejectError: "",
-    releaseRejectModal: null, // { selectedPrs: number[], feedback: string, error: string }
   };
 
   let adminToastTimer = null;
@@ -127,8 +123,6 @@
         adminState.mounted &&
         adminState.config?.authenticated &&
         !adminState.busyKey &&
-        !adminState.rejectPr &&
-        !adminState.releaseRejectModal &&
         document.visibilityState !== "hidden"
       ) {
         fetchOverview({ silent: true });
@@ -584,7 +578,6 @@
     const s = d.summary || {};
     const lim = d.limits || {};
     const dep = d.deployment || {};
-    const promo = dep.promotion || {};
     const liveRooms = d.liveRooms || [];
     const games = sortGames(d.games || []);
     const fb = d.feedback || {};
@@ -594,24 +587,13 @@
     const gitRef = dep.gitRef || h.gitRef || "";
     const gitSha = dep.gitSha || h.gitSha || "";
     const shortSha = gitSha ? gitSha.slice(0, 7) : "";
-    const prNumber = dep.prNumber || h.prNumber || "";
-    const stagedPrNumbers = Array.isArray(dep.stagedPrNumbers) ? dep.stagedPrNumbers : [];
     const openPrs = Array.isArray(dep.openPrs) ? dep.openPrs : [];
     const mergedPrs = Array.isArray(dep.mergedPrs) ? dep.mergedPrs : [];
     const openIssues = Array.isArray(fb.issues) ? fb.issues : Array.isArray(fb.recent) ? fb.recent : [];
     const closedIssues = Array.isArray(fb.closedIssues) ? fb.closedIssues : [];
-    const approvedPrNumbers = Array.isArray(h.promotionPrNumbers) ? h.promotionPrNumbers : [];
-    const prUrl = prNumber ? `https://github.com/sivaedupuganti/chilling-with-chai/pull/${encodeURIComponent(prNumber)}` : "";
-    const isPendingProd = Boolean(h.promotionPending) && approvedPrNumbers.length > 0;
-    const promoTimeStr = promo.approvedAt ? new Date(promo.approvedAt).toLocaleString() : "";
-    const stagingRev = dep.stagingRevision || "";
-    const stagedOpenPrs = openPrs.filter((p) => p.onStaging);
-    const allStagedApproved =
-      stagedOpenPrs.length > 0 && stagedOpenPrs.every((p) => p.approved);
-    const approvedSummaryLabel =
-      approvedPrNumbers.length > 0
-        ? approvedPrNumbers.map((n) => `#${n}`).join(", ")
-        : "";
+    // "1a2b3c4" on one side can be the full commit id on the other.
+    const sameVersion = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a));
+    const stagingSha = dep.stagingGitSha || "";
 
     if (!adminState.activeTab) {
       const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
@@ -674,15 +656,12 @@
     const orphanPrs = openPrs.filter((pr) => !rowByPrNum.has(Number(pr.number)));
 
     const stageOf = (row) => {
-      if (row.pr?.publishing) return "publishing";
-      if (row.pr?.approved) return "publish";
-      if (row.pr?.onStaging) return "staging";
       if (row.pr) return "pr";
       if (row.issue?.claim?.owner) return "claimed";
       return "prioritized";
     };
 
-    const stageRank = { publishing: 0, publish: 1, staging: 2, pr: 3, claimed: 4, prioritized: 5 };
+    const stageRank = { pr: 0, claimed: 1, prioritized: 2 };
     const priorityRank = (issue) => {
       if (!issue) return 99;
       const p = String(issue.priority || "").toUpperCase();
@@ -734,10 +713,7 @@
 
     const stageCounts = {
       all: pipelineRows.length,
-      publishing: pipelineRows.filter((r) => r.stage === "publishing").length,
       claimed: pipelineRows.filter((r) => r.stage === "claimed").length,
-      publish: pipelineRows.filter((r) => r.stage === "publish").length,
-      staging: pipelineRows.filter((r) => r.stage === "staging").length,
       pr: pipelineRows.filter((r) => r.stage === "pr").length,
       prioritized: pipelineRows.filter((r) => r.stage === "prioritized").length,
     };
@@ -837,14 +813,10 @@
         { idx: 1, key: "prioritized", label: "Prioritized" },
         { idx: 2, key: "claimed", label: "Claimed" },
         { idx: 3, key: "pr", label: "PR" },
-        { idx: 4, key: "staging", label: "Staging" },
-        stage === "publishing"
-          ? { idx: 5, key: "publishing", label: "Publishing" }
-          : { idx: 5, key: "publish", label: "Approved" },
       ];
       const stepIdx = steps.find((st) => st.key === stage)?.idx || 1;
       return `
-        <div class="admin-stepper ${stage === "publish" || stage === "publishing" ? "is-ready-ship" : ""}" aria-label="Release stage: ${esc(steps[stepIdx - 1].label)}">
+        <div class="admin-stepper" aria-label="Stage: ${esc(steps[stepIdx - 1].label)}">
           ${steps
             .map(
               (st, idx) => `
@@ -859,53 +831,10 @@
       `;
     };
 
-    const release = dep.release || {};
-    const checksPassed = dep.stagingChecks === "passed";
-    const checksFailed = dep.stagingChecks === "failed";
-    const canValidate = (p) => checksPassed && p.verification?.state === "passed" && !p.stagingOutdated;
-    const readyPrs = stagedOpenPrs.filter((p) => canValidate(p) && !p.approved);
-    const unapprovedStagedCount = readyPrs.length;
-    // They wait until the release on Staging is reviewed, so it does not change under Admin.
-    const nextReleasePrs = openPrs.filter((p) => !p.draft && !p.skippedReason && !p.claimProblems?.length && (!p.onStaging || p.stagingOutdated));
-
     const renderClaimChip = (issue) => {
       const claim = issue?.claim || {};
       if (!claim.owner) return "";
       return `<span class="admin-meta-chip" title="Who is working on this issue">🙋 ${esc(claim.label || claim.owner)}${claim.paused ? " · paused" : ""}</span>`;
-    };
-
-    const SKIP_LABELS = {
-      conflict: "Left out of Staging: conflicts with another PR",
-      claim: "Left out of Staging: issue not claimed by its author",
-      outside: "From outside the project. Team Masala checks the code before Staging",
-      hold: "Left out of Staging: this commit failed a check",
-      tests: "Left out of Staging: its tests fail on GitHub",
-      label: "Left out of Staging by its label",
-      draft: "Draft, not deployed to Staging",
-      base: "Left out of Staging: does not target main",
-    };
-
-    const renderPrNotes = (pr) => {
-      if (!pr) return "";
-      const notes = [];
-      if (pr.approvalStale) notes.push("New commits since you approved it. Please review again");
-      else if (pr.stagingOutdated) notes.push("New commits join the next release");
-      if (pr.skippedReason) notes.push(SKIP_LABELS[pr.skippedReason] || "Left out of Staging");
-      (pr.claimProblems || []).forEach((p) => notes.push(`Not deployed: ${p}`));
-      return notes.map((n) => `<div class="admin-pr-note">⚠️ ${esc(n)}</div>`).join("");
-    };
-
-    const renderReleaseStatus = () => {
-      if (release.paused) {
-        return `<div class="admin-release-alert" role="alert">
-          <div><strong>⏸ Publishing is paused.</strong> ${esc(release.message || "The last release failed.")}</div>
-          <button type="button" class="btn btn-ghost btn-xs" data-admin-resume-publish="true" ${isPromoBusy ? "disabled" : ""}>Resume publishing</button>
-        </div>`;
-      }
-      if (release.state === "failed") {
-        return `<div class="admin-release-alert" role="status"><div><strong>Last release failed.</strong> ${esc(release.message)}</div></div>`;
-      }
-      return "";
     };
 
     const renderOrphanPrs = () =>
@@ -914,7 +843,7 @@
         : `<div class="admin-release-alert" role="status">
              <div>
                <strong>${orphanPrs.length} PR${orphanPrs.length === 1 ? "" : "s"} without an open issue.</strong>
-               ${orphanPrs.length === 1 ? "It is" : "They are"} not deployed to Staging until the description links a claimed issue.
+               ${orphanPrs.length === 1 ? "It is" : "They are"} not merged until the description links a claimed issue.
                <ul>${orphanPrs
                  .map(
                    (pr) =>
@@ -923,32 +852,23 @@
                  .join("")}</ul>
              </div>
            </div>`;
-    const isPromoBusy = adminState.busyKey === "promo-bulk";
-    const stagingVal = dep.stagingValidation || null;
+    // Opens with a tap or the keyboard, unlike a title tooltip.
+    const renderVersionIds = (...ids) => `
+      <details class="admin-env-ids">
+        <summary>Version details</summary>
+        ${ids
+          .filter(([, value]) => value)
+          .map(([name, value]) => `<div>${esc(name)} <code>${esc(value)}</code></div>`)
+          .join("")}
+      </details>`;
 
-    const renderValidationBadge = () => {
-      if (!stagingVal || stagingVal.status !== "validated") {
-        return `<span class="admin-meta-chip" title="No result yet for this build">⏳ Game checks running</span>`;
-      }
-      const totalG = Number(stagingVal.totalGames || 0);
-      const passedG = Array.isArray(stagingVal.passedGames) ? stagingVal.passedGames.length : 0;
-      const failedList = Array.isArray(stagingVal.failedGames) ? stagingVal.failedGames : [];
-      if (stagingVal.stale) {
-        return `<span class="admin-meta-chip" title="The last result is for an earlier build">⏳ Game checks running</span>`;
-      }
-      if (stagingVal.ok) {
-        return `<span class="admin-safe-deploy-pill" title="${esc(stagingVal.passed || 0)} multiplayer checks passed across ${totalG} games">✅ ${passedG}/${totalG} Games Verified</span>`;
-      }
-      return `<span class="admin-prio-pill is-p0" title="Failed games: ${esc(failedList.join(", "))}">❌ ${failedList.length}/${totalG} Failed (${esc(failedList.slice(0, 2).join(", "))}${failedList.length > 2 ? "…" : ""})</span>`;
-    };
-
-    const renderReleasesView = () => `
-        ${renderReleaseStatus()}
-        <!-- Environment Flow Strip: Staging Preview → Rollout → Production -->
+    const renderVersions = () => {
+      const upToDate = sameVersion(stagingSha, gitSha);
+      return `
         <div class="admin-env-strip">
-          <div class="admin-env-card ${stagedOpenPrs.length > 0 ? "is-active-stage" : ""}">
+          <div class="admin-env-card ${stagingSha && !upToDate ? "is-active-stage" : ""}">
             <div class="admin-env-head">
-              <div class="admin-env-eyebrow">1 · Staging Preview</div>
+              <div class="admin-env-eyebrow">1 · Staging</div>
               ${
                 dep.stagingUrl
                   ? `<a class="admin-env-link" href="${esc(dep.stagingUrl)}" target="_blank" rel="noopener">Open Staging ↗</a>`
@@ -957,70 +877,19 @@
             </div>
             <div class="admin-env-main">
               ${
-                stagedOpenPrs.length > 0
-                  ? `<strong>${stagedOpenPrs.length} PR${stagedOpenPrs.length === 1 ? "" : "s"} on Staging${
-                      checksFailed ? ", checks failed" : !checksPassed ? ", checks running" : unapprovedStagedCount ? `, ${unapprovedStagedCount} ready for you` : ""
-                    }</strong>${nextReleasePrs.length ? `<div class="admin-muted">Next release: ${nextReleasePrs.map((p) => `#${esc(p.number)}`).join(", ")}</div>` : ""}`
-                  : dep.stagingReachable === false && !stagingRev
-                  ? `<span class="admin-prio-pill is-p1">Staging unreachable</span>`
-                  : `<span class="admin-meta-chip">No pending PRs</span>`
-              }
-            </div>
-            <div class="admin-env-validation-row">
-              ${renderValidationBadge()}
-              ${
-                stagedOpenPrs.length > 0 && fb.githubConfigured
-                  ? `<button type="button" class="btn btn-xs admin-btn-reject" data-open-release-reject="true" ${isPromoBusy ? "disabled" : ""}>Reject PRs…</button>`
-                  : ""
-              }
-            </div>
-            <div class="admin-env-sub">
-              ${
-                stagedOpenPrs.length > 0
-                  ? `${stagedOpenPrs
-                      .map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener">#${esc(p.number)}</a>`)
-                      .join(", ")}${stagingRev ? ` · <code>${esc(stagingRev)}</code>` : ""}`
-                  : `In sync with Production${stagingRev ? ` · <code>${esc(stagingRev)}</code>` : ""}`
-              }
-            </div>
-          </div>
-
-          <div class="admin-env-arrow" aria-hidden="true">→</div>
-
-          <div class="admin-env-card ${isPendingProd ? "is-queued" : ""}">
-            <div class="admin-env-head">
-              <div class="admin-env-eyebrow">2 · Publishing</div>
-            </div>
-            <div class="admin-env-main">
-              ${
-                release.state === "publishing"
-                  ? `<strong>🚀 Publishing ${(release.prs || []).map((p) => `#${esc(p.number)}`).join(", ")}</strong>`
-                  : isPendingProd
-                  ? `<strong>✅ ${approvedPrNumbers.length} of ${Math.max(approvedPrNumbers.length, stagedOpenPrs.length)} queued</strong>`
-                  : stagedOpenPrs.length > 0
-                  ? `<strong>0 of ${stagedOpenPrs.length} queued</strong>`
-                  : `<span class="admin-muted">No rollout scheduled</span>`
+                !stagingSha
+                  ? `<span class="admin-prio-pill is-p1">${dep.stagingReachable ? "Version unknown" : "Staging unreachable"}</span>`
+                  : upToDate
+                  ? `<span class="admin-safe-deploy-pill">✓ Same version as Production</span>`
+                  : `<strong>This version is not live yet</strong>`
               }
             </div>
             <div class="admin-env-sub admin-env-sub-actions">
+              ${stagingSha ? renderVersionIds(["Commit", stagingSha.slice(0, 7)]) : ""}
               ${
-                isPendingProd
-                  ? `<span><code>${esc(approvedSummaryLabel)}</code>${promoTimeStr ? ` · ${esc(promoTimeStr)}` : ""}</span>
-                     <span class="admin-rel-btn-row">
-                       ${
-                         unapprovedStagedCount > 0
-                           ? `<button type="button" class="btn btn-teal btn-xs" data-admin-publish="true" ${isPromoBusy ? "disabled" : ""}>Approve All (${unapprovedStagedCount})</button>`
-                           : ""
-                       }
-                       <button type="button" class="btn btn-ghost btn-xs" data-admin-cancel-publish="true" ${isPromoBusy ? "disabled" : ""}>Clear</button>
-                     </span>`
-                  : stagedOpenPrs.length > 0 && !checksPassed
-                  ? `<span>${checksFailed ? "Nothing can be marked until the checks pass." : "You can mark PRs when the checks pass."}</span>`
-                  : stagedOpenPrs.length > 0 && !unapprovedStagedCount && !allStagedApproved
-                  ? `<span>You can mark PRs when an agent has validated them.</span>`
-                  : stagedOpenPrs.length > 0 && !allStagedApproved
-                  ? `<button type="button" class="btn btn-teal btn-xs" data-admin-publish="true" ${isPromoBusy ? "disabled" : ""}>✅ Approve All Ready (${unapprovedStagedCount})</button>`
-                  : `<span>Nothing waiting on Staging.</span>`
+                stagingSha && !upToDate
+                  ? `<a class="btn btn-teal btn-xs" href="${esc(dep.approvalUrl)}" target="_blank" rel="noopener">Approve on GitHub ↗</a>`
+                  : ""
               }
             </div>
           </div>
@@ -1029,24 +898,21 @@
 
           <div class="admin-env-card">
             <div class="admin-env-head">
-              <div class="admin-env-eyebrow">3 · Production</div>
+              <div class="admin-env-eyebrow">2 · Production</div>
               <span class="admin-live-pill ${h.draining ? "is-draining" : ""}">
                 <span class="admin-live-dot"></span>
                 ${h.draining ? "Draining" : "Live"}
               </span>
             </div>
-            <div class="admin-env-main">
-              ${
-                stagedOpenPrs.length === 0
-                  ? `<span class="admin-safe-deploy-pill">✓ Up to date with Staging</span>`
-                  : `<strong>${stagedOpenPrs.length} staged PR${stagedOpenPrs.length === 1 ? "" : "s"} ahead</strong>`
-              }
-            </div>
-            <div class="admin-env-sub">
-              <code>${esc(currentRev)}</code>${shortSha ? ` · <code>${esc(shortSha)}</code>` : ""}
-            </div>
+            <div class="admin-env-main"><strong>What players use now</strong></div>
+            <div class="admin-env-sub">${renderVersionIds(["Commit", shortSha], ["Revision", currentRev])}</div>
           </div>
         </div>
+      `;
+    };
+
+    const renderReleasesView = () => `
+        ${renderVersions()}
 
         <!-- Level 1: New Issues (Top of Page for Triage / Prioritization) -->
         <div class="admin-panel ${newIssues.length === 0 ? "admin-panel-compact" : ""}">
@@ -1055,7 +921,7 @@
               <h2>New Issues <span class="admin-count-pill ${newIssues.length > 0 ? "is-accent" : ""}">${newIssues.length}</span></h2>
               <p class="admin-panel-sub">${
                 newIssues.length > 0
-                  ? "Recent unprioritized requests (last 7 days) — prioritize to move into the Release Pipeline."
+                  ? "Recent unprioritized requests (last 7 days) — prioritize them so a team can start."
                   : "All caught up — no new unprioritized issues from the last 7 days."
               }</p>
             </div>
@@ -1087,20 +953,17 @@
           }
         </div>
 
-        <!-- Level 2: Consolidated Release Pipeline (Prioritized Issues + PRs + Staging + Publish) -->
+        <!-- Level 2: Work in Progress (Prioritized Issues + PRs) -->
         <div class="admin-panel">
           <div class="admin-panel-head">
             <div>
-              <h2>Release Pipeline <span class="admin-count-pill">${pipelineRows.length}</span></h2>
-              <p class="admin-panel-sub">Every issue being worked on: who claimed it, its PR, and how far it is on the way to Production.</p>
+              <h2>Work in Progress <span class="admin-count-pill">${pipelineRows.length}</span></h2>
+              <p class="admin-panel-sub">Every issue being worked on: who claimed it, and its PR. Merged work goes to Staging by itself.</p>
             </div>
             ${
               pipelineRows.length > 0
                 ? `<div class="admin-filter-pills" role="group" aria-label="Filter pipeline by stage">
                      <button type="button" class="admin-filter-pill ${activeFilter === "all" ? "is-active" : ""}" data-pipeline-filter="all">All (${stageCounts.all})</button>
-                     ${stageCounts.publishing > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "publishing" ? "is-active" : ""}" data-pipeline-filter="publishing">Publishing (${stageCounts.publishing})</button>` : ""}
-                     ${stageCounts.publish > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "publish" ? "is-active" : ""}" data-pipeline-filter="publish">Approved (${stageCounts.publish})</button>` : ""}
-                     ${stageCounts.staging > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "staging" ? "is-active" : ""}" data-pipeline-filter="staging">Staging (${stageCounts.staging})</button>` : ""}
                      ${stageCounts.pr > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "pr" ? "is-active" : ""}" data-pipeline-filter="pr">PR Open (${stageCounts.pr})</button>` : ""}
                      ${stageCounts.claimed > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "claimed" ? "is-active" : ""}" data-pipeline-filter="claimed">Claimed (${stageCounts.claimed})</button>` : ""}
                      ${stageCounts.prioritized > 0 ? `<button type="button" class="admin-filter-pill ${activeFilter === "prioritized" ? "is-active" : ""}" data-pipeline-filter="prioritized">Prioritized (${stageCounts.prioritized})</button>` : ""}
@@ -1112,7 +975,7 @@
 
           ${
             visiblePipelineRows.length === 0
-              ? `<div class="admin-empty">No active items in the release pipeline. Prioritize a new or older issue so a team can claim it.</div>`
+              ? `<div class="admin-empty">Nothing in progress. Prioritize a new or older issue so a team can claim it.</div>`
               : `<div class="admin-table-wrap">
                    <table class="admin-table admin-releases-table">
                      <thead>
@@ -1120,7 +983,6 @@
                          <th>Issue / Change</th>
                          <th>Priority</th>
                          <th>Stage &amp; PR</th>
-                         <th>Publish</th>
                        </tr>
                      </thead>
                      <tbody>
@@ -1134,9 +996,7 @@
                                (issue?.labels || []).some((l) => String(l).toLowerCase() === "needs-rework")
                            );
                            const canLabel = Boolean(fb.githubConfigured) && num > 0;
-                           const canRejectPr = Boolean(fb.githubConfigured) && Boolean(pr);
                            const isIssueBusy = num > 0 && adminState.busyKey === `issue-${num}`;
-                           const isPrBusy = pr && adminState.busyKey === `pr-${pr.number}`;
 
                            const itemCell = `<div class="admin-rel-meta">
                                   ${
@@ -1201,78 +1061,25 @@
                                         ${pr.draft ? `<span class="admin-meta-chip">Draft</span>` : `<span class="admin-meta-chip">Ready</span>`}
                                         ${needsRework ? `<span class="admin-meta-chip">🔁 Rework PR</span>` : ""}
                                         ${pr.branch ? `<code class="admin-branch-code">${esc(pr.branch)}</code>` : ""}
-                                      </div>
-                                      ${renderPrNotes(pr)}`
+                                      </div>`
                                    : `<span class="admin-muted">${
                                        issue.claim?.paused
                                          ? `Paused. ${esc(issue.claim.label)} will come back to it`
                                          : issue.claim?.owner
                                          ? `${esc(issue.claim.label)} is working on it`
                                          : needsRework
-                                         ? "Sent back with your feedback, waiting for a team"
+                                         ? "Sent back, waiting for a team"
                                          : "Waiting for a team to claim it"
                                      }</span>`
                                }
                              </div>
                            `;
 
-                           const rejectBtnHtml = canRejectPr
-                             ? `<button type="button" class="btn btn-xs admin-btn-reject" data-open-reject-pr="${esc(pr.number)}" data-reject-issue="${esc(num)}" ${isPrBusy ? "disabled" : ""}>Reject</button>`
-                             : "";
-
-                           const verificationHtml = pr?.verification?.url
-                             ? `<a class="admin-muted-link" href="${esc(pr.verification.url)}" target="_blank" rel="noopener" title="${esc(pr.verification.notes)}">What the agent checked ↗</a>`
-                             : "";
-
-                           const actionCell =
-                             stage === "publishing"
-                               ? `<span class="admin-safe-deploy-pill">🚀 Going live</span>`
-                               : stage === "publish"
-                               ? `<div class="admin-rel-cell-stack">
-                                    <span class="admin-safe-deploy-pill">✅ Queued for Rollout</span>
-                                    <div class="admin-rel-btn-row">
-                                      <button type="button" class="btn btn-ghost btn-xs" data-unapprove-pr="${esc(pr.number)}" ${isPrBusy ? "disabled" : ""}>${isPrBusy ? "Updating…" : "Hold"}</button>
-                                      ${rejectBtnHtml}
-                                    </div>
-                                  </div>`
-                               : stage === "staging"
-                               ? !canValidate(pr)
-                                 ? `<div class="admin-rel-cell-stack">
-                                      ${
-                                        checksFailed
-                                          ? `<span class="admin-prio-pill is-p0">❌ Checks failed</span><span class="admin-muted">A team has to fix this first</span>`
-                                          : !checksPassed
-                                          ? `<span class="admin-meta-chip">⏳ Checks running</span><span class="admin-muted">An agent validates it next</span>`
-                                          : pr.stagingOutdated
-                                          ? `<span class="admin-meta-chip">⏳ Newer commits</span><span class="admin-muted">They join the next release</span>`
-                                          : pr.verification?.state === "failed"
-                                          ? `<span class="admin-prio-pill is-p1">↩️ Sent back by the agent</span>${verificationHtml}`
-                                          : `<span class="admin-meta-chip">🔎 Agent validating</span><span class="admin-muted">You can review it when the agent confirms it</span>`
-                                      }
-                                      ${rejectBtnHtml ? `<div class="admin-rel-btn-row">${rejectBtnHtml}</div>` : ""}
-                                    </div>`
-                                 : `<div class="admin-rel-cell-stack">
-                                    <span class="admin-safe-deploy-pill">✅ Ready for you to validate</span>
-                                    ${verificationHtml}
-                                    <div class="admin-rel-btn-row">
-                                      <button type="button" class="btn btn-teal btn-sm" data-approve-pr="${esc(pr.number)}" ${isPrBusy ? "disabled" : ""}>${isPrBusy ? "Marking…" : "Mark Publish"}</button>
-                                      ${rejectBtnHtml}
-                                    </div>
-                                    ${dep.stagingUrl ? `<a class="admin-muted-link" href="${esc(dep.stagingUrl)}" target="_blank" rel="noopener">Test on Staging ↗</a>` : ""}
-                                  </div>`
-                               : stage === "pr"
-                               ? `<div class="admin-rel-cell-stack">
-                                    <span class="admin-muted">${pr.draft ? "Draft" : pr.skippedReason ? "Left out of Staging" : "Joins the next release"}</span>
-                                    ${rejectBtnHtml ? `<div class="admin-rel-btn-row">${rejectBtnHtml}</div>` : ""}
-                                  </div>`
-                               : `<span class="admin-muted">Waiting for PR</span>`;
-
                            return `
                              <tr>
                                <td class="admin-rel-req-col">${itemCell}</td>
                                <td>${prioCell}</td>
                                <td>${stageCell}</td>
-                               <td class="admin-rel-action-col">${actionCell}</td>
                              </tr>
                            `;
                          })
@@ -1336,7 +1143,7 @@
               <span class="admin-collapse-chevron" aria-hidden="true">${adminState.doneExpanded ? "▾" : "▸"}</span>
               <div>
                 <h2>Done Requests <span class="admin-count-pill">${doneItems.length}</span></h2>
-                <p class="admin-panel-sub">Completed issues and pull requests shipped to Production.</p>
+                <p class="admin-panel-sub">Closed issues and merged pull requests. They are live once you approve a version that has them.</p>
               </div>
             </div>
             <span class="admin-collapse-hint">${adminState.doneExpanded ? "Hide" : "Expand"}</span>
@@ -1418,7 +1225,7 @@
             <h1>${isReleasesTab ? "Issues &amp; Releases" : "Arcade Analytics"}</h1>
             <p class="admin-sub">${
               isReleasesTab
-                ? `Prioritize → Claim → PR → Staging → Your approval → Production${updatedStr ? ` · Updated ${esc(updatedStr)}` : ""}`
+                ? `Prioritize → Claim → PR → Staging → Your approval on GitHub → Production${updatedStr ? ` · Updated ${esc(updatedStr)}` : ""}`
                 : `Signed in as <strong>${esc(adminState.config?.user?.email || "Admin")}</strong>`
             }</p>
           </div>
@@ -1671,8 +1478,8 @@
               <div class="admin-cap-kv"><span>Max SSE per Shared Wi-Fi IP</span><strong>${fmtNum(lim.maxSsePerIp || 200)}</strong></div>
               <div class="admin-cap-kv"><span>Active Revision</span><code>${esc(currentRev)}</code></div>
               ${
-                gitRef || shortSha || prNumber
-                  ? `<div class="admin-cap-kv"><span>Deployed Ref / Commit</span><span>${gitRef ? `<code>${esc(gitRef)}</code>` : ""}${shortSha ? ` · <code>${esc(shortSha)}</code>` : ""}${prNumber ? ` · <a href="${esc(prUrl)}" target="_blank" rel="noopener">PR #${esc(prNumber)} ↗</a>` : ""}</span></div>`
+                gitRef || shortSha
+                  ? `<div class="admin-cap-kv"><span>Deployed Ref / Commit</span><span>${gitRef ? `<code>${esc(gitRef)}</code>` : ""}${shortSha ? ` · <code>${esc(shortSha)}</code>` : ""}</span></div>`
                   : ""
               }
               ${
@@ -1685,130 +1492,6 @@
         </div>
         `}
       </section>
-      ${renderRejectModal()}
-      ${renderReleaseRejectModal()}
-    `;
-  }
-
-  function renderReleaseRejectModal() {
-    const m = adminState.releaseRejectModal;
-    if (!m) return "";
-    const dep = adminState.data?.deployment || {};
-    const stagedPrs = (dep.openPrs || []).filter((p) => p.onStaging);
-    const selectedSet = new Set((m.selectedPrs || []).map((n) => Number(n)));
-    const keptPrs = stagedPrs.filter((p) => !selectedSet.has(Number(p.number)));
-    const isBusy = adminState.busyKey === "release-reject";
-    return `
-      <div class="modal admin-reject-modal" role="dialog" aria-modal="true" aria-labelledby="admin-rel-reject-title">
-        <div class="modal-backdrop" data-close-release-reject="true"></div>
-        <div class="modal-card admin-reject-modal-card">
-          <div class="modal-header">
-            <h2 id="admin-rel-reject-title">Reject &amp; Roll Back Selected PRs</h2>
-            <button type="button" class="icon-btn" data-close-release-reject="true" aria-label="Close" ${isBusy ? "disabled" : ""}>✕</button>
-          </div>
-          <form id="admin-release-reject-form" class="modal-body">
-            <div class="admin-reject-context">
-              <p class="admin-reject-hint" style="margin-top:0;">
-                Select <strong>only</strong> the PR(s) to reject and roll back from Staging. Only selected PRs will be tagged <code>release-rejected</code>, commented, closed, and re-queued for rework. Unselected PRs stay clean and are automatically included in the next Staging rollout.
-              </p>
-              <div class="admin-rel-pr-checklist">
-                ${stagedPrs
-                  .map((pr) => {
-                    const checked = selectedSet.has(Number(pr.number));
-                    return `
-                      <label class="admin-rel-pr-check ${checked ? "is-selected" : ""}">
-                        <input type="checkbox" data-toggle-rel-reject-pr="${esc(pr.number)}" ${checked ? "checked" : ""} ${isBusy ? "disabled" : ""} />
-                        <span>
-                          <strong>PR #${esc(pr.number)}</strong> · ${esc(pr.title)}
-                          ${pr.branch ? ` <code class="admin-branch-code">${esc(pr.branch)}</code>` : ""}
-                        </span>
-                      </label>
-                    `;
-                  })
-                  .join("")}
-              </div>
-              <div class="admin-rel-impact-row">
-                <span class="admin-prio-pill is-p0">Reject &amp; roll back: ${
-                  selectedSet.size > 0 ? [...selectedSet].sort((a, b) => a - b).map((n) => `#${n}`).join(", ") : "None"
-                }</span>
-                <span class="admin-safe-deploy-pill">Included in next Staging rollout: ${
-                  keptPrs.length > 0 ? keptPrs.map((p) => `#${p.number}`).join(", ") : "None"
-                }</span>
-              </div>
-            </div>
-            ${m.error ? `<div class="admin-alert admin-alert-err">${esc(m.error)}</div>` : ""}
-            <div>
-              <label class="field-label" for="admin-rel-reject-feedback">Rejection Reason / Required Fix</label>
-              <textarea
-                id="admin-rel-reject-feedback"
-                class="text-input admin-reject-textarea"
-                rows="4"
-                maxlength="4000"
-                placeholder="Describe what failed on Staging or what the selected PR(s) need to fix..."
-                required
-                ${isBusy ? "disabled" : ""}
-              >${esc(m.feedback || "")}</textarea>
-            </div>
-            <div class="admin-reject-actions">
-              <button type="button" class="btn btn-ghost btn-sm" data-close-release-reject="true" ${isBusy ? "disabled" : ""}>Cancel</button>
-              <button type="submit" class="btn btn-sm admin-btn-reject-submit" ${isBusy || selectedSet.size === 0 ? "disabled" : ""}>
-                ${isBusy ? "Rejecting Selected PRs…" : `Reject ${selectedSet.size} Selected PR${selectedSet.size === 1 ? "" : "s"}`}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    `;
-  }
-
-  function renderRejectModal() {
-    const r = adminState.rejectPr;
-    if (!r) return "";
-    const isBusy = adminState.busyKey === `pr-${r.prNumber}`;
-    const hasIssue = Number(r.issueNumber || 0) > 0;
-    return `
-      <div class="modal admin-reject-modal" role="dialog" aria-modal="true" aria-labelledby="admin-reject-title">
-        <div class="modal-backdrop" data-close-reject-modal="true"></div>
-        <div class="modal-card admin-reject-modal-card">
-          <div class="modal-header">
-            <h2 id="admin-reject-title">Reject PR #${esc(r.prNumber)}</h2>
-            <button type="button" class="icon-btn" data-close-reject-modal="true" aria-label="Close" ${isBusy ? "disabled" : ""}>✕</button>
-          </div>
-          <form id="admin-reject-form" class="modal-body">
-            <div class="admin-reject-context">
-              <div class="admin-rel-title">${esc(r.title)}</div>
-              <div class="admin-rel-meta" style="margin-top:4px;">
-                ${r.branch ? `<code class="admin-branch-code">${esc(r.branch)}</code>` : ""}
-                ${hasIssue ? `<span class="admin-meta-chip">Issue #${esc(r.issueNumber)}</span>` : `<span class="admin-meta-chip">Will create rework issue</span>`}
-              </div>
-              <p class="admin-reject-hint">
-                ${
-                  hasIssue
-                    ? `Closing PR #${esc(r.prNumber)} will post your description to Issue #${esc(r.issueNumber)}, keep it prioritized (<code>needs-rework</code>), and re-queue it for the issue fixer to code, open a new PR, and push to Staging.`
-                    : `Closing PR #${esc(r.prNumber)} will create a new prioritized rework issue with your description and queue it for the issue fixer to code, open a new PR, and push to Staging.`
-                }
-              </p>
-            </div>
-            ${adminState.rejectError ? `<div class="admin-alert admin-alert-err">${esc(adminState.rejectError)}</div>` : ""}
-            <div>
-              <label class="field-label" for="admin-reject-feedback">What still needs to be fixed?</label>
-              <textarea
-                id="admin-reject-feedback"
-                class="text-input admin-reject-textarea"
-                rows="5"
-                maxlength="4000"
-                placeholder="Describe what didn't work on Staging, steps to reproduce, or additional requirements..."
-                required
-                ${isBusy ? "disabled" : ""}
-              >${esc(adminState.rejectFeedback)}</textarea>
-            </div>
-            <div class="admin-reject-actions">
-              <button type="button" class="btn btn-ghost btn-sm" data-close-reject-modal="true" ${isBusy ? "disabled" : ""}>Cancel</button>
-              <button type="submit" class="btn btn-sm admin-btn-reject-submit" ${isBusy ? "disabled" : ""}>${isBusy ? "Rejecting & Re-queuing…" : "Reject PR & Request Rework"}</button>
-            </div>
-          </form>
-        </div>
-      </div>
     `;
   }
 
@@ -1889,281 +1572,6 @@
       repaint();
     });
 
-    const handleApprovePublish = async () => {
-      const dep = adminState.data?.deployment || {};
-      const rev = dep.stagingRevision || adminState.data?.health?.revision || "local";
-      const stagedPrs = (dep.openPrs || []).filter((p) => p.onStaging);
-      const readyPrs = stagedPrs.filter((p) => p.approved || (p.verification?.state === "passed" && !p.stagingOutdated));
-      const refLabel =
-        readyPrs.length > 0
-          ? readyPrs.map((p) => `#${p.number}`).join(", ")
-          : dep.stagingGitRef || dep.gitRef || rev;
-      if (!confirm(`Queue Staging build (${refLabel}) [${rev}] for publishing to Production?`)) return;
-      adminState.busyKey = "promo-bulk";
-      adminState.error = "";
-      repaint();
-      const res = await apiJson("/api/analytics/promotion", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "approve_all",
-          revision: rev,
-          gitRef: dep.stagingGitRef || dep.gitRef || "",
-          gitSha: dep.stagingGitSha || dep.gitSha || "",
-          prNumber: dep.prNumber || "",
-        }),
-      });
-      adminState.busyKey = "";
-      if (res.ok) {
-        adminState.data = res.data;
-        const queued = (res.data?.health?.promotionPrNumbers || []).map((n) => `#${n}`).join(", ");
-        showAdminToast(`Queued ${queued || refLabel} for publishing. ${publishTiming(res.data)}`);
-      } else {
-        adminState.error = res.data?.error || "Could not mark revision for publish.";
-      }
-      repaint();
-    };
-
-    const publishTiming = (data) =>
-      data?.publishStarts
-        ? "Publishing starts 5 minutes after your last mark."
-        : "It could not be started automatically, so it goes out with the next scheduled run.";
-
-    const handleApproveSinglePr = async (prNum) => {
-      const dep = adminState.data?.deployment || {};
-      const rev = dep.stagingRevision || adminState.data?.health?.revision || "local";
-      const pr = (dep.openPrs || []).find((p) => Number(p.number) === Number(prNum));
-      adminState.busyKey = `pr-${prNum}`;
-      adminState.error = "";
-      repaint();
-      const res = await apiJson("/api/analytics/promotion", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "approve_pr",
-          revision: rev,
-          prNumber: Number(prNum),
-          branch: pr?.branch || "",
-          sha: pr?.sha || "",
-          title: pr?.title || "",
-          gitRef: dep.stagingGitRef || dep.gitRef || "",
-          gitSha: dep.stagingGitSha || dep.gitSha || "",
-        }),
-      });
-      adminState.busyKey = "";
-      if (res.ok) {
-        adminState.data = res.data;
-        showAdminToast(`PR #${prNum} marked for publishing. ${publishTiming(res.data)}`);
-      } else {
-        adminState.error = res.data?.error || `Could not approve PR #${prNum}.`;
-      }
-      repaint();
-    };
-
-    const handleUnapproveSinglePr = async (prNum) => {
-      adminState.busyKey = `pr-${prNum}`;
-      adminState.error = "";
-      repaint();
-      const res = await apiJson("/api/analytics/promotion", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "unapprove_pr",
-          prNumber: Number(prNum),
-        }),
-      });
-      adminState.busyKey = "";
-      if (res.ok) {
-        adminState.data = res.data;
-        showAdminToast(`PR #${prNum} removed from Production rollout queue.`);
-      } else {
-        adminState.error = res.data?.error || `Could not hold PR #${prNum}.`;
-      }
-      repaint();
-    };
-
-    const handleOpenRejectModal = (prNum, issueNum = 0) => {
-      const dep = adminState.data?.deployment || {};
-      const pr = (dep.openPrs || []).find((p) => Number(p.number) === Number(prNum));
-      if (!pr) return;
-      const linked = Number(issueNum || pr.linkedIssueNumber || 0);
-      adminState.rejectPr = {
-        prNumber: Number(pr.number),
-        issueNumber: linked > 0 ? linked : 0,
-        title: pr.title || `PR #${pr.number}`,
-        branch: pr.branch || "",
-      };
-      adminState.rejectFeedback = "";
-      adminState.rejectError = "";
-      repaint();
-      requestAnimationFrame(() => {
-        document.getElementById("admin-reject-feedback")?.focus();
-      });
-    };
-
-    const handleCloseRejectModal = () => {
-      if (adminState.rejectPr && adminState.busyKey === `pr-${adminState.rejectPr.prNumber}`) return;
-      adminState.rejectPr = null;
-      adminState.rejectFeedback = "";
-      adminState.rejectError = "";
-      repaint();
-    };
-
-    const handleSubmitRejectPr = async (e) => {
-      e.preventDefault();
-      const r = adminState.rejectPr;
-      if (!r) return;
-      const feedbackEl = document.getElementById("admin-reject-feedback");
-      const feedback = String(feedbackEl ? feedbackEl.value : adminState.rejectFeedback || "").trim();
-      adminState.rejectFeedback = feedback;
-      if (feedback.length < 3) {
-        adminState.rejectError = "Please enter a brief description of what still needs to be fixed.";
-        repaint();
-        return;
-      }
-      adminState.busyKey = `pr-${r.prNumber}`;
-      adminState.rejectError = "";
-      adminState.error = "";
-      repaint();
-      const res = await apiJson("/api/analytics/promotion", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "reject_pr",
-          prNumber: Number(r.prNumber),
-          issueNumber: Number(r.issueNumber || 0),
-          feedback,
-        }),
-      });
-      adminState.busyKey = "";
-      if (res.ok) {
-        const rej = res.data?.rejection || {};
-        const issueRef = rej.issueNumber ? `Issue #${rej.issueNumber}` : "the issue pipeline";
-        adminState.data = res.data;
-        adminState.rejectPr = null;
-        adminState.rejectFeedback = "";
-        adminState.rejectError = "";
-        showAdminToast(`PR #${r.prNumber} rejected and re-queued on ${issueRef} for rework.`);
-      } else {
-        adminState.rejectError = res.data?.error || `Could not reject PR #${r.prNumber}.`;
-      }
-      repaint();
-    };
-
-    const handleOpenReleaseRejectModal = () => {
-      const dep = adminState.data?.deployment || {};
-      const stagedPrs = (dep.openPrs || []).filter((p) => p.onStaging);
-      if (!stagedPrs.length) return;
-      const val = dep.stagingValidation || {};
-      const failedHint =
-        val.status === "validated" && !val.ok && Array.isArray(val.failedGames) && val.failedGames.length
-          ? `Staging multiplayer validation failed for: ${val.failedGames.join(", ")}. `
-          : "";
-      adminState.releaseRejectModal = {
-        selectedPrs: stagedPrs.length === 1 ? [Number(stagedPrs[0].number)] : [],
-        feedback: failedHint,
-        error: "",
-      };
-      repaint();
-      requestAnimationFrame(() => {
-        document.getElementById("admin-rel-reject-feedback")?.focus();
-      });
-    };
-
-    const handleCloseReleaseRejectModal = () => {
-      if (adminState.busyKey === "release-reject") return;
-      adminState.releaseRejectModal = null;
-      repaint();
-    };
-
-    const handleSubmitReleaseReject = async (e) => {
-      e.preventDefault();
-      const m = adminState.releaseRejectModal;
-      if (!m) return;
-      const fbEl = document.getElementById("admin-rel-reject-feedback");
-      const feedback = String(fbEl ? fbEl.value : m.feedback || "").trim();
-      m.feedback = feedback;
-      const prNumbers = (m.selectedPrs || []).map((n) => Number(n)).filter((n) => n > 0);
-      if (!prNumbers.length) {
-        m.error = "Select at least one PR to reject.";
-        repaint();
-        return;
-      }
-      if (feedback.length < 3) {
-        m.error = "Please enter a brief rejection reason for the selected PR(s).";
-        repaint();
-        return;
-      }
-      adminState.busyKey = "release-reject";
-      m.error = "";
-      adminState.error = "";
-      repaint();
-      const dep = adminState.data?.deployment || {};
-      const val = dep.stagingValidation || {};
-      const valSummary =
-        val.status === "validated" && !val.ok && Array.isArray(val.failedGames) && val.failedGames.length
-          ? `Failed games: ${val.failedGames.join(", ")} (${val.passed || 0} passed / ${val.failed || 0} failed)`
-          : "";
-      const res = await apiJson("/api/analytics/promotion", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "reject_release",
-          prNumbers,
-          feedback,
-          validationSummary: valSummary,
-        }),
-      });
-      adminState.busyKey = "";
-      if (res.ok) {
-        const rr = res.data?.releaseRejection || {};
-        const rejNums = (rr.rejectedPrNumbers || prNumbers).map((n) => `#${n}`).join(", ");
-        const keptNums = (rr.keptForNextRelease || []).map((n) => `#${n}`).join(", ");
-        adminState.data = res.data;
-        adminState.releaseRejectModal = null;
-        showAdminToast(
-          keptNums
-            ? `Rejected ${rejNums}. Kept ${keptNums} untouched for the next release.`
-            : `Rejected ${rejNums} and re-queued for rework.`
-        );
-      } else {
-        m.error = res.data?.error || "Could not reject selected PRs.";
-      }
-      repaint();
-    };
-
-    const handleResumePublishing = async () => {
-      if (!confirm("Resume publishing? Do this after checking that Production is healthy. The PRs in the failed release have to be approved again.")) return;
-      adminState.busyKey = "promo-bulk";
-      adminState.error = "";
-      repaint();
-      const res = await apiJson("/api/analytics/promotion", {
-        method: "POST",
-        body: JSON.stringify({ action: "resume_publishing" }),
-      });
-      adminState.busyKey = "";
-      if (res.ok) {
-        adminState.data = res.data;
-        showAdminToast("Publishing is on again.");
-      } else {
-        adminState.error = res.data?.error || "Could not resume publishing.";
-      }
-      repaint();
-    };
-
-    const handleCancelPublish = async () => {
-      adminState.busyKey = "promo-bulk";
-      adminState.error = "";
-      repaint();
-      const res = await apiJson("/api/analytics/promotion", {
-        method: "POST",
-        body: JSON.stringify({ action: "cancel" }),
-      });
-      adminState.busyKey = "";
-      if (res.ok) {
-        adminState.data = res.data;
-        showAdminToast("Cleared Production rollout queue.");
-      } else {
-        adminState.error = res.data?.error || "Could not cancel queued publish.";
-      }
-      repaint();
-    };
-
     const handleSetIssuePriority = async (issueNum, priorityVal) => {
       adminState.busyKey = `issue-${issueNum}`;
       adminState.error = "";
@@ -2179,7 +1587,7 @@
       if (res.ok) {
         adminState.data = res.data;
         const msg = priorityVal
-          ? `Issue #${issueNum} marked ${priorityVal} — in Release Pipeline.`
+          ? `Issue #${issueNum} marked ${priorityVal}. A team can claim it now.`
           : `Priority removed from issue #${issueNum}.`;
         showAdminToast(msg);
       } else {
@@ -2228,59 +1636,6 @@
       repaint();
     });
 
-    document.getElementById("btn-admin-publish")?.addEventListener("click", handleApprovePublish);
-    document.querySelectorAll("[data-admin-publish]").forEach((el) => el.addEventListener("click", handleApprovePublish));
-    document.getElementById("btn-admin-cancel-publish")?.addEventListener("click", handleCancelPublish);
-    document.querySelectorAll("[data-admin-resume-publish]").forEach((el) => el.addEventListener("click", handleResumePublishing));
-    document.querySelectorAll("[data-admin-cancel-publish]").forEach((el) => el.addEventListener("click", handleCancelPublish));
-    document.querySelectorAll("[data-approve-pr]").forEach((el) =>
-      el.addEventListener("click", () => handleApproveSinglePr(el.dataset.approvePr))
-    );
-    document.querySelectorAll("[data-unapprove-pr]").forEach((el) =>
-      el.addEventListener("click", () => handleUnapproveSinglePr(el.dataset.unapprovePr))
-    );
-    document.querySelectorAll("[data-open-release-reject]").forEach((el) =>
-      el.addEventListener("click", handleOpenReleaseRejectModal)
-    );
-    document.querySelectorAll("[data-close-release-reject]").forEach((el) =>
-      el.addEventListener("click", handleCloseReleaseRejectModal)
-    );
-    document.querySelectorAll("[data-toggle-rel-reject-pr]").forEach((el) =>
-      el.addEventListener("change", () => {
-        const m = adminState.releaseRejectModal;
-        if (!m) return;
-        const num = Number(el.dataset.toggleRelRejectPr || 0);
-        const cur = new Set((m.selectedPrs || []).map((x) => Number(x)));
-        if (el.checked) cur.add(num);
-        else cur.delete(num);
-        m.selectedPrs = [...cur].sort((a, b) => a - b);
-        repaint();
-      })
-    );
-    document.getElementById("admin-rel-reject-feedback")?.addEventListener("input", (e) => {
-      if (adminState.releaseRejectModal) {
-        adminState.releaseRejectModal.feedback = e.target.value || "";
-      }
-    });
-    document.getElementById("admin-release-reject-form")?.addEventListener("submit", handleSubmitReleaseReject);
-    document.querySelectorAll("[data-open-reject-pr]").forEach((el) =>
-      el.addEventListener("click", () =>
-        handleOpenRejectModal(el.dataset.openRejectPr, el.dataset.rejectIssue || 0)
-      )
-    );
-    document.querySelectorAll("[data-close-reject-modal]").forEach((el) =>
-      el.addEventListener("click", handleCloseRejectModal)
-    );
-    document.getElementById("admin-reject-feedback")?.addEventListener("input", (e) => {
-      adminState.rejectFeedback = e.target.value || "";
-    });
-    document.getElementById("admin-reject-form")?.addEventListener("submit", handleSubmitRejectPr);
-    document.querySelector(".admin-reject-modal")?.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        handleCloseRejectModal();
-      }
-    });
     document.querySelectorAll("[data-set-issue-priority]").forEach((el) =>
       el.addEventListener("click", () =>
         handleSetIssuePriority(el.dataset.setIssuePriority, el.dataset.priorityVal || "")

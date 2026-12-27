@@ -17,8 +17,7 @@ Read this skill before modifying `server/game_logic.py`, `server/app.py`, `serve
   and graceful `SIGTERM` room snapshot handoff.
 - **`server/game_logic.py`**: Pure multi-template state machine (`Phases`: `lobby`, `writing`,
   `voting`, `reveal`, `scored`, `finished`) and viewer-scoped `serialize_room_for_client(room, viewer_id)`.
-- **`server/store.py`**: Atomic JSON store (`arcade.json`), daily Arcade Hub popularity ranking,
-  `promotion_approval.json`, and `staging_validation.json`.
+- **`server/store.py`**: Atomic JSON store (`arcade.json`), daily Arcade Hub popularity ranking, and analytics.
 - **`server/room_persistence.py`**: Atomic per-room JSON snapshots (`/data/rooms/<CODE>.json`)
   enabling zero-downtime Blue/Green cutover.
 - **`public/app.js` & `public/styles.css`**: Single-page Arcade Hub, TV/Host & Phone views,

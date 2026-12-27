@@ -134,7 +134,7 @@ class TestAdminAnalytics(unittest.TestCase):
             self.assertEqual(ov["health"]["status"], "ok")
             self.assertIn("deployment", ov)
             self.assertTrue(ov["deployment"]["stagingUrl"].startswith("https://"))
-            self.assertTrue(ov["deployment"]["productionUrl"].startswith("https://"))
+            self.assertTrue(ov["deployment"]["approvalUrl"].endswith("/actions/workflows/publish.yml"))
             self.assertGreaterEqual(ov["health"]["activeRooms"], 1)
             self.assertGreaterEqual(ov["health"]["activePlayers"], 2)
             self.assertEqual(len(ov["timeline"]), 14)
@@ -153,130 +153,10 @@ class TestAdminAnalytics(unittest.TestCase):
             )
             self.assertEqual(st_ref, 200)
 
-            # 7. Production -> Staging multi-PR subset publish approval workflow
-            fake_staging_health = {
-                "status": "ok",
-                "environment": "staging",
-                "revision": "great-minds-staging-00004-multi",
-                "gitRef": "staging-preview",
-                "gitSha": "abcdef1234567890",
-                "stagedPrNumbers": [3, 4, 7],
-                "gameplayValidation": {"status": "validated", "ok": True, "stale": False},
-            }
-            fake_open_prs = {
-                "githubOk": True,
-                "repo": "sivaedupuganti/chilling-with-chai",
-                "pullRequests": [
-                    {"number": 3, "title": "Dark mode", "branch": "fix/issue-1", "sha": "aaa1111", "draft": False},
-                    {"number": 4, "title": "Leave room", "branch": "fix/issue-2", "sha": "bbb2222", "draft": False},
-                    {"number": 7, "title": "Fix timer", "branch": "fix/issue-7", "sha": "ccc3333", "draft": False},
-                ],
-            }
-            fake_merged_prs = {
-                "githubOk": True,
-                "repo": "sivaedupuganti/chilling-with-chai",
-                "pullRequests": [],
-            }
-            with mock.patch.dict(
-                os.environ,
-                {
-                    "APP_ENV": "production",
-                    "K_REVISION": "great-minds-00099-prod",
-                },
-                clear=False,
-            ), mock.patch.object(
-                app_mod, "fetch_staging_health", return_value=fake_staging_health
-            ), mock.patch.object(
-                app_mod.feedback_service, "list_open_pull_requests", return_value=fake_open_prs
-            ), mock.patch.object(
-                app_mod.feedback_service, "list_merged_pull_requests", return_value=fake_merged_prs
-            ), mock.patch.object(
-                app_mod, "pr_verification", return_value={"state": "passed"}
-            ), mock.patch.object(
-                app_mod.feedback_service, "list_closed_issues", return_value={"issues": [], "githubOk": True, "repo": "sivaedupuganti/chilling-with-chai"}
-            ):
-                # Unauthenticated promotion mutation must be rejected
-                st_unauth_p, _, _ = self._invoke(
-                    "POST",
-                    "/api/analytics/promotion",
-                    body={"action": "approve_pr", "prNumber": 3},
-                )
-                self.assertEqual(st_unauth_p, 401)
-
-                # Reject approving a PR not currently deployed on Staging
-                st_unstaged, _, _ = self._invoke(
-                    "POST",
-                    "/api/analytics/promotion",
-                    body={"action": "approve_pr", "prNumber": 99},
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                self.assertEqual(st_unstaged, 400)
-
-                # Approve only a subset of staged PRs (#3 and #7, leaving #4 held)
-                st_p3, _, _ = self._invoke(
-                    "POST",
-                    "/api/analytics/promotion",
-                    body={"action": "approve_pr", "prNumber": 3, "branch": "fix/issue-1", "title": "Dark mode"},
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                self.assertEqual(st_p3, 200)
-
-                st_p7, app_raw, _ = self._invoke(
-                    "POST",
-                    "/api/analytics/promotion",
-                    body={"action": "approve_pr", "prNumber": 7, "branch": "fix/issue-7", "title": "Fix timer"},
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                self.assertEqual(st_p7, 200)
-                app_ov = json.loads(app_raw)
-                self.assertFalse(app_ov["deployment"]["isStaging"])
-                self.assertEqual(app_ov["deployment"]["stagedPrNumbers"], [3, 4, 7])
-                self.assertEqual(app_ov["health"]["promotionPrNumbers"], [3, 7])
-                self.assertTrue(app_ov["health"]["promotionPending"])
-                pr_rows = {p["number"]: p for p in app_ov["deployment"]["openPrs"]}
-                self.assertTrue(pr_rows[3]["onStaging"] and pr_rows[3]["approved"])
-                self.assertTrue(pr_rows[4]["onStaging"] and not pr_rows[4]["approved"])
-                self.assertTrue(pr_rows[7]["onStaging"] and pr_rows[7]["approved"])
-
-                # Public /api/health exposes non-sensitive subset PR numbers without PII
-                st_h, h_raw, _ = self._invoke("GET", "/api/health")
-                self.assertEqual(st_h, 200)
-                h_data = json.loads(h_raw)
-                self.assertEqual(h_data["environment"], "production")
-                self.assertTrue(h_data["promotionPending"])
-                self.assertEqual(h_data["promotionRevision"], "great-minds-staging-00004-multi")
-                self.assertEqual(h_data["promotionPrNumbers"], [3, 7])
-                self.assertEqual(h_data["promotionPrNumber"], "3")
-                self.assertNotIn("approvedBy", h_data)
-
-                # Hold (unapprove) PR #3 -> only PR #7 remains queued
-                st_hold, hold_raw, _ = self._invoke(
-                    "POST",
-                    "/api/analytics/promotion",
-                    body={"action": "unapprove_pr", "prNumber": 3},
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                self.assertEqual(st_hold, 200)
-                hold_ov = json.loads(hold_raw)
-                self.assertTrue(hold_ov["health"]["promotionPending"])
-                self.assertEqual(hold_ov["health"]["promotionPrNumbers"], [7])
-
-                # Cancel clears the entire pending queue
-                st_can, can_raw, _ = self._invoke(
-                    "POST",
-                    "/api/analytics/promotion",
-                    body={"action": "cancel"},
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                self.assertEqual(st_can, 200)
-                can_ov = json.loads(can_raw)
-                self.assertEqual(can_ov["deployment"]["promotion"]["status"], "idle")
-                self.assertFalse(can_ov["health"]["promotionPending"])
-                self.assertEqual(can_ov["health"]["promotionPrNumbers"], [])
         finally:
             app_mod.rooms.pop(code, None)
 
-    def test_merged_pr_moves_to_done_list_and_cannot_be_approved(self):
+    def test_merged_pr_moves_to_done_list(self):
         st_login, login_raw, _ = self._invoke(
             "POST",
             "/api/analytics/login",
@@ -329,21 +209,12 @@ class TestAdminAnalytics(unittest.TestCase):
             "githubOk": True,
             "repo": "sivaedupuganti/chilling-with-chai",
         }
-        # Seed a stale promotion approval for PR #3 to verify it gets filtered out once PR #3 is merged
-        self.test_store.approve_pr_for_promotion(
-            "great-minds-staging-00005-qfj",
-            3,
-            ADMIN_EMAIL,
-            branch="fix/issue-1",
-            title="Fix #1",
-        )
         fake_staging_health = {
             "status": "ok",
             "environment": "staging",
             "revision": "great-minds-staging-00005-qfj",
             "gitRef": "fix/issue-1",
             "gitSha": "a855acf5f06b9d8bddd0d6cb78fb113892d0f7df",
-            "stagedPrNumbers": [3],
         }
         with mock.patch.dict(
             os.environ,
@@ -369,25 +240,12 @@ class TestAdminAnalytics(unittest.TestCase):
             self.assertEqual(st_ov, 200)
             ov = json.loads(ov_raw)
             self.assertEqual(ov["deployment"]["openPrs"], [])
-            # Already-merged PR #3 must NOT appear as staged or queued for publish
-            self.assertEqual(ov["deployment"]["stagedPrNumbers"], [])
-            self.assertTrue(ov["deployment"]["stagingSynced"])
-            self.assertFalse(ov["health"]["promotionPending"])
-            self.assertEqual(ov["health"]["promotionPrNumbers"], [])
             self.assertEqual(len(ov["deployment"]["mergedPrs"]), 1)
             self.assertEqual(ov["deployment"]["mergedPrs"][0]["number"], 3)
             self.assertEqual(ov["deployment"]["mergedPrs"][0]["mergedAt"], "2026-12-26T03:20:00Z")
             self.assertEqual(len(ov["feedback"]["closedIssues"]), 1)
             self.assertEqual(ov["feedback"]["closedIssues"][0]["number"], 1)
 
-            st_app, app_raw, _ = self._invoke(
-                "POST",
-                "/api/analytics/promotion",
-                body={"action": "approve_pr", "prNumber": 3},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-            self.assertEqual(st_app, 400)
-            self.assertIn("already merged", json.loads(app_raw)["error"].lower())
 
     def test_admin_issue_priority_labeling_endpoint(self):
         st_login, login_raw, _ = self._invoke(
@@ -544,7 +402,6 @@ class TestAdminAnalytics(unittest.TestCase):
             for post_ep in (
                 "/api/analytics/login",
                 "/api/analytics/logout",
-                "/api/analytics/promotion",
                 "/api/analytics/issue-priority",
                 "/api/analytics/refresh-ranking",
             ):
@@ -559,261 +416,21 @@ class TestAdminAnalytics(unittest.TestCase):
             self.assertEqual(st_health, 200)
             self.assertEqual(json.loads(health_raw)["environment"], "staging")
 
-        # 2. On Production, /api/analytics/overview reads live stagedPrNumbers from Staging /api/health
-        st_ok, ok_raw, _ = self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})
-        self.assertEqual(st_ok, 200)
+        # 2. On Production, the admin view shows which version is on Staging
+        _, ok_raw, _ = self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})
         token = json.loads(ok_raw)["token"]
-
-        fake_staging_health = {
-            "status": "ok",
-            "environment": "staging",
-            "revision": "great-minds-staging-00008-cj9",
-            "gitRef": "fix/issue-2",
-            "gitSha": "2affec6471887d85065b9dc6405d1f7a315d2fc0",
-            "stagedPrNumbers": [4],
-            "gameplayValidation": {"status": "validated", "ok": True, "stale": False},
-        }
-        fake_open_prs = {
-            "githubOk": True,
-            "repo": "sivaedupuganti/chilling-with-chai",
-            "pullRequests": [
-                {"number": 4, "title": "Fix #2: Leave room visibility", "branch": "fix/issue-2", "sha": "2affec6", "draft": True},
-                {"number": 5, "title": "Unstaged WIP PR", "branch": "fix/issue-9", "sha": "deadbee", "draft": True},
-            ],
-        }
-        fake_merged = {"githubOk": True, "repo": "sivaedupuganti/chilling-with-chai", "pullRequests": []}
-
-        with mock.patch.dict(os.environ, {"APP_ENV": "production", "K_REVISION": "great-minds-00010-abc"}, clear=False), \
-             mock.patch.object(app_mod, "fetch_staging_health", return_value=fake_staging_health), \
-             mock.patch.object(app_mod.feedback_service, "list_open_pull_requests", return_value=fake_open_prs), \
-             mock.patch.object(app_mod.feedback_service, "list_merged_pull_requests", return_value=fake_merged), \
-             mock.patch.object(app_mod, "pr_verification", return_value={"state": "passed"}), \
-             mock.patch.object(app_mod.feedback_service, "list_closed_issues", return_value={"issues": [], "githubOk": True, "repo": "sivaedupuganti/chilling-with-chai"}):
-            st_ov, ov_raw, _ = self._invoke(
-                "GET",
-                "/api/analytics/overview",
-                headers={"Authorization": f"Bearer {token}"},
-            )
+        for health, expected in (
+            ({"status": "ok", "gitSha": "2affec6471887d85065b9dc6405d1f7a315d2fc0"}, ("2affec6471887d85065b9dc6405d1f7a315d2fc0", True)),
+            ({}, ("", False)),
+        ):
+            with mock.patch.dict(os.environ, {"APP_ENV": "production"}, clear=False), \
+                 mock.patch.object(app_mod, "fetch_staging_health", return_value=health):
+                st_ov, ov_raw, _ = self._invoke(
+                    "GET", "/api/analytics/overview", headers={"Authorization": f"Bearer {token}"}
+                )
             self.assertEqual(st_ov, 200)
-            ov = json.loads(ov_raw)
-            dep = ov["deployment"]
-            self.assertEqual(dep["stagedPrNumbers"], [4])
-            self.assertEqual(dep["stagingRevision"], "great-minds-staging-00008-cj9")
-            pr4 = next(p for p in dep["openPrs"] if p["number"] == 4)
-            pr5 = next(p for p in dep["openPrs"] if p["number"] == 5)
-            self.assertTrue(pr4["onStaging"])
-            self.assertFalse(pr5["onStaging"])
-
-            # Approving unstaged PR #5 on Production is blocked (400)
-            st_bad, _, _ = self._invoke(
-                "POST",
-                "/api/analytics/promotion",
-                body={"action": "approve_pr", "prNumber": 5},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-            self.assertEqual(st_bad, 400)
-
-            # Nothing can be marked while the checks run or after they fail
-            for checks in ({"status": "validated", "ok": True, "stale": True}, {"status": "validated", "ok": False}):
-                for body in ({"action": "approve_pr", "prNumber": 4}, {"action": "approve_all"}):
-                    with mock.patch.dict(fake_staging_health, {"gameplayValidation": checks}):
-                        st_early, _, _ = self._invoke(
-                            "POST", "/api/analytics/promotion", body=body, headers={"Authorization": f"Bearer {token}"}
-                        )
-                    self.assertEqual(st_early, 409)
-
-            # Nor before an agent has validated it, or when the agent sent it back
-            for result in ({}, {"state": "failed"}):
-                for body in ({"action": "approve_pr", "prNumber": 4}, {"action": "approve_all"}):
-                    with mock.patch.object(app_mod, "pr_verification", return_value=result):
-                        st_early, early_raw, _ = self._invoke(
-                            "POST", "/api/analytics/promotion", body=body, headers={"Authorization": f"Bearer {token}"}
-                        )
-                    self.assertEqual(st_early, 409)
-                    self.assertIn("agent has not validated", early_raw.decode() if isinstance(early_raw, bytes) else early_raw)
-
-            # Approving staged PR #4 directly from Production succeeds and updates Production /api/health
-            st_app, app_raw, _ = self._invoke(
-                "POST",
-                "/api/analytics/promotion",
-                body={"action": "approve_pr", "prNumber": 4, "branch": "fix/issue-2", "title": "Fix #2"},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-            self.assertEqual(st_app, 200)
-            app_ov = json.loads(app_raw)
-            self.assertTrue(app_ov["health"]["promotionPending"])
-
-            # Marking tells GitHub to publish soon; the mark stands even when GitHub cannot be told
-            for started in (True, False):
-                for body in ({"action": "approve_pr", "prNumber": 4}, {"action": "approve_all"}):
-                    with mock.patch.object(app_mod.feedback_service, "start_publishing", return_value=started) as start:
-                        st_mark, mark_raw, _ = self._invoke(
-                            "POST", "/api/analytics/promotion", body=body, headers={"Authorization": f"Bearer {token}"}
-                        )
-                    start.assert_called_once_with(4)
-                    self.assertEqual(st_mark, 200)
-                    self.assertEqual(json.loads(mark_raw)["publishStarts"], started)
-            self.assertEqual(app_ov["health"]["promotionPrNumbers"], [4])
-            self.assertEqual(app_ov["health"]["promotionRevision"], "great-minds-staging-00008-cj9")
-
-            # Approve All keeps what is already queued, even without an agent result for it
-            app_mod.store.approve_pr_for_promotion("rev", 77, ADMIN_EMAIL, sha="7" * 40)
-            st_all, _, _ = self._invoke(
-                "POST", "/api/analytics/promotion", body={"action": "approve_all"}, headers={"Authorization": f"Bearer {token}"}
-            )
-            self.assertEqual(st_all, 200)
-            queued = {p["number"]: p["sha"] for p in app_mod.store.get_promotion_approval()["approvedPrs"]}
-            self.assertEqual(sorted(queued), [4, 77])
-            self.assertEqual(queued[77], "7" * 40)
-
-    def test_reject_pr_closes_pr_comments_requeues_linked_issue_and_clears_approval(self):
-        st_ok, ok_raw, _ = self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})
-        self.assertEqual(st_ok, 200)
-        token = json.loads(ok_raw)["token"]
-
-        # Pre-approve PR #23 so we also verify rejection removes it from the 6 PM queue
-        app_mod.store.approve_pr_for_promotion(
-            "great-minds-staging-00010-xyz",
-            23,
-            ADMIN_EMAIL,
-            branch="fix/issue-13",
-            title="Fix #13: Host ergonomics",
-        )
-
-        # Missing/too-short feedback returns 400
-        st_short, short_raw, _ = self._invoke(
-            "POST",
-            "/api/analytics/promotion",
-            body={"action": "reject_pr", "prNumber": 23, "feedback": "no"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        self.assertEqual(st_short, 400)
-        self.assertIn("description", json.loads(short_raw).get("error", "").lower())
-
-        gh_calls = []
-
-        def fake_gh_req(method, path, payload=None, require_token=False, timeout=6.0):
-            gh_calls.append((method, path, payload))
-            if method == "GET" and path.endswith("/pulls/23"):
-                return 200, {
-                    "number": 23,
-                    "title": "Fix #13: Host ergonomics",
-                    "body": "Fixes #13\n\nAdds host shortcut.",
-                    "html_url": "https://github.com/sivaedupuganti/chilling-with-chai/pull/23",
-                    "merged": False,
-                    "head": {"ref": "fix/issue-13"},
-                }
-            if method == "GET" and path.endswith("/issues/13"):
-                return 200, {
-                    "number": 13,
-                    "state": "open",
-                    "html_url": "https://github.com/sivaedupuganti/chilling-with-chai/issues/13",
-                    "labels": [{"name": "enhancement"}, {"name": "P1"}],
-                }
-            if method == "POST" and path.endswith("/labels"):
-                return 422, {"message": "already_exists"}
-            if method == "PATCH" and path.endswith("/issues/13"):
-                return 200, {"number": 13, "state": "open", "labels": payload.get("labels", [])}
-            if method == "POST" and path.endswith("/issues/13/comments"):
-                return 201, {"id": 101}
-            if method == "POST" and path.endswith("/issues/23/comments"):
-                return 201, {"id": 102}
-            if method == "PATCH" and path.endswith("/pulls/23"):
-                return 200, {"number": 23, "state": "closed"}
-            if method == "DELETE" and path.endswith("/git/refs/heads/fix/issue-13"):
-                return 204, {}
-            return 200, []
-
-        with mock.patch.dict(os.environ, {"APP_ENV": "production", "GITHUB_TOKEN": "ghp_test_token"}, clear=False), \
-             mock.patch.object(app_mod.feedback_service, "_github_request", side_effect=fake_gh_req), \
-             mock.patch.object(app_mod, "fetch_staging_health", return_value={"status": "ok", "stagedPrNumbers": []}), \
-             mock.patch.object(app_mod.feedback_service, "list_open_pull_requests", return_value={"pullRequests": [], "githubOk": True, "repo": "sivaedupuganti/chilling-with-chai"}), \
-             mock.patch.object(app_mod.feedback_service, "list_merged_pull_requests", return_value={"pullRequests": [], "githubOk": True, "repo": "sivaedupuganti/chilling-with-chai"}), \
-             mock.patch.object(app_mod.feedback_service, "list_closed_issues", return_value={"issues": [], "githubOk": True, "repo": "sivaedupuganti/chilling-with-chai"}), \
-             mock.patch.object(app_mod.feedback_service, "list_open_issues", return_value={"issues": [], "total": 0, "githubConfigured": True, "repoIssuesUrl": "https://github.com/sivaedupuganti/chilling-with-chai/issues"}):
-            st_rej, rej_raw, _ = self._invoke(
-                "POST",
-                "/api/analytics/promotion",
-                body={
-                    "action": "reject_pr",
-                    "prNumber": 23,
-                    "issueNumber": 13,
-                    "feedback": "Button still overlaps on mobile Safari; please move it below the lobby header.",
-                },
-                headers={"Authorization": f"Bearer {token}"},
-            )
-            self.assertEqual(st_rej, 200, rej_raw)
-            data = json.loads(rej_raw)
-            rej = data["rejection"]
-            self.assertTrue(rej["ok"])
-            self.assertEqual(rej["prNumber"], 23)
-            self.assertEqual(rej["issueNumber"], 13)
-            self.assertFalse(rej["createdIssue"])
-            self.assertTrue(rej["closed"])
-            self.assertTrue(rej["branchDeleted"])
-
-            # Verify PR #23 was removed from the 6 PM publish approval queue
-            self.assertFalse(data["health"]["promotionPending"])
-            self.assertEqual(data["health"]["promotionPrNumbers"], [])
-
-            # Verify linked issue #13 kept P1 priority + got needs-rework label + admin feedback comment
-            issue_patch = next(c for c in gh_calls if c[0] == "PATCH" and c[1].endswith("/issues/13"))
-            self.assertEqual(issue_patch[2]["state"], "open")
-            self.assertIn("P1", issue_patch[2]["labels"])
-            self.assertIn("needs-rework", issue_patch[2]["labels"])
-
-            issue_comment = next(c for c in gh_calls if c[0] == "POST" and c[1].endswith("/issues/13/comments"))
-            self.assertIn("mobile Safari", issue_comment[2]["body"])
-
-            pr_close = next(c for c in gh_calls if c[0] == "PATCH" and c[1].endswith("/pulls/23"))
-            self.assertEqual(pr_close[2]["state"], "closed")
-
-            branch_del = next(c for c in gh_calls if c[0] == "DELETE" and c[1].endswith("/git/refs/heads/fix/issue-13"))
-            self.assertIsNotNone(branch_del)
-
-    def test_reject_direct_pr_without_linked_issue_creates_prioritized_rework_issue(self):
-        gh_calls = []
-
-        def fake_gh_req(method, path, payload=None, require_token=False, timeout=6.0):
-            gh_calls.append((method, path, payload))
-            if method == "GET" and path.endswith("/pulls/40"):
-                return 200, {
-                    "number": 40,
-                    "title": "Tweak lobby animations",
-                    "body": "Small animation adjustment.",
-                    "html_url": "https://github.com/sivaedupuganti/chilling-with-chai/pull/40",
-                    "merged": False,
-                    "head": {"ref": "feature/lobby-anim"},
-                }
-            if method == "POST" and path.endswith("/labels"):
-                return 201, {}
-            if method == "POST" and path.endswith("/issues"):
-                return 201, {
-                    "number": 99,
-                    "html_url": "https://github.com/sivaedupuganti/chilling-with-chai/issues/99",
-                }
-            if method == "POST" and path.endswith("/issues/40/comments"):
-                return 201, {"id": 201}
-            if method == "PATCH" and path.endswith("/pulls/40"):
-                return 200, {"number": 40, "state": "closed"}
-            return 200, {}
-
-        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_test_token"}, clear=False), \
-             mock.patch.object(app_mod.feedback_service, "_github_request", side_effect=fake_gh_req):
-            code, res = app_mod.feedback_service.reject_pull_request(
-                40,
-                "Animation flickers when dark mode is enabled.",
-                admin_email=ADMIN_EMAIL,
-            )
-            self.assertEqual(code, 200, res)
-            self.assertTrue(res["createdIssue"])
-            self.assertEqual(res["issueNumber"], 99)
-            self.assertFalse(res["branchDeleted"])  # non-fix/ branch is left untouched
-
-            issue_create = next(c for c in gh_calls if c[0] == "POST" and c[1].endswith("/issues"))
-            self.assertIn("prioritized", issue_create[2]["labels"])
-            self.assertIn("needs-rework", issue_create[2]["labels"])
-            self.assertIn("dark mode", issue_create[2]["body"])
+            dep = json.loads(ov_raw)["deployment"]
+            self.assertEqual((dep["stagingGitSha"], dep["stagingReachable"]), expected)
 
 
 if __name__ == "__main__":
