@@ -3,7 +3,10 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -471,6 +474,145 @@ class TestGitHubFeedback(unittest.TestCase):
             pushed = next(i for i in res["issues"] if i["number"] == 2)
             self.assertEqual(pushed["votes"], 3)
             self.assertTrue(pushed["upvotedByMe"])
+
+
+class FakeRejectAPI(FakeGitHubAPI):
+    """Adds closing/reopening, comments listing and open PRs to the issue mock."""
+
+    def __init__(self, initial_issues=None, prs=None, fail=None):
+        super().__init__(initial_issues)
+        self.prs = prs or []
+        self.fail = fail or set()
+
+    def __call__(self, method, url, headers, payload):
+        if method == "GET" and "/pulls?" in url:
+            return 200, self.prs
+        if method == "GET" and url.split("?")[0].endswith("/comments"):
+            num = int(url.split("/issues/")[1].split("/")[0])
+            return 200, [
+                {"body": b, "author_association": "OWNER"} for b in self.comments.get(num, [])
+            ]
+        if method == "POST" and url.endswith("/comments") and "comment" in self.fail:
+            self.calls.append((method, url, payload))
+            return 403, {"message": "Forbidden"}
+        if method == "PATCH" and payload and "state" in payload:
+            self.calls.append((method, url, payload))
+            if "close" in self.fail:
+                return 500, {"message": "boom"}
+            issue = self.issues[int(url.rsplit("/", 1)[1])]
+            issue["state"] = payload["state"]
+            issue["state_reason"] = payload["state_reason"]
+            return 200, issue
+        if method == "GET" and "/issues?state=closed" in url:
+            return 200, [i for i in self.issues.values() if i["state"] == "closed"]
+        return super().__call__(method, url, headers, payload)
+
+
+class TestRejectIssue(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = ArcadeStore(Path(self._tmp.name) / "arcade.json")
+        self.env = patch.dict(os.environ, {"GITHUB_TOKEN": "t", "GITHUB_REPO": "sivaedupuganti/chilling-with-chai"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self._tmp.cleanup()
+
+    def _service(self, api):
+        return GitHubFeedbackService(store_ref=self.store, http_fn=api)
+
+    def test_empty_reason_is_refused_without_calling_github(self):
+        api = FakeRejectAPI([{"number": 5, "title": "Idea"}])
+        code, res = self._service(api).reject_issue(5, "   ")
+        self.assertEqual(code, 400)
+        self.assertIn("reason", res["error"].lower())
+        self.assertEqual(api.calls, [])
+
+    def test_reject_comments_then_closes_as_not_planned_and_lists_reason(self):
+        api = FakeRejectAPI([{"number": 5, "title": "Idea"}])
+        svc = self._service(api)
+        code, res = svc.reject_issue(5, "Out of scope for kids")
+        self.assertEqual(code, 200, res)
+        self.assertIn("Out of scope for kids", api.comments[5][0])
+        self.assertEqual(api.issues[5]["state"], "closed")
+        self.assertEqual(api.issues[5]["state_reason"], "not_planned")
+        closed = svc.list_closed_issues(force_refresh=True)
+        self.assertEqual(closed["issues"], [])
+        self.assertEqual(closed["rejectedIssues"][0]["rejectReason"], "Out of scope for kids")
+        code, _ = svc.reopen_issue(5)
+        self.assertEqual(code, 200)
+        self.assertEqual(api.issues[5]["state"], "open")
+
+    def test_claimed_issue_or_issue_with_open_pr_cannot_be_rejected(self):
+        api = FakeRejectAPI(
+            [
+                {"number": 6, "title": "Claimed", "labels": ["claimed:ginger"]},
+                {"number": 7, "title": "Has PR"},
+            ],
+            prs=[{"number": 70, "title": "Fix", "body": "Fixes #7", "head": {"ref": "fix/x"}, "user": {}}],
+        )
+        svc = self._service(api)
+        self.assertEqual(svc.reject_issue(6, "no")[0], 409)
+        self.assertEqual(svc.reject_issue(7, "no")[0], 409)
+        self.assertEqual(api.issues[6]["state"], "open")
+        self.assertEqual(api.issues[7]["state"], "open")
+        self.assertEqual(api.comments, {})
+
+    def test_github_refusal_returns_error_and_issue_stays_open(self):
+        api = FakeRejectAPI([{"number": 8, "title": "A"}], fail={"comment"})
+        code, res = self._service(api).reject_issue(8, "reason")
+        self.assertGreaterEqual(code, 400)
+        self.assertIn("not rejected", res["error"])
+        self.assertEqual(api.issues[8]["state"], "open")
+        api = FakeRejectAPI([{"number": 9, "title": "B"}], fail={"close"})
+        code, res = self._service(api).reject_issue(9, "reason")
+        self.assertGreaterEqual(code, 400)
+        self.assertEqual(api.issues[9]["state"], "open")
+
+    def test_reopen_only_rejected_issues(self):
+        api = FakeRejectAPI([{"number": 10, "title": "A"}])
+        self.assertEqual(self._service(api).reopen_issue(10)[0], 409)
+
+    def test_a_reason_that_github_would_show_as_empty_is_refused(self):
+        api = FakeRejectAPI([{"number": 5, "title": "Idea"}])
+        for reason in ("<!-- cwc:rejected -->", " <!-- a\nb --> ", "<!-- never closed"):
+            self.assertEqual(self._service(api).reject_issue(5, reason)[0], 400, reason)
+        self.assertEqual(api.calls, [])
+        self.assertEqual(self._service(api).reject_issue(5, "Too niche <!-- cwc:rejected -->")[0], 200)
+        self.assertEqual(api.comments[5][0].count("<!--"), 1)
+
+    def test_trying_again_after_a_failed_closing_does_not_repeat_the_reason(self):
+        api = FakeRejectAPI([{"number": 9, "title": "B"}], fail={"close"})
+        svc = self._service(api)
+        self.assertGreaterEqual(svc.reject_issue(9, "Too niche")[0], 400)
+        api.fail = set()
+        self.assertEqual(svc.reject_issue(9, "Too niche")[0], 200)
+        self.assertEqual(len(api.comments[9]), 1)
+        self.assertEqual(api.issues[9]["state"], "closed")
+
+    def test_endpoints_require_admin(self):
+        import server.app as app_mod
+
+        server = app_mod.ArcadeHTTPServer(("127.0.0.1", 0), app_mod.GreatMindsHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(app_mod.feedback_service, "reject_issue") as reject, patch.object(
+            app_mod.feedback_service, "reopen_issue"
+        ) as reopen:
+            for path in ("issue-reject", "issue-reopen"):
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{server.server_address[1]}/api/analytics/{path}",
+                    data=json.dumps({"issueNumber": 5, "reason": "no"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(refused.exception.code, 401)
+                refused.exception.close()
+        reject.assert_not_called()
+        reopen.assert_not_called()
 
 
 if __name__ == "__main__":
