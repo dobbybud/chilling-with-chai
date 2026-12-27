@@ -17,6 +17,7 @@
     olderKindFilter: "all", // all | bug | feature
     olderExpanded: false,
     doneExpanded: false,
+    openVersionIds: {}, // which "Version details" are open: { staging, production }
     sortBy: "rank", // rank | plays | p7 | r7 | rd7 | p30 | pop | live
     sortDir: "asc",
     autoRefresh: true,
@@ -853,8 +854,8 @@
              </div>
            </div>`;
     // Opens with a tap or the keyboard, unlike a title tooltip.
-    const renderVersionIds = (...ids) => `
-      <details class="admin-env-ids">
+    const renderVersionIds = (env, ...ids) => `
+      <details class="admin-env-ids" data-version-ids="${env}" ${adminState.openVersionIds[env] ? "open" : ""}>
         <summary>Version details</summary>
         ${ids
           .filter(([, value]) => value)
@@ -885,7 +886,7 @@
               }
             </div>
             <div class="admin-env-sub admin-env-sub-actions">
-              ${stagingSha ? renderVersionIds(["Commit", stagingSha.slice(0, 7)]) : ""}
+              ${stagingSha ? renderVersionIds("staging", ["Commit", stagingSha.slice(0, 7)]) : ""}
               ${
                 stagingSha && !upToDate
                   ? `<a class="btn btn-teal btn-xs" href="${esc(dep.approvalUrl)}" target="_blank" rel="noopener">Approve on GitHub ↗</a>`
@@ -905,7 +906,7 @@
               </span>
             </div>
             <div class="admin-env-main"><strong>What players use now</strong></div>
-            <div class="admin-env-sub">${renderVersionIds(["Commit", shortSha], ["Revision", currentRev])}</div>
+            <div class="admin-env-sub">${renderVersionIds("production", ["Commit", shortSha], ["Revision", currentRev])}</div>
           </div>
         </div>
       `;
@@ -1630,6 +1631,12 @@
       adminState.olderExpanded = !adminState.olderExpanded;
       repaint();
     });
+
+    document.querySelectorAll("[data-version-ids]").forEach((el) =>
+      el.addEventListener("toggle", () => {
+        adminState.openVersionIds[el.dataset.versionIds] = el.open;
+      })
+    );
 
     document.getElementById("btn-toggle-done")?.addEventListener("click", () => {
       adminState.doneExpanded = !adminState.doneExpanded;

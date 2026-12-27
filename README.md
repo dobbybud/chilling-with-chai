@@ -185,7 +185,7 @@ Players can open the **Help Me Improve** drawer from the top bar without leaving
 │   ├── game_logic.py           # Multi-template room state machine & viewer-scoped serialization
 │   ├── spell_fix.py            # Great Minds offline spell-check, US/UK & OOV typo grouping engine
 │   ├── room_persistence.py     # Per-room atomic JSON snapshots (/data/rooms/<CODE>.json) for handoff
-│   ├── store.py                # Atomic JSON persistence, analytics, promotion queue, daily ranking & seeding
+│   ├── store.py                # Atomic JSON persistence, analytics, daily ranking & seeding
 │   ├── github_feedback.py      # Direct GitHub Issues feedback, PR listing, issue priority labels & auto-upvoting
 │   ├── live_validator.py       # Optional Gemini live fact-checker with caching & offline fallback
 │   ├── security.py             # Shared-Wi-Fi rate limiter, abuse guard, kid-safe filter & origin checks
