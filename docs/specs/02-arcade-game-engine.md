@@ -6,7 +6,7 @@
 - **Commands**: `POST /api/action` with JSON body `{ type, clientId, code, ... }`.
 - **State Push**: `GET /api/events?room=<CODE>&clientId=<ID>` opens a persistent **Server-Sent Events (SSE)** stream (`text/event-stream`).
   - On connect: sends an immediate `state` snapshot tailored to `clientId` and marks the player `connected: true`.
-  - Heartbeat: emits `: ping\n\n` every 15 seconds to keep proxies and mobile browsers alive.
+  - Heartbeat: sends a `{"type": "ping"}` message after 5 seconds of silence. A phone that hears nothing for 15 seconds replaces its stream.
   - On disconnect: removes that subscription queue; if no other tab for `clientId` remains connected, marks the player `connected: false`, reassigns `hostId` to another connected client if the host left, and broadcasts updated state.
 - **Concurrency**: A single global `threading.RLock` (`state_lock`) protects `rooms` and `subscribers`. Every state mutation runs under `state_lock`, then broadcasts per-viewer serialized payloads to each subscriber's bounded `queue.Queue(maxsize=40)`.
 
