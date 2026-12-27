@@ -261,6 +261,7 @@ def set_paused(repo: str, number: int, owner: str, paused: bool) -> Tuple[bool, 
 
 def find_failed_tests(repo: str, prs: Sequence[Dict[str, Any]]) -> None:
     """Mark the PRs whose latest commit failed the Tests workflow. A run that is still going does not count."""
+    failures = ("failure", "timed_out", "startup_failure")
     for pr in prs:
         try:
             runs = (gh_api(f"repos/{repo}/commits/{pr['headSha']}/check-runs?check_name=tests&filter=all") or {}).get("check_runs") or []
@@ -268,7 +269,7 @@ def find_failed_tests(repo: str, prs: Sequence[Dict[str, Any]]) -> None:
             continue
         done = [
             r for r in runs
-            if r.get("conclusion") in ("success", "failure") and (r.get("app") or {}).get("slug") == "github-actions"
+            if r.get("conclusion") in ("success", *failures) and (r.get("app") or {}).get("slug") == "github-actions"
         ]
         latest = max(done, key=lambda r: str(r.get("completed_at") or ""), default={})
-        pr["testsFailed"] = latest.get("conclusion") == "failure"
+        pr["testsFailed"] = latest.get("conclusion") in failures
