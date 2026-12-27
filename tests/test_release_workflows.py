@@ -35,7 +35,7 @@ class TestReleaseWorkflows(unittest.TestCase):
         self.assertIn("    environment:\n      name: production\n", publish_job)
         self.assertIn("ref: ${{ inputs.version }}", publish_job)
         self.assertNotIn("id-token: write", request_job)
-        self.assertIn("git merge-base --is-ancestor", request_job)
+        self.assertIn("run: ./scripts/request_approval.sh", request_job)
 
     def test_inputs_never_reach_a_shell_directly(self):
         for path in WORKFLOWS.glob("*.yml"):

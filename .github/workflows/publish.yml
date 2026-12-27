@@ -15,9 +15,6 @@ on:
 
 permissions: {}
 
-env:
-  VERSION: ${{ inputs.version }}
-
 jobs:
   request:
     if: github.ref == 'refs/heads/main'
@@ -31,33 +28,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Show what this version changes
-        run: |
-          [[ "$VERSION" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$VERSION" HEAD || {
-            echo "::error::$VERSION is not a full commit id on main"; exit 1; }
-          live="$(curl -fsS --max-time 20 https://chillinwithchai.fun/api/health | jq -r .gitSha)"
-          {
-            echo "## Version ${VERSION:0:7}"
-            echo "Try it on [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app), then approve or reject it here."
-            echo
-            if ! git merge-base --is-ancestor "$live" "$VERSION"; then
-              echo "**This goes back to an older version.** It removes:"
-              git log --first-parent --format='- %s' "$VERSION..$live"
-            elif [[ "$live" == "$VERSION" ]]; then
-              echo "This version is already live."
-            else
-              echo "New since the live version:"
-              git log --first-parent --format='- %s' "$live..$VERSION"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Replace older requests
+      - name: Check the version and show what it changes
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          runs="repos/$GITHUB_REPOSITORY/actions"
-          for id in $(gh api "$runs/workflows/publish.yml/runs?status=waiting&per_page=100" --jq '.workflow_runs[].id'); do
-            if (( id < GITHUB_RUN_ID )); then gh api -X POST "$runs/runs/$id/cancel" || true; fi  # it may have just been approved
-          done
+          VERSION: ${{ inputs.version }}
+        run: ./scripts/request_approval.sh
 
   publish:
     needs: request

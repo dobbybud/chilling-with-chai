@@ -50,7 +50,7 @@ To check somebody else's PR, follow [`goal-validator.md`](../.agents/agents/goal
 
 **Revert a PR:** the **Revert** button on the PR opens a new one. Reopen the issue.
 
-**Go back to an older version:** in **Actions, Publish, Run workflow**, enter the full commit id of a version that passed on Staging. Admin approves it like any other. In an emergency, `./scripts/deploy_blue_green.sh --rollback` moves players to the previous version within seconds. It needs a computer that is signed in to Google Cloud.
+**Go back to an older version:** in **Actions, Publish, Run workflow**, enter the full commit id of a version that passed on Staging. Admin approves it like any other. This works for versions released with this process (from #94 on); before that, only the rollback below works. In an emergency, `./scripts/deploy_blue_green.sh --rollback` moves players to the previous version within seconds. It needs a computer that is signed in to Google Cloud.
 
 ## Access
 

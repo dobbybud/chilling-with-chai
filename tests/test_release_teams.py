@@ -430,6 +430,71 @@ class TestDeployScripts(unittest.TestCase):
         self.assertIn("blue=100", log)
 
 
+class TestRequestApproval(unittest.TestCase):
+    """The step before the owner's approval, with stand-ins for gh and curl."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.versions = []
+        for n in range(4):
+            self.git("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", f"Change {n}")
+            self.versions.append(self.git("rev-parse", "HEAD"))
+        for name, body in (
+            ("gh", 'case "$*" in *environments/production*) printf "$REVIEWERS" ;; *status=waiting*) printf "$WAITING" ;; *) echo "$*" >> "$LOG" ;; esac\n'),
+            ("curl", '[[ -n "$LIVE" ]] || exit 22\nprintf \'{"gitSha": "%s"}\' "$LIVE"\n'),
+        ):
+            (self.tmp / name).write_text("#!/bin/bash\n" + body)
+            (self.tmp / name).chmod(0o755)
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def ask(self, version, live, reviewers="7", waiting=()):
+        log, summary = self.tmp / "log", self.tmp / "summary"
+        log.write_text("")
+        summary.write_text("")
+        env = {
+            "PATH": f"{self.tmp}:{os.environ['PATH']}", "HOME": str(self.tmp), "LOG": str(log), "GITHUB_STEP_SUMMARY": str(summary),
+            "VERSION": version, "LIVE": live, "REVIEWERS": reviewers, "GITHUB_REPOSITORY": REPO, "GITHUB_REPOSITORY_OWNER_ID": "7",
+            "GITHUB_RUN_ID": "50", "WAITING": "".join(f"{run} Publish {sha}\\n" for run, sha in waiting),
+        }
+        code = subprocess.run(["/bin/bash", str(REPO_DIR / "scripts" / "request_approval.sh")], cwd=self.repo, env=env, capture_output=True).returncode
+        return code, summary.read_text(), re.findall(r"runs/(\d+)/cancel", log.read_text())
+
+    def test_nothing_is_offered_unless_only_the_owner_can_approve(self):
+        for reviewers in ("", "8", "7,8"):
+            code, summary, _ = self.ask(self.versions[1], self.versions[0], reviewers)
+            self.assertNotEqual(code, 0, reviewers)
+            self.assertEqual(summary, "")
+
+    def test_only_a_version_of_main_is_offered(self):
+        for version in ("", "main", self.versions[1][:7], SHA_A):
+            self.assertNotEqual(self.ask(version, self.versions[0])[0], 0)
+
+    def test_the_owner_sees_what_changes(self):
+        old, live, new, newest = self.versions
+        code, summary, _ = self.ask(newest, live)
+        self.assertEqual(code, 0)
+        self.assertIn("New since the live version:\n- Change 3\n- Change 2\n", summary)
+        self.assertIn("goes back to an older version", self.ask(old, live)[1])
+        self.assertIn("already live", self.ask(live, live)[1])
+        code, summary, _ = self.ask(new, "")
+        self.assertEqual(code, 0)
+        self.assertIn("did not say which version", summary)
+
+    def test_a_newer_version_replaces_older_requests_but_not_one_to_go_back(self):
+        old, live, new, newest = self.versions
+        waiting = ((10, new), (11, old), (60, newest))
+        self.assertEqual(self.ask(newest, live, waiting=waiting)[2], ["10"])
+        self.assertEqual(self.ask(old, live, waiting=waiting)[2], ["10"])
+        self.assertEqual(self.ask(newest, "", waiting=waiting)[::2], (0, []))
+
+
 class TestAssetVersions(unittest.TestCase):
     def test_asset_versions_follow_file_content(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(app_mod, "PUBLIC_DIR", Path(tmp)):
