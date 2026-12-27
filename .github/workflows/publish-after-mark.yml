@@ -11,12 +11,13 @@ name: Publish after a mark
 on:
   issues:
     types: [labeled]
+  workflow_dispatch: # publish.yml, when it has to try again
 
 permissions: {}
 
 jobs:
   publish:
-    if: github.event.label.name == 'publish-soon'
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'publish-soon'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # On the job, so that adding any other label does not stop a wait.

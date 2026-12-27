@@ -12,12 +12,12 @@ def read(name):
 class TestReleaseWorkflows(unittest.TestCase):
     def test_prs_are_collected_before_staging_starts(self):
         text = read("collect-release.yml")
-        self.assertIn("types: [synchronize, ready_for_review, reopened]", text)
+        self.assertIn("types: [synchronize, ready_for_review, reopened, closed]", text)
         self.assertIn("\n  workflow_dispatch:\n", text)
         self.assertIn("!github.event.pull_request.draft", text)
         self.assertIn("head.repo.full_name == github.repository", text)
         self.assertIn("cancel-in-progress: true", text)
-        self.assertIn("sleep 300", text)
+        self.assertIn("MINUTES: ${{ inputs.minutes || '5' }}", text)
         self.assertIn("actions/workflows/stage.yml/dispatches", text)
         self.assertNotIn("actions/checkout", text)
 
@@ -32,9 +32,18 @@ class TestReleaseWorkflows(unittest.TestCase):
         text = read("stage.yml")
         self.assertIn("if: needs.stage.outputs.deployed == 'true'", text)
         self.assertIn(".adminApprovals", text)
-        login_job, publish_job = text.split("  publish-marked:")
+        login_job, other_jobs = text.split("  look-again:")
         self.assertNotIn("actions: write", login_job)
-        self.assertNotIn("id-token", publish_job)
+        self.assertNotIn("id-token", other_jobs)
+
+    def test_a_run_that_could_not_finish_is_tried_again_without_the_timer(self):
+        stage, publish = read("stage.yml"), read("publish.yml")
+        self.assertIn('echo "next=5" >> "$GITHUB_OUTPUT"', stage)
+        self.assertIn("needs.stage.outputs.next != ''", stage)
+        self.assertIn("collect-release.yml/dispatches", stage)
+        self.assertIn('echo "retry=true" >> "$GITHUB_OUTPUT"', publish)
+        self.assertIn("publish-after-mark.yml/dispatches", publish)
+        self.assertIn("workflow_dispatch:", read("publish-after-mark.yml"))
 
     def test_every_push_is_tested_without_write_access(self):
         text = read("tests.yml")

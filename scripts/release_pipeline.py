@@ -73,6 +73,7 @@ VERIFY_FAILED_MARK = "<!-- staging-verify-failed -->"
 CONTRIBUTOR_LABELS = {"help wanted", "good first issue"}
 MAX_AUTO_REWORK_ATTEMPTS = 2
 MAX_WAITING_PRS = 5
+HEALTH_RETRY_SECONDS = 10
 MAX_REVIEW_SECONDS = 2 * 3600  # how long new PRs wait for the release under review
 PRIORITY_ORDER = {"p0": 0, "urgent": 0, "p1": 1, "priority:high": 1, "prioritized": 2}
 EXIT_BUSY = 3
@@ -393,12 +394,15 @@ def _fetch_json(url: str, timeout: float = 10.0) -> Dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _health(url: str) -> Dict[str, Any]:
-    try:
-        return _fetch_json(f"{url}/api/health")
-    except Exception as exc:
-        print(f"⚠️  Could not reach {url}: {exc}", file=sys.stderr)
-        return {}
+def _health(url: str, attempts: int = 1) -> Dict[str, Any]:
+    for left in reversed(range(attempts)):
+        try:
+            return _fetch_json(f"{url}/api/health")
+        except Exception as exc:
+            print(f"⚠️  Could not reach {url}: {exc}", file=sys.stderr)
+        if left:
+            time.sleep(HEALTH_RETRY_SECONDS)
+    return {}
 
 
 def _main_sha(repo: str) -> str:
@@ -636,15 +640,21 @@ def cmd_stage(args: argparse.Namespace) -> int:
 
     with support.deploy_lock(STAGING_LOCK, {**TEAMS, **PUBLISHERS}.get(owner, owner), "Staging"):
         # Read Staging inside the lock, so a deploy that just finished is not repeated.
-        health = _health(STAGING_URL)
+        health = _health(STAGING_URL, attempts=5)
         state = _staging_state(args.repo, ready, health)
-        if health and not state["needsSync"] and not args.force:
+        # Without a result for what is deployed, the last run stopped halfway, so it is done again.
+        if health and not state["needsSync"] and not state["needsValidation"] and not (args.now or args.force):
             print("Staging already has every ready PR at its latest commit. Nothing to deploy.")
             return 0
         wait = release_wait(state, ready, health) if health and not (args.now or args.force) else ""
         if wait:
             print(wait)
+            if state["missingFromStaging"] or state["updatedSinceStaging"]:
+                _tell_workflow("next", "30")
             return 0
+        if not state["mainMoved"] and not args.force and _is_publishing():
+            print("A release is being published from what is on Staging, so it was not changed. Try again later.")
+            return EXIT_BUSY
         # Not activeSse: closed connections stay counted for a while, including our own checks'.
         if int(health.get("recentPlayers", health.get("activePlayers")) or 0) > 0 and not args.force:
             print("Someone is playing in a Staging room, so it was not redeployed. Try again later.")
@@ -679,12 +689,24 @@ def cmd_stage(args: argparse.Namespace) -> int:
         print("\n🔎 Looking for the PR behind the failed checks...")
         args_diag = argparse.Namespace(report=str(report_path), prs="", repo=args.repo, json=False, isolate=False)
         cmd_diagnose(args_diag)
-    if code != 0 and args.hold_culprits:
-        _hold_culprits(args.repo, str(report_path), build["included"])
-    if code == 0 and os.environ.get("GITHUB_OUTPUT"):
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-            fh.write("deployed=true\n")
+    if code != 0 and args.hold_culprits and _hold_culprits(args.repo, str(report_path), build["included"]):
+        _tell_workflow("next", "5")  # the next release has the others
+    if code == 0:
+        _tell_workflow("deployed", "true")
     return 1 if code else 0
+
+
+def _tell_workflow(name: str, value: str) -> None:
+    """Set an output of the Deploy Staging workflow. `next` is in how many minutes it should look again."""
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"{name}={value}\n")
+
+
+def _is_publishing() -> bool:
+    release = _health(PRODUCTION_URL).get("release") or {}
+    age = time.time() - int(release.get("updatedAt") or 0) / 1000
+    return release.get("state") == "publishing" and age < support.LOCK_TTL_SECONDS
 
 
 def _wait_for_receipt(seconds: int = 180) -> None:
@@ -698,15 +720,15 @@ def _wait_for_receipt(seconds: int = 180) -> None:
     print("⚠️  Staging does not show the result of its checks yet.", file=sys.stderr)
 
 
-def _hold_culprits(repo: str, report_path: str, staged: Sequence[Dict[str, Any]]) -> None:
-    """Leave out the PRs that fail on their own. The next run deploys the others.
+def _hold_culprits(repo: str, report_path: str, staged: Sequence[Dict[str, Any]]) -> bool:
+    """Leave out the PRs that fail on their own. Returns whether there were any.
 
     Without a report the deploy stopped before the game checks, so the unit tests are run instead.
     """
     report = Path(report_path)
     result = json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
     if not staged or (result and result.get("ok")):
-        return
+        return False
     games = result.get("failedGames") or [] if result else None  # [] means the checks outside the games failed
     what = "the unit tests fail" if games is None else "these games fail their checks" if games else "the site checks fail"
     found = _isolate(games, staged)
@@ -721,6 +743,7 @@ def _hold_culprits(repo: str, report_path: str, staged: Sequence[Dict[str, Any]]
             # The commits that were tested, not a fix that was pushed in the meantime.
             shas={p["number"]: p["headSha"] for p in staged},
         ))
+    return bool(found["mainPasses"] and found["culprits"])
 
 
 def _isolate(games: Optional[Sequence[str]], suspects: Sequence[Dict[str, Any]]) -> Dict[str, Any]:

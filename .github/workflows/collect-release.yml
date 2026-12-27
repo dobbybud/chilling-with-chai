@@ -1,6 +1,6 @@
 name: Collect the next release
 
-# Waits until no PR was opened, updated or sent back for 5 minutes, then starts Deploy Staging, so PRs
+# Waits until no PR was opened, updated, closed or sent back for 5 minutes, then starts Deploy Staging, so PRs
 # from every team go out together. Deploy Staging decides what happens: while a release is being
 # reviewed, new PRs wait for the next one.
 #
@@ -11,8 +11,12 @@ name: Collect the next release
 on:
   pull_request:
     branches: [main]
-    types: [synchronize, ready_for_review, reopened]
+    types: [synchronize, ready_for_review, reopened, closed]
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to wait
+        default: "5"
 
 permissions: {}
 
@@ -22,7 +26,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     # On the job, so that a draft or a fork does not stop a wait.
     concurrency:
       group: collect-release
@@ -30,8 +34,10 @@ jobs:
     permissions:
       actions: write # starts the Deploy Staging workflow
     steps:
-      - name: Wait 5 minutes for more PRs
-        run: sleep 300
+      - name: Wait for more PRs
+        env:
+          MINUTES: ${{ inputs.minutes || '5' }}
+        run: sleep "${MINUTES}m"
       - name: Start Deploy Staging
         env:
           GH_TOKEN: ${{ github.token }}

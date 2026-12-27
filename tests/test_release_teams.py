@@ -498,6 +498,7 @@ class TestReleaseCutOff(FakeServicesCase):
         super().setUp()
         self.svc.issues = {n: make_issue(n, "claimed:masala") for n in (1, 2, 3)}
         self.svc.prs = {9: make_pr(9), 10: make_pr(10, sha=SHA_B, body="Fixes #2")}
+        self.production = {}
         self.staging = {
             "stagedPrs": [{"number": 9, "sha": SHA_A}], "baseSha": SHA_C,
             "gameplayValidation": {"status": "validated", "ok": True, "validatedAt": int(time.time() * 1000)},
@@ -511,10 +512,13 @@ class TestReleaseCutOff(FakeServicesCase):
             built.append([p["number"] for p in ready])
             raise support.PipelineError("stop here")
 
-        with patch.object(pipeline, "_health", lambda _url: self.staging), \
+        with patch.object(pipeline, "_health", lambda url, **_k: self.staging if url == pipeline.STAGING_URL else self.production), \
                 patch.object(support, "deploy_lock", lambda *_a: contextlib.nullcontext()), \
                 patch.object(support, "combined_build", build):
-            self.out = self.cli("stage", *flags)[1]
+            output = Path(tempfile.mkdtemp()) / "output"
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
+                self.code, self.out = self.cli("stage", *flags)
+            self.look_again = output.read_text() if output.exists() else ""
         return built[0] if built else None
 
     def comment(self, number, mark, sha):
@@ -524,6 +528,7 @@ class TestReleaseCutOff(FakeServicesCase):
     def test_a_new_pr_waits_for_the_next_release(self):
         self.assertIsNone(self.stage())
         self.assertIn("being reviewed: #9. Next release: #10.", self.out)
+        self.assertEqual(self.look_again, "next=30\n")
         self.comment(9, "verified", SHA_A)  # now it waits for Admin
         self.assertIsNone(self.stage())
         self.assertEqual(self.stage("--now"), [9, 10])
@@ -552,6 +557,24 @@ class TestReleaseCutOff(FakeServicesCase):
         self.assertIsNone(self.stage())
         self.staging["gameplayValidation"]["validatedAt"] = 1  # and not later either: nothing new waits
         self.assertIsNone(self.stage())
+        self.assertEqual(self.look_again, "")
+
+    def test_staging_does_not_change_while_a_release_is_published_from_it(self):
+        self.staging["gameplayValidation"]["validatedAt"] = 1
+        self.production = {"release": {"state": "publishing", "updatedAt": int(time.time() * 1000)}}
+        self.assertIsNone(self.stage())
+        self.assertEqual(self.code, pipeline.EXIT_BUSY)
+        self.production["release"]["updatedAt"] = 1  # that run died
+        self.assertEqual(self.stage(), [9, 10])
+
+    def test_a_deploy_without_a_result_is_done_again(self):
+        self.svc.prs.pop(10)
+        self.assertIsNone(self.stage())
+        self.staging["gameplayValidation"]["stale"] = True
+        self.assertEqual(self.stage(), [9])
+        self.staging["gameplayValidation"] = {"status": "validated", "ok": False}
+        self.assertIsNone(self.stage())  # a failure is not repeated by itself, only when asked
+        self.assertEqual(self.stage("--now"), [9])
 
     def test_a_pr_with_failing_tests_does_not_join_and_its_author_is_told(self):
         def run(conclusion, when, app="github-actions"):
@@ -1024,7 +1047,7 @@ class TestSharedStaging(FakeServicesCase):
     def stage(self, health):
         self.svc.issues = {1: make_issue(1, "claimed:masala")}
         self.svc.prs = {9: make_pr(9)}
-        with patch.object(pipeline, "_health", lambda _url: health), patch.object(
+        with patch.object(pipeline, "_health", lambda _url, **_k: health), patch.object(
             support, "combined_build", side_effect=support.PipelineError("reached the build")
         ):
             return self.cli("stage")

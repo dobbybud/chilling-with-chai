@@ -118,7 +118,7 @@ Steps 1 and 5 are the owner's. Nobody merges PRs or pushes to `main` by hand, so
 | Workflow | What it does | Starts |
 | --- | --- | --- |
 | [`tests.yml`](./.github/workflows/tests.yml) | Runs the unit tests and plays every game on a local server | On every push |
-| [`collect-release.yml`](./.github/workflows/collect-release.yml) | Waits until no PR was opened or updated for 5 minutes, then starts Deploy Staging | When a PR is opened, updated or sent back |
+| [`collect-release.yml`](./.github/workflows/collect-release.yml) | Waits until no PR was opened or updated for 5 minutes, then starts Deploy Staging | When a PR is opened, updated, closed or sent back |
 | [`stage.yml`](./.github/workflows/stage.yml) | Puts the next release on Staging and checks all games, unless a release is still being reviewed | After PRs are collected, after each release, on a backup timer, or by hand |
 | [`publish-after-mark.yml`](./.github/workflows/publish-after-mark.yml) | Waits 5 minutes after the last mark, then starts Publish | When the owner marks a PR |
 | [`publish.yml`](./.github/workflows/publish.yml) | Publishes what the owner marked, and nothing else | After a mark, on a backup timer, or by hand |

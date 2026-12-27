@@ -4,8 +4,9 @@ name: Deploy Staging
 # While agents and Admin review a release it does not change, and new PRs wait for the next one.
 # `release_wait` in scripts/release_pipeline.py has the rules.
 #
-# collect-release.yml starts this after PRs change, and publish.yml after a release. The timer is a
-# backup, and brings in the waiting PRs when a review takes long.
+# collect-release.yml starts this after PRs change, and publish.yml after a release. When there is more
+# to do, `look-again` starts it later: Staging was busy, a PR was held, or PRs wait for a long review
+# to end. The timer is only a backup, because GitHub can start it late or skip it.
 #
 # Google Cloud only accepts this file on `main`, and the account it signs in as can only change Staging.
 on:
@@ -35,6 +36,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       deployed: ${{ steps.deploy.outputs.deployed }}
+      next: ${{ steps.deploy.outputs.next }}
     env:
       IMAGE_HOST: us-central1-docker.pkg.dev
     steps:
@@ -63,10 +65,25 @@ jobs:
           code=0
           python3 scripts/release_pipeline.py stage "${ARGS[@]}" || code=$?
           if [[ "$code" == 3 ]]; then
-            echo "::notice::Staging is busy. Nothing was deployed. Try again later."
+            echo "::notice::Staging is busy. Nothing was deployed. It is tried again in 5 minutes."
+            echo "next=5" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           exit "$code"
+
+  look-again:
+    needs: stage
+    if: ${{ !cancelled() && needs.stage.outputs.next != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts collect-release.yml
+    steps:
+      - name: Look again later
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINUTES: ${{ needs.stage.outputs.next }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/collect-release.yml/dispatches" -f ref=main -f "inputs[minutes]=$MINUTES"
 
   # Publish does nothing while Staging is being checked, so marks made just before are picked up here.
   publish-marked:

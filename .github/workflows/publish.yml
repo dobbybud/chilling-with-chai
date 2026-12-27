@@ -43,6 +43,8 @@ jobs:
 
   publish:
     needs: test
+    outputs:
+      retry: ${{ steps.publish.outputs.retry }}
     if: needs.test.outputs.tree != ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -66,6 +68,7 @@ jobs:
           workload_identity_provider: projects/357576762111/locations/global/workloadIdentityPools/github-publish/providers/publish-workflow
           service_account: production-publisher@great-minds-party-8472.iam.gserviceaccount.com
       - name: Publish
+        id: publish
         env:
           CWC_TEAM: github
           GH_TOKEN: ${{ github.token }}
@@ -81,7 +84,8 @@ jobs:
           code=0
           python3 scripts/release_pipeline.py promote "${ARGS[@]}" || code=$?
           if [[ "$code" == 3 ]]; then
-            echo "::notice::Nothing was published this time. The next run tries again."
+            echo "::notice::Nothing was published this time. It is tried again in 5 minutes."
+            echo "retry=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           exit "$code"
@@ -89,3 +93,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/stage.yml/dispatches" -f ref=main
+
+  try-again:
+    needs: publish
+    if: needs.publish.outputs.retry == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts publish-after-mark.yml
+    steps:
+      - name: Try again in 5 minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish-after-mark.yml/dispatches" -f ref=main

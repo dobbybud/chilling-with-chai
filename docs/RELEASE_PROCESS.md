@@ -91,7 +91,7 @@ The next release is built when one of these is true:
 - Its checks failed.
 - It has been reviewed for more than 2 hours and other PRs are waiting. They join it. Marks and validations cover exact commits, so they stay valid, but Admin cannot mark for the few minutes the checks take.
 
-A 15-minute timer is the backup for all of this. GitHub can start it late or skip it. PRs from forks, and PRs opened without `release_pipeline.py`, wait for it. To add the waiting PRs right away: **Actions, Deploy Staging, Run workflow**, and tick **Add the waiting PRs now**.
+When a run finds Staging busy or holds a PR, it looks again after 5 minutes, and while PRs wait for a review to end, every 30 minutes. A 15-minute timer is only the backup, because GitHub can start it late or skip it. PRs from forks, and PRs opened without `release_pipeline.py`, wait for it. To add the waiting PRs right away: **Actions, Deploy Staging, Run workflow**, and tick **Add the waiting PRs now**.
 
 It takes the Staging lock, merges the exact latest commit of every ready PR onto `main`, runs the tests, deploys, and checks all published games with the checks from the deployed code.
 
