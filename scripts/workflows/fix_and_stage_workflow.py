@@ -13,7 +13,7 @@ Optional Args:
   team (str, default "ginger"):        Team running this workflow (ginger, masala or cardamom)
   max_parallel (int, default 3):       Max owner-prioritized issues to fix concurrently
   issues (str, default ""):            Optional explicit comma-separated issue numbers
-  deploy_staging (bool, False):        Backup only: GitHub deploys ready PRs to Staging by itself every 15 minutes
+  deploy_staging (bool, False):        Backup only: GitHub puts ready PRs on Staging by itself, one release at a time
   auto_reject_suspects (bool, True):   Invoke failure-triager on Gate 2 failure to reject or hold ONLY culprit PR(s)
   repo (str):                          GitHub repo slug (default: sivaedupuganti/chilling-with-chai)
 """

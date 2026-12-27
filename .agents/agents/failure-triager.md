@@ -40,5 +40,5 @@ You are the **Failure Triager** for Chilling with Chai. You run **only** when co
    ```
    `reject` refuses PRs that are not yours. It sends every linked issue back with `needs-rework`, and a second rejection adds `needs-human`. Contributors' PRs always stay open.
 
-   GitHub rebuilds Staging without these commits within 15 minutes.
+   GitHub builds the next release without these commits by itself.
 6. Return structured JSON `{culpritPrs, healthyPrs, revalidated, summary}` via `finish`.

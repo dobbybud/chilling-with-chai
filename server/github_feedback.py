@@ -1330,19 +1330,24 @@ class GitHubFeedbackService:
     def start_publishing(self, pr_number: int) -> bool:
         """Tell GitHub that a PR was marked, so it publishes 5 minutes after the last mark.
 
-        See .github/workflows/publish-after-mark.yml. The label is removed first because
-        adding a label a PR already has does not start anything.
+        Labels the issue the PR fixes, which starts .github/workflows/publish-after-mark.yml.
+        The label is removed first because adding one that is already there starts nothing.
         """
         if not is_github_write_configured():
             return False
-        path = f"/repos/{get_github_repo()}/issues/{int(pr_number)}/labels"
+        prs = self.list_open_pull_requests(limit=50).get("pullRequests") or []
+        issue = next((p.get("linkedIssueNumber") for p in prs if p.get("number") == pr_number), 0)
+        if not issue:
+            print(f"[publish] PR #{pr_number} has no linked issue to label", flush=True)
+            return False
+        path = f"/repos/{get_github_repo()}/issues/{issue}/labels"
         self._github_request("DELETE", f"{path}/{PUBLISH_SOON_LABEL}", require_token=True, timeout=6.0)
         status, data = self._github_request(
             "POST", path, payload={"labels": [PUBLISH_SOON_LABEL]}, require_token=True, timeout=6.0
         )
         if status not in (200, 201):
             message = data.get("message") if isinstance(data, dict) else ""
-            print(f"[publish] could not label PR #{pr_number}: {status} {message}", flush=True)
+            print(f"[publish] could not label issue #{issue}: {status} {message}", flush=True)
             return False
         return True
 

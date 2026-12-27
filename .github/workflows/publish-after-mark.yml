@@ -1,20 +1,23 @@
 name: Publish after a mark
 
-# Admin marks a PR in the admin view, which adds the `publish-soon` label to it. This waits
-# 5 minutes, starting over with every new mark, so PRs marked together go out as one release.
+# Admin marks a PR in the admin view, which adds the `publish-soon` label to the issue it fixes.
+# This waits 5 minutes, starting over with every new mark, so PRs marked together go out as one
+# release. The label is on the issue because GitHub blocks `pull_request_target` on public
+# repositories.
 # The label is only a signal: the Publish workflow publishes nothing Admin did not mark.
 #
-# No code from the PR is checked out or run here, and only people with access to the
+# No code from a PR is checked out or run here, and only people with access to the
 # repository can add labels.
 on:
-  pull_request_target:
+  issues:
     types: [labeled]
+  workflow_dispatch: # publish.yml, when it has to try again
 
 permissions: {}
 
 jobs:
   publish:
-    if: github.event.label.name == 'publish-soon'
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'publish-soon'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # On the job, so that adding any other label does not stop a wait.

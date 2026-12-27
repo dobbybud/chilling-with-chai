@@ -295,6 +295,21 @@ def set_paused(repo: str, number: int, owner: str, paused: bool) -> Tuple[bool, 
 # ---------------------------------------------------------------------------
 
 
+def find_failed_tests(repo: str, prs: Sequence[Dict[str, Any]]) -> None:
+    """Mark the PRs whose latest commit failed the Tests workflow. A run that is still going does not count."""
+    for pr in prs:
+        try:
+            runs = (gh_api(f"repos/{repo}/commits/{pr['headSha']}/check-runs?check_name=tests&filter=all") or {}).get("check_runs") or []
+        except GitHubError:
+            continue  # the tests run again on the combined build
+        done = [
+            r for r in runs
+            if r.get("conclusion") in ("success", "failure") and (r.get("app") or {}).get("slug") == "github-actions"
+        ]
+        latest = max(done, key=lambda r: str(r.get("completed_at") or ""), default={})
+        pr["testsFailed"] = latest.get("conclusion") == "failure"
+
+
 def screen_prs(
     prs: Sequence[Dict[str, Any]],
     issues_by_number: Dict[int, Dict[str, Any]],
@@ -331,6 +346,8 @@ def screen_prs(
             skip("label", [f"it has the label {', '.join(sorted(blocked))}"])
         elif problems:
             skip("claim", problems, notify=True)
+        elif pr.get("testsFailed"):
+            skip("tests", [f"its tests fail on GitHub at `{sha[:7]}`"], notify=True)
         elif any(
             ("hold", sha.lower()) in staging_marks(c) for c in comments
         ):
@@ -354,6 +371,7 @@ def load_screened_prs(repo: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, A
     prs = list_open_prs(repo)
     issues = {int(i["number"]): i for i in list_open_issues(repo)} if prs else {}
     comments = {p["number"]: list_comments(repo, p["number"]) for p in prs}
+    find_failed_tests(repo, prs)
     ready, left_out = screen_prs(prs, issues, comments)
     return ready, left_out, comments
 

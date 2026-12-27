@@ -1,15 +1,26 @@
 name: Deploy Staging
 
-# Puts every ready PR on Staging. Teams only open PRs: this looks for changes every 15 minutes and does
-# nothing when there are none. It can also be started from the Actions tab.
+# Puts the next release on Staging: every ready PR, together, with one run of all checks.
+# While agents and Admin review a release it does not change, and new PRs wait for the next one.
+# `release_wait` in scripts/release_pipeline.py has the rules.
+#
+# collect-release.yml starts this after PRs change, and publish.yml after a release. When there is more
+# to do, `look-again` starts it later: Staging was busy, a PR was held, or PRs wait for a long review
+# to end. The timer is only a backup, because GitHub can start it late or skip it.
 #
 # Google Cloud only accepts this file on `main`, and the account it signs in as can only change Staging.
 on:
   schedule:
     - cron: "0,15,30,45 * * * *"
   workflow_dispatch:
+    inputs:
+      now:
+        description: Add the waiting PRs now, even though the release on Staging is being reviewed
+        type: boolean
+        default: false
 
 permissions:
+  checks: read # leaves out PRs whose tests failed
   contents: read
   id-token: write # signs in to Google Cloud without a stored key
   issues: write # tells authors why a PR was left out
@@ -23,6 +34,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
+      next: ${{ steps.deploy.outputs.next }}
     env:
       IMAGE_HOST: us-central1-docker.pkg.dev
     steps:
@@ -36,7 +50,9 @@ jobs:
           workload_identity_provider: projects/357576762111/locations/global/workloadIdentityPools/github/providers/stage-workflow
           service_account: staging-deployer@great-minds-party-8472.iam.gserviceaccount.com
       - name: Deploy
+        id: deploy
         env:
+          NOW: ${{ inputs.now }}
           CWC_TEAM: github
           GH_TOKEN: ${{ github.token }}
           STAGING_IMAGE: ${{ env.IMAGE_HOST }}/great-minds-party-8472/staging/chilling-with-chai
@@ -44,10 +60,45 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gcloud auth configure-docker "$IMAGE_HOST" --quiet
+          ARGS=(--hold-culprits)
+          if [[ "$NOW" == "true" ]]; then ARGS+=(--now); fi
           code=0
-          python3 scripts/release_pipeline.py stage --hold-culprits || code=$?
+          python3 scripts/release_pipeline.py stage "${ARGS[@]}" || code=$?
           if [[ "$code" == 3 ]]; then
-            echo "::notice::Staging is busy. Nothing was deployed. Try again later."
+            echo "::notice::Staging is busy. Nothing was deployed. It is tried again in 5 minutes."
+            echo "next=5" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           exit "$code"
+
+  look-again:
+    needs: stage
+    if: ${{ !cancelled() && needs.stage.outputs.next != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts collect-release.yml
+    steps:
+      - name: Look again later
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINUTES: ${{ needs.stage.outputs.next }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/collect-release.yml/dispatches" -f ref=main -f "inputs[minutes]=$MINUTES"
+
+  # Publish does nothing while Staging is being checked, so marks made just before are picked up here.
+  publish-marked:
+    needs: stage
+    if: needs.stage.outputs.deployed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts the Publish workflow
+    steps:
+      - name: Publish what Admin already marked
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          marked="$(curl -fsS --max-time 20 https://chillinwithchai.fun/api/health | jq '.adminApprovals | length')"
+          if [[ "$marked" -gt 0 ]]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/dispatches" -f ref=main
+          fi

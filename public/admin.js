@@ -865,6 +865,8 @@
     const canValidate = (p) => checksPassed && p.verification?.state === "passed" && !p.stagingOutdated;
     const readyPrs = stagedOpenPrs.filter((p) => canValidate(p) && !p.approved);
     const unapprovedStagedCount = readyPrs.length;
+    // They wait until the release on Staging is reviewed, so it does not change under Admin.
+    const nextReleasePrs = openPrs.filter((p) => !p.draft && !p.skippedReason && !p.claimProblems?.length && (!p.onStaging || p.stagingOutdated));
 
     const renderClaimChip = (issue) => {
       const claim = issue?.claim || {};
@@ -877,6 +879,7 @@
       claim: "Left out of Staging: issue not claimed by its author",
       outside: "From outside the project. Team Masala checks the code before Staging",
       hold: "Left out of Staging: this commit failed a check",
+      tests: "Left out of Staging: its tests fail on GitHub",
       label: "Left out of Staging by its label",
       draft: "Draft, not deployed to Staging",
       base: "Left out of Staging: does not target main",
@@ -886,7 +889,7 @@
       if (!pr) return "";
       const notes = [];
       if (pr.approvalStale) notes.push("New commits since you approved it. Please review again");
-      else if (pr.stagingOutdated) notes.push("New commits are not on Staging yet");
+      else if (pr.stagingOutdated) notes.push("New commits join the next release");
       if (pr.skippedReason) notes.push(SKIP_LABELS[pr.skippedReason] || "Left out of Staging");
       (pr.claimProblems || []).forEach((p) => notes.push(`Not deployed: ${p}`));
       return notes.map((n) => `<div class="admin-pr-note">⚠️ ${esc(n)}</div>`).join("");
@@ -957,7 +960,7 @@
                 stagedOpenPrs.length > 0
                   ? `<strong>${stagedOpenPrs.length} PR${stagedOpenPrs.length === 1 ? "" : "s"} on Staging${
                       checksFailed ? ", checks failed" : !checksPassed ? ", checks running" : unapprovedStagedCount ? `, ${unapprovedStagedCount} ready for you` : ""
-                    }</strong>`
+                    }</strong>${nextReleasePrs.length ? `<div class="admin-muted">Next release: ${nextReleasePrs.map((p) => `#${esc(p.number)}`).join(", ")}</div>` : ""}`
                   : dep.stagingReachable === false && !stagingRev
                   ? `<span class="admin-prio-pill is-p1">Staging unreachable</span>`
                   : `<span class="admin-meta-chip">No pending PRs</span>`
@@ -1241,7 +1244,7 @@
                                           : !checksPassed
                                           ? `<span class="admin-meta-chip">⏳ Checks running</span><span class="admin-muted">An agent validates it next</span>`
                                           : pr.stagingOutdated
-                                          ? `<span class="admin-meta-chip">⏳ Newer commits</span><span class="admin-muted">Waiting for the next Staging deploy</span>`
+                                          ? `<span class="admin-meta-chip">⏳ Newer commits</span><span class="admin-muted">They join the next release</span>`
                                           : pr.verification?.state === "failed"
                                           ? `<span class="admin-prio-pill is-p1">↩️ Sent back by the agent</span>${verificationHtml}`
                                           : `<span class="admin-meta-chip">🔎 Agent validating</span><span class="admin-muted">You can review it when the agent confirms it</span>`
@@ -1259,7 +1262,7 @@
                                   </div>`
                                : stage === "pr"
                                ? `<div class="admin-rel-cell-stack">
-                                    <span class="admin-muted">Awaiting Staging deploy</span>
+                                    <span class="admin-muted">${pr.draft ? "Draft" : pr.skippedReason ? "Left out of Staging" : "Joins the next release"}</span>
                                     ${rejectBtnHtml ? `<div class="admin-rel-btn-row">${rejectBtnHtml}</div>` : ""}
                                   </div>`
                                : `<span class="admin-muted">Waiting for PR</span>`;

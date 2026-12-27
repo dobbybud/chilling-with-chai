@@ -22,6 +22,7 @@ on:
         required: true
 
 permissions:
+  actions: write # starts collect-release.yml
   contents: read
   issues: write
   pull-requests: write
@@ -42,3 +43,11 @@ jobs:
           COMMAND: ${{ inputs.command }}
           ARGS: ${{ inputs.args }}
         run: python3 scripts/release_pipeline.py on-github
+      # A new PR joins the next release. A PR sent back may be the last one a release waited for.
+      - name: Collect the next release
+        if: >-
+          (inputs.command == 'open-pr' && !contains(fromJSON(inputs.args), '--draft')) ||
+          (inputs.command == 'verify' && contains(fromJSON(inputs.args), '--failed'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/collect-release.yml/dispatches" -f ref=main
