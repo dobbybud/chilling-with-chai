@@ -14,7 +14,7 @@ reviewers="$(gh api "$API/environments/production" --jq '[.protection_rules[] | 
 [[ -n "$reviewers" && "$reviewers" == "$GITHUB_REPOSITORY_OWNER_ID" ]] ||
   stop "The production environment must have the repository owner as its only required reviewer. Nothing was released."
 
-live="$(curl -fsS --max-time 20 https://chillinwithchai.fun/api/health | jq -r .gitSha || true)"
+live="$(curl -fsS --max-time 20 https://chillinwithchai.fun/api/health | python3 -c 'import json, sys; print(json.load(sys.stdin)["gitSha"])' 2>/dev/null || true)"
 git cat-file -e "$live^{commit}" 2>/dev/null || live=""
 includes_live() { [[ -n "$live" ]] && git merge-base --is-ancestor "$live" "$1"; }
 {
