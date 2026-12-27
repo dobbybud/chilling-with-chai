@@ -2822,6 +2822,21 @@
     contextKey: "",
     submitting: false,
   };
+
+  // About how wide the longest single word on a Codenames card is, in ems, so
+  // the phone styles can size it to stay on one line.
+  function codenamesWordEms(text) {
+    const letterEms = (ch) => {
+      if (/[MW]/.test(ch)) return 1;
+      if (/[OGQ]/.test(ch)) return 0.88;
+      if (/[IJ]/.test(ch)) return 0.42;
+      if (/[EFLTZ]/.test(ch)) return 0.6;
+      return ch.charCodeAt(0) < 128 ? 0.74 : 1.06;
+    };
+    const words = String(text || "").toUpperCase().replace(/\p{M}/gu, "").split(/[\s-]+/);
+    const widest = Math.max(1, ...words.map((word) => [...word].reduce((sum, ch) => sum + letterEms(ch), 0)));
+    return widest.toFixed(2);
+  }
   let cnDismissListenersBound = false;
 
   function buildCnContextKey(room) {
@@ -3037,8 +3052,8 @@
           >
             ${revealed ? `<span class="cn-card-stamp">${role === "assassin" ? "☠" : "✓"}</span>` : ""}
             ${!revealed && canSeeKey && role === "assassin" ? `<span class="cn-card-badge">☠</span>` : ""}
-            <span class="cn-word-en">${esc(card.word)}</span>
-            ${card.telugu ? `<span class="cn-word-te">${esc(card.telugu)}</span>` : ""}
+            <span class="cn-word-en" style="--cn-ems:${codenamesWordEms(card.word)}">${esc(card.word)}</span>
+            ${card.telugu ? `<span class="cn-word-te" style="--cn-ems:${codenamesWordEms(card.telugu)}">${esc(card.telugu)}</span>` : ""}
             ${clickable ? `<span class="cn-confirm-pill" aria-hidden="true">Tap again to reveal</span>` : ""}
           </button>
         `;
