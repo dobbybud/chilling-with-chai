@@ -11,7 +11,7 @@ Architecture and the New Game Blueprint: [`docs/DESIGN.md`](./DESIGN.md). Contri
 | **Admin** (repository owner) | Prioritizes issues, reviews what an agent has validated on Staging, approves or sends back, resumes publishing after a failure |
 | **Team Masala** | Fixes issues. Checks outside contributors' code before Staging, and validates PRs on Staging |
 | **Team Ginger** | Fixes issues. Backup for publishing when Admin asks |
-| **Publish workflow** (GitHub) | The only **Publisher**: releases what Admin marked |
+| **Publish workflow** (GitHub) | The only **Publisher**: releases what Admin marked, 5 minutes after the last mark |
 | **Team Cardamom** (open place) | Fixes issues |
 | **Deploy Staging workflow** (GitHub) | Puts every ready PR on Staging and runs the game checks |
 | **Contributors** | Claim an issue with `/claim`, open a PR |
@@ -29,11 +29,20 @@ flowchart LR
     V -- "goal not met" --> B
     V -- "confirmed" --> E{"Admin review"}
     E -- "send back" --> B
-    E -- "mark publish" --> F["Green build tested<br/>no players on it"] --> G["Switch live, test again"] --> H["main moves to<br/>the live commit"]
+    E -- "mark publish" --> W["5 minutes after<br/>the last mark"] --> F["Green build tested<br/>no players on it"] --> G["Switch live, test again"] --> H["main moves to<br/>the live commit"]
     G -- "fails" --> I["Back to Blue,<br/>publishing pauses"]
 ```
 
-Admin's two steps happen at `https://chillinwithchai.fun/admin#releases`. Everything else is automatic.
+Admin's two steps, prioritizing and reviewing, happen at `https://chillinwithchai.fun/admin#releases`. Everything else is automatic. Nobody merges PRs by hand: `main` moves only after a release is live and healthy, so it matches what is live.
+
+Some files call the checks along the way gates:
+
+| Gate | When | What runs |
+| --- | --- | --- |
+| 1 | Before a PR is opened | Unit tests and game checks on the author's machine |
+| 2 | On Staging | Unit tests, then the game checks with all ready PRs together |
+| 3 | On Green, before players reach it | Unit tests on the exact build, then the game checks |
+| 4 | On the live site, right after the switch | The game checks again, with automatic rollback |
 
 ## 1. Claim an issue
 
@@ -69,7 +78,7 @@ python3 scripts/validate_gameplay.py --in-process
 
 ## 3. Deploy to Staging
 
-Teams do nothing here. `.github/workflows/stage.yml` looks for new PRs and commits every 15 minutes. To start it right away: **Actions, Deploy Staging, Run workflow**.
+Teams do nothing here. `.github/workflows/stage.yml` looks for new PRs and commits on a 15-minute timer, and also runs after each release. GitHub can start timers late or skip them. To start it right away: **Actions, Deploy Staging, Run workflow**.
 
 It takes the Staging lock, merges the exact latest commit of every ready PR onto `main`, runs the tests, deploys, and checks all published games with the checks from the deployed code.
 
@@ -109,13 +118,19 @@ python3 scripts/release_pipeline.py verify --prs 12 --failed --notes "What is mi
 
 ## 5. Admin reviews on Staging
 
-When the game checks pass and an agent has confirmed a PR, it shows **Ready for you to validate** in **Issues & Releases**, with a link to what the agent checked, and Admin marks PRs one by one. Until then the view shows **Checks running**, **Checks failed**, **Agent validating** or **Sent back by the agent**, and the PR cannot be marked. Only an approval made there counts: the server signs it, and `promote` refuses an entry written into the queue file any other way. Agents never record an approval, even when Admin agreed in a chat. An approval covers the exact commit that was on Staging. It survives later Staging deploys, and stops counting if the PR gets new commits.
+When the game checks pass and an agent has confirmed a PR, it shows **Ready for you to validate** in **Issues & Releases**, with a link to what the agent checked, and Admin clicks **Mark Publish** on each PR, or **Approve All** for every PR that is ready. **Hold** takes one mark back and **Clear** takes back all of them. Until then the view shows **Checks running**, **Checks failed**, **Agent validating** or **Sent back by the agent**, and the PR cannot be marked. Only an approval made there counts: the server signs it, and `promote` refuses an entry written into the queue file any other way. Agents never record an approval, even when Admin agreed in a chat. An approval covers the exact commit that was on Staging. It survives later Staging deploys, and stops counting if the PR gets new commits.
 
 The view follows each issue through Prioritized, Claimed, PR, Staging, Approved and Publishing. It reads GitHub, Staging and the release status file, so nobody updates it by hand.
 
 ## 6. Publish
 
-Publishing starts by itself 5 minutes after Admin's last mark, so PRs marked together go out as one release (`.github/workflows/publish-after-mark.yml`). As a backup, `.github/workflows/publish.yml` also looks for marked PRs on a timer, and ends at once when there are none. To start it right away: **Actions, Publish, Run workflow**.
+Publishing starts by itself 5 minutes after Admin's last mark, so PRs marked together go out as one release:
+
+1. A mark puts the `publish-soon` label on the PR. The label is only a signal: adding it by hand publishes nothing that Admin did not mark.
+2. The label starts `.github/workflows/publish-after-mark.yml`, which waits 5 minutes. Each new mark starts the wait over.
+3. It then starts `.github/workflows/publish.yml`, which does the release.
+
+As a backup, `publish.yml` also looks for marked PRs on a 15-minute timer, and ends at once when there are none. The timer can publish a marked PR before the 5 minutes are over, and GitHub can start it late or skip it. To start a release right away: **Actions, Publish, Run workflow**.
 
 The unit tests run first, in a job without any access to Production. The second job signs in and publishes only if its build is exactly the one that was tested. There, the game checks that come with the release run in a container that cannot see the logins. Then it runs `promote`:
 
@@ -133,6 +148,13 @@ The unit tests run first, in a job without any access to Production. The second 
 | `main` cannot be moved after a good release | Production stays on the new version. Publishing pauses so Admin can fix `main` |
 
 The same release is never retried automatically. GitHub emails Admin when a run fails.
+
+**A marked PR is not going live?** Look in this order:
+
+1. The admin view: publishing may be paused, or the last release may have failed and taken the PR off the queue.
+2. Staging: nothing is published while its checks are running or have failed. The mark stays, but the 5-minute wait does not start again by itself.
+3. **Actions, Publish after a mark**: if there is no run for the mark, the site could not add the label. Check that Production's `GITHUB_TOKEN` has `Pull requests` read and write (see [Access](#access)). The mark still counts.
+4. **Actions, Publish**: the log of the last run says what it waited for. When the cause is gone, use **Run workflow** instead of waiting for the timer.
 
 **Backup:** if GitHub Actions is down and Admin asks for it, Team Ginger runs `python3 scripts/release_pipeline.py --team ginger promote --wait` on a signed-in computer. Admin first has to allow that push in the rule that protects `main`.
 

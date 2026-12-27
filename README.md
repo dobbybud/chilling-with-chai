@@ -9,11 +9,11 @@ Play live at **[chillinwithchai.fun](https://chillinwithchai.fun)**.
 - **No player accounts required**: Open a game on the TV or laptop, scan the QR code (or type the 4-letter room code) on any phone, and play instantly.
 - **Built for big living-room parties**: Supports up to **40 players per game** (hard cap **50**) on the same shared Wi-Fi network without throttling or room caps.
 - **Auto spell-check built in**: Both **Great Minds** and **Shooting Stars** automatically fix typos and match spelling variants while protecting distinct valid words.
-- **Zero-downtime Blue/Green deployments & Staging previews**: Isolated Cloud Run Staging (`great-minds-staging`) for combined PR previews, unified Production Release Management (`/admin#releases`), per-room snapshot handoff, silent SSE reconnects, and ~2-second rollback keep active games alive across updates.
-- **Owner Admin & Issue Triage**: Single owner-only dashboard on Production (`/admin`) with real-time analytics, GitHub issue priority triage (`P0`/`P1`/`prioritized`), and per-PR approvals for the validated Blue/Green rollout.
+- **Releases run on GitHub, without downtime**: Every ready PR is tried on a shared Staging site, the owner marks what should go live, and GitHub publishes it with a Blue/Green switch. Per-room snapshots, silent SSE reconnects and a ~2-second rollback keep active games alive across updates.
+- **Owner Admin & Issue Triage**: Single owner-only dashboard on Production (`/admin`) with real-time analytics, GitHub issue priority triage (`P0`/`P1`/`prioritized`), and per-PR marks for publishing.
 - **Built-in player feedback**: Tap **Help improve** in the top bar anytime mid-game to suggest features or report bugs straight to GitHub Issues — similar asks auto-upvote without interrupting your round.
 
-**Documentation:** [Design & Architecture](./docs/DESIGN.md) · [Contributing Guide](./CONTRIBUTING.md) · [Release Process & Gates](./docs/RELEASE_PROCESS.md) · [Agent Rules](./AGENTS.md)
+**Documentation:** [Design & Architecture](./docs/DESIGN.md) · [Contributing Guide](./CONTRIBUTING.md) · [Release Process](./docs/RELEASE_PROCESS.md) · [Agent Rules](./AGENTS.md)
 
 ---
 
@@ -91,7 +91,7 @@ See [`.env.example`](./.env.example) for the configuration template:
 | `ADMIN_EMAIL` | *(owner email)* | Owner email permitted to access `/admin` analytics and release controls |
 | `ADMIN_INVITE_CODE` | *(unset)* | Local/dev passcode fallback when `GOOGLE_CLIENT_ID` is unset |
 | `GITHUB_REPO` | `sivaedupuganti/chilling-with-chai` | Target GitHub repo for player feedback & bug reports |
-| `GITHUB_TOKEN` | *(unset)* | Fine-grained PAT (`Issues: Read and write`) for live issue creation & upvoting |
+| `GITHUB_TOKEN` | *(unset)* | Fine-grained PAT. `Issues: Read and write` is enough for player feedback. The admin view also needs `Pull requests: Read and write` (see [Access](./docs/RELEASE_PROCESS.md#access)) |
 | `GEMINI_API_KEY` | *(unset)* | Optional Gemini API key for Shooting Stars live fact-checking & semantic issue matching |
 | `GEMINI_VALIDATOR_MODEL` | `gemini-3.5-flash-lite` | Optional Gemini model override |
 | `DEFAULT_MAX_PLAYERS` | `40` | Default per-room player limit |
@@ -103,7 +103,31 @@ See [`.env.example`](./.env.example) for the configuration template:
 
 ---
 
-## Owner Admin, Staging Previews & Zero-Downtime Blue/Green Deployment
+## How a Change Goes Live
+
+1. **Prioritize.** The owner prioritizes an issue in the [admin view](https://chillinwithchai.fun/admin#releases).
+2. **Build.** A team or contributor claims it and opens a PR with `Fixes #N`.
+3. **Staging.** GitHub puts all ready PRs on the shared [Staging site](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) together and plays through every published game.
+4. **Validate.** An agent that did not write the change checks on Staging that it does what the issue asked for.
+5. **Mark.** The owner tries it on Staging and clicks **Mark Publish** or **Reject**.
+6. **Publish.** 5 minutes after the last mark, GitHub tests the marked PRs together, checks the new version without players, switches the live site to it, and checks again. If a check fails after the switch, the previous version comes back.
+7. **`main` follows.** Only after the live site passes does `main` move to that commit. The PRs show as merged and their issues close.
+
+Steps 1 and 5 are the owner's. Nobody merges PRs or pushes to `main` by hand, so `main` matches what is live. The full rules, and what happens when a step fails, are in [`docs/RELEASE_PROCESS.md`](./docs/RELEASE_PROCESS.md).
+
+| Workflow | What it does | Starts |
+| --- | --- | --- |
+| [`stage.yml`](./.github/workflows/stage.yml) | Deploys every ready PR to Staging and checks all games | On a timer, after each release, or by hand |
+| [`publish-after-mark.yml`](./.github/workflows/publish-after-mark.yml) | Waits 5 minutes after the last mark, then starts Publish | When the owner marks a PR |
+| [`publish.yml`](./.github/workflows/publish.yml) | Publishes what the owner marked, and nothing else | After a mark, on a backup timer, or by hand |
+| [`claim.yml`](./.github/workflows/claim.yml) | Handles `/claim` and `/unclaim` comments on issues | On a comment |
+| [`team.yml`](./.github/workflows/team.yml) | Runs the teams' claims, issues, PRs and validation results | When a team runs `release_pipeline.py` |
+
+See the runs under [Actions](https://github.com/sivaedupuganti/chilling-with-chai/actions).
+
+---
+
+## Owner Admin, Staging & Production
 
 ### Single Admin Dashboard (`chillinwithchai.fun/admin`)
 
@@ -111,12 +135,11 @@ Production hosts the single owner-only Admin dashboard (secured via Google Sign-
 
 - **📊 Analytics (`/admin#analytics`)**: Live active rooms, players, SSE connections, 30-day game activity trends, daily Arcade Hub ranking recalculation, and deployment capacity health.
 - **🚀 Releases & PRs (`/admin#releases`)**:
-  - **Change Management — Per-PR Publish Queue**: Reads live staged PRs and the Gate 2 multiplayer validation badge from Staging's `/api/health`, links straight to Staging for playtesting, and lets you **Mark Publish**, **Hold**, or **Reject** individual PRs (only rejected PRs are tagged, closed, and rolled back from Staging; healthy PRs continue untouched). Already-merged PRs automatically move to the **Done** list.
+  - **Publish queue**: Shows each PR on Staging, the result of the game checks and what the agent checked. **Mark Publish** appears once both have passed. **Hold** takes a mark back, **Clear** takes all of them back, and **Reject** sends a PR back with your feedback while the others continue.
+  - **Release status**: Shows what is being published, why the last release failed, and **Resume publishing** when a failure has paused it.
   - **Issue Triage — Prioritized Fix Queue**: Confirm and label open player feedback issues (`P0`, `P1`, or `prioritized`) so the teams pick up only owner-approved work.
 
-### Isolated Staging Previews (`great-minds-staging`) & Release Pipeline
-
-See [`docs/RELEASE_PROCESS.md`](./docs/RELEASE_PROCESS.md) for the complete parallel issue-fixer, Staging validation gate, surgical PR rejection, and Production promotion workflow.
+### Staging (`great-minds-staging`)
 
 Staging runs on a dedicated Cloud Run service (`great-minds-staging`, backed by the isolated `gs://great-minds-party-8472-staging-data` bucket) so open PRs can be previewed and validated together across **every published game** without touching Production:
 
@@ -126,18 +149,16 @@ python3 scripts/validate_gameplay.py --local           # Full HTTP+SSE validatio
 export CWC_TEAM=masala                                 # masala, ginger or cardamom
 python3 scripts/release_pipeline.py plan-fixes         # Issues this team may pick up
 python3 scripts/release_pipeline.py claim --issues 16  # Claim before starting work
-# Staging: .github/workflows/stage.yml deploys every ready PR to the shared Staging site and checks all games
-# Publishing: .github/workflows/publish.yml releases the commits Admin approved
 ```
 
 ### Zero-Downtime Blue/Green Production Rollout (`great-minds`)
 
 Production runs on Google Cloud Run (`great-minds` in `us-central1`) with a persistent GCS bucket mounted at `/data` (`ARCADE_DATA_DIR`). Active rooms persist atomically to `/data/rooms/<CODE>.json`, and `SIGTERM` triggers a graceful flush + silent SSE reconnect so live games continue seamlessly across revision cutovers.
 
-Publishing runs through `release_pipeline.py promote`, which calls [`scripts/deploy_blue_green.sh`](./scripts/deploy_blue_green.sh). See [`docs/RELEASE_PROCESS.md`](./docs/RELEASE_PROCESS.md).
+The Publish workflow runs `release_pipeline.py promote`, which calls [`scripts/deploy_blue_green.sh`](./scripts/deploy_blue_green.sh). The only deploy command to run by hand is the emergency rollback:
 
 ```bash
-./scripts/deploy_blue_green.sh --rollback        # Instant ~2-second rollback to Blue (the only command to run by hand)
+./scripts/deploy_blue_green.sh --rollback        # ~2-second rollback to the previous version (Blue)
 ```
 
 Check live service health and active room counts anytime:
@@ -190,18 +211,18 @@ Players can open the **Help Me Improve** drawer from the top bar without leaving
 │   ├── audio.js                # Web Audio API synthesized sound effects
 │   └── qr.js                   # Offline QR code generator
 ├── scripts/
-│   ├── deploy_blue_green.sh    # Zero-downtime Cloud Run Blue/Green deploy, Green Gate 3 & Gate 4 auto-rollback
+│   ├── deploy_blue_green.sh    # Blue/Green deploy step with automatic rollback, called by release_pipeline.py promote
 │   ├── deploy_staging.sh       # Staging deploy step, called by release_pipeline.py stage
-│   ├── release_pipeline.py     # Release orchestrator (claims, stage, diagnose, hold, reject, promote)
+│   ├── release_pipeline.py     # Release commands (claim, open-pr, stage, verify, hold, reject, promote)
 │   ├── release_support.py      # GitHub, claims, deploy locks and combined builds for the pipeline
 │   ├── validate_gameplay.py    # All-games multiplayer HTTP+SSE validation suite (auto-discovers published games)
-│   └── workflows/              # Interactive multi-agent workflow scripts (fix_and_stage, promote_prod)
-├── .agents/                    # Checked-in workspace skills & 6 specialist agents for automated triage/QA
-├── .github/                    # Pull request template with Gate 1 & New Game checklists
+│   └── workflows/              # Agent workflow scripts (fix_and_stage; promote_prod is only a backup)
+├── .agents/                    # Checked-in workspace skills & 7 specialist agents for automated triage/QA
+├── .github/                    # Workflows (Staging, publishing, claims) & the pull request template
 ├── tests/                      # Standard-library unittest suite (game logic, privacy, security, Blue/Green, pipeline)
 ├── docs/
 │   ├── DESIGN.md               # Live system design, privacy invariants & New Game Blueprint
-│   ├── RELEASE_PROCESS.md      # 4-gate release lifecycle, selective PR rejection & automations
+│   ├── RELEASE_PROCESS.md      # How an issue becomes a live change, and what happens when a step fails
 │   └── specs/                  # Historical design & architecture specifications
 ├── CONTRIBUTING.md             # Contributor setup, branching, Gate 1 checks & PR flow
 ├── AGENTS.md                   # Always-on rules shared by human and AI contributors

@@ -32,7 +32,7 @@ python3 scripts/validate_gameplay.py --in-process
 Invoke `run_workflow` with `ScriptPath: "/Users/sivaedupuganti/agyexplore/GreatMinds/scripts/workflows/fix_and_stage_workflow.py"` and `Args: {"max_parallel": 3}` (or CLI `plan-fixes` / `prepare-worktrees`). Only selects your own unfinished claims and unclaimed owner-prioritized issues (`P0`/`P1`/`prioritized`/`needs-rework`), and claims them before any work starts. Add `"team"` to `Args` for a team other than `ginger`.
 
 ## 3. Combine PRs & Validate on Staging
-`.github/workflows/stage.yml` does this by itself every 15 minutes. Do not deploy Staging yourself; use `release_pipeline.py --team <team> stage` only when Admin asks for it.
+`.github/workflows/stage.yml` does this by itself, on a timer and after each release. Do not deploy Staging yourself; use `release_pipeline.py --team <team> stage` only when Admin asks for it.
 
 Deploys every ready PR of every team at its latest commit, and only when a PR, a commit or `main` changed. Left out: drafts, PRs without a claimed issue, rejected or held commits, conflicts (the older PR wins), and outside contributors' commits that have not been checked.
 
