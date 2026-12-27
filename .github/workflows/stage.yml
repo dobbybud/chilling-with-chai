@@ -1,7 +1,8 @@
 name: Deploy Staging
 
-# Puts every ready PR on Staging. Teams only open PRs: this looks for changes every 15 minutes and does
-# nothing when there are none. It can also be started from the Actions tab.
+# Puts every ready PR on Staging. team.yml starts it for new PRs, stage-after-update.yml for updated
+# ones and publish.yml after a release. The timer is a backup. It does nothing when nothing changed.
+# It can also be started from the Actions tab.
 #
 # Google Cloud only accepts this file on `main`, and the account it signs in as can only change Staging.
 on:

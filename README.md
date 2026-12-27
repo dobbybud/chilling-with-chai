@@ -117,7 +117,8 @@ Steps 1 and 5 are the owner's. Nobody merges PRs or pushes to `main` by hand, so
 
 | Workflow | What it does | Starts |
 | --- | --- | --- |
-| [`stage.yml`](./.github/workflows/stage.yml) | Deploys every ready PR to Staging and checks all games | On a timer, after each release, or by hand |
+| [`stage.yml`](./.github/workflows/stage.yml) | Deploys every ready PR to Staging and checks all games | When a PR is opened or updated, after each release, on a backup timer, or by hand |
+| [`stage-after-update.yml`](./.github/workflows/stage-after-update.yml) | Waits 2 minutes after the last update to a PR, then starts Deploy Staging | On new commits, or when a draft becomes ready |
 | [`publish-after-mark.yml`](./.github/workflows/publish-after-mark.yml) | Waits 5 minutes after the last mark, then starts Publish | When the owner marks a PR |
 | [`publish.yml`](./.github/workflows/publish.yml) | Publishes what the owner marked, and nothing else | After a mark, on a backup timer, or by hand |
 | [`claim.yml`](./.github/workflows/claim.yml) | Handles `/claim` and `/unclaim` comments on issues | On a comment |
