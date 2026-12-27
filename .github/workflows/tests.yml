@@ -1,0 +1,31 @@
+name: Tests
+
+# The quick checks for every push. Deploy Staging leaves out a PR whose `tests` job failed.
+# The checks on the real site run once per release, on Staging.
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    # A branch in this repository is already tested by its push.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests
+      - name: Play every game
+        run: python3 scripts/validate_gameplay.py --in-process

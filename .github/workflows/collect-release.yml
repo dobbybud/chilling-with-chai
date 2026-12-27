@@ -1,0 +1,37 @@
+name: Collect the next release
+
+# Waits until no PR was opened, updated or sent back for 5 minutes, then starts Deploy Staging, so PRs
+# from every team go out together. Deploy Staging decides what happens: while a release is being
+# reviewed, new PRs wait for the next one.
+#
+# team.yml starts this for the PRs it opens, because GitHub starts nothing for those itself.
+# It uses `pull_request` because GitHub blocks `pull_request_target` on public repositories. No code
+# from the PR is checked out or run here. PRs from forks wait for the timer in stage.yml.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, ready_for_review, reopened]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  collect:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # On the job, so that a draft or a fork does not stop a wait.
+    concurrency:
+      group: collect-release
+      cancel-in-progress: true
+    permissions:
+      actions: write # starts the Deploy Staging workflow
+    steps:
+      - name: Wait 5 minutes for more PRs
+        run: sleep 300
+      - name: Start Deploy Staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/stage.yml/dispatches" -f ref=main

@@ -73,6 +73,7 @@ VERIFY_FAILED_MARK = "<!-- staging-verify-failed -->"
 CONTRIBUTOR_LABELS = {"help wanted", "good first issue"}
 MAX_AUTO_REWORK_ATTEMPTS = 2
 MAX_WAITING_PRS = 5
+MAX_REVIEW_SECONDS = 2 * 3600  # how long new PRs wait for the release under review
 PRIORITY_ORDER = {"p0": 0, "urgent": 0, "p1": 1, "priority:high": 1, "prioritized": 2}
 EXIT_BUSY = 3
 # deploy_blue_green.sh exit codes once traffic has moved
@@ -357,6 +358,35 @@ def compute_staging_sync_state(
     }
 
 
+def release_wait(
+    state: Dict[str, Any], ready: Sequence[Dict[str, Any]], health: Dict[str, Any], now: Optional[float] = None
+) -> str:
+    """Why the release on Staging must stay as it is for now. Empty when the next one can be built.
+
+    A release is reviewed as it was tested. PRs that arrive in the meantime join the next one, which is
+    built when this one is published, has failed, or has no PR left to review. If the review takes
+    longer than MAX_REVIEW_SECONDS, the waiting PRs join: approvals and validations cover exact
+    commits, so they survive that.
+    """
+    if state["mainMoved"] or not state["validationOk"]:
+        return ""
+    staged = _as_sha_map(health.get("stagedPrs"))
+    in_review = sorted(p["number"] for p in ready if staged.get(p["number"]) == p["headSha"])
+    if not in_review:
+        return ""
+    waiting = sorted(set(state["missingFromStaging"]) | set(state["updatedSinceStaging"]))
+    checked_at = int((health.get("gameplayValidation") or {}).get("validatedAt") or 0) / 1000
+    if waiting and (now or time.time()) - checked_at > MAX_REVIEW_SECONDS:
+        return ""
+    return f"The release on Staging is being reviewed: {_hashes(in_review)}." + (
+        f" Next release: {_hashes(waiting)}." if waiting else ""
+    )
+
+
+def _hashes(numbers: Sequence[int]) -> str:
+    return ", ".join(f"#{n}" for n in numbers)
+
+
 def _fetch_json(url: str, timeout: float = 10.0) -> Dict[str, Any]:
     req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "ChillingWithChai-ReleasePipeline/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -400,10 +430,11 @@ def _need_owner(args: argparse.Namespace) -> str:
 
 
 def _broken_prs(repo: str, issues: Sequence[Dict[str, Any]], prs: Sequence[Dict[str, Any]]) -> List[int]:
-    """Open PRs whose latest commit failed a Staging check or conflicts with an older PR."""
+    """Open PRs whose latest commit failed its tests or a Staging check, or conflicts with an older PR."""
     comments = {p["number"]: support.list_comments(repo, p["number"]) for p in prs}
+    support.find_failed_tests(repo, prs)
     _, left_out = support.screen_prs(prs, {int(i["number"]): i for i in issues}, comments)
-    held = {p["number"] for p in left_out if p["reason"] == "hold"}
+    held = {p["number"] for p in left_out if p["reason"] in ("hold", "tests")}
     skipped = (_health(STAGING_URL).get("skippedPrs") or []) if prs else []
     conflicts = _as_sha_map([p for p in skipped if p.get("reason") == "conflict"])
     return sorted(held | {p["number"] for p in prs if conflicts.get(p["number"]) == p["headSha"]})
@@ -610,6 +641,10 @@ def cmd_stage(args: argparse.Namespace) -> int:
         if health and not state["needsSync"] and not args.force:
             print("Staging already has every ready PR at its latest commit. Nothing to deploy.")
             return 0
+        wait = release_wait(state, ready, health) if health and not (args.now or args.force) else ""
+        if wait:
+            print(wait)
+            return 0
         # Not activeSse: closed connections stay counted for a while, including our own checks'.
         if int(health.get("recentPlayers", health.get("activePlayers")) or 0) > 0 and not args.force:
             print("Someone is playing in a Staging room, so it was not redeployed. Try again later.")
@@ -637,6 +672,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
             if args.skip_gameplay_tests:
                 cmd.append("--skip-gameplay-tests")
             code = _run(cmd, check=False).returncode
+            if code == 0 and not args.skip_gameplay_tests:
+                _wait_for_receipt()
             support.notify_left_out(args.repo, [{**p, "notify": True} for p in build["conflicts"]], comments)
     if code != 0 and report_path.exists():
         print("\n🔎 Looking for the PR behind the failed checks...")
@@ -644,7 +681,21 @@ def cmd_stage(args: argparse.Namespace) -> int:
         cmd_diagnose(args_diag)
     if code != 0 and args.hold_culprits:
         _hold_culprits(args.repo, str(report_path), build["included"])
+    if code == 0 and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("deployed=true\n")
     return 1 if code else 0
+
+
+def _wait_for_receipt(seconds: int = 180) -> None:
+    """Staging reads the result of its checks from a bucket, which takes a minute to show new files."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        checks = _health(STAGING_URL).get("gameplayValidation") or {}
+        if checks.get("status") == "validated" and not checks.get("stale"):
+            return
+        time.sleep(10)
+    print("⚠️  Staging does not show the result of its checks yet.", file=sys.stderr)
 
 
 def _hold_culprits(repo: str, report_path: str, staged: Sequence[Dict[str, Any]]) -> None:
@@ -921,7 +972,7 @@ def cmd_reject(args: argparse.Namespace) -> int:
     support.remove_approvals(STAGING_BUCKET, {n: "" for n in numbers})
     if args.redeploy_staging:
         return cmd_stage(argparse.Namespace(
-            repo=args.repo, team=args.team or "admin", report="", hold_culprits=False, force=False,
+            repo=args.repo, team=args.team or "admin", report="", hold_culprits=False, force=False, now=True,
             skip_unit_tests=False, skip_gameplay_tests=False,
         ))
     return 0
@@ -1025,7 +1076,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         print("\n🔄 Refreshing Staging with the remaining PRs...")
         with contextlib.suppress(LockBusy):
             cmd_stage(argparse.Namespace(
-                repo=args.repo, team=args.team, report="", hold_culprits=False, force=False, skip_unit_tests=True, skip_gameplay_tests=False,
+                repo=args.repo, team=args.team, report="", hold_culprits=False, force=False, now=True, skip_unit_tests=True, skip_gameplay_tests=False,
             ))
     return code
 
@@ -1232,10 +1283,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     prs = support.list_open_prs(args.repo)
     ready_issues = select_issues_for_parallel_fix(issues, prs, max_parallel=args.max_parallel, team=_owner(args))
     comments = {p["number"]: support.list_comments(args.repo, p["number"]) for p in prs}
+    support.find_failed_tests(args.repo, prs)
     ready, left_out = support.screen_prs(prs, {int(i["number"]): i for i in issues}, comments)
     staging, prod = _health(STAGING_URL), _health(PRODUCTION_URL)
     state = _staging_state(args.repo, ready, staging)
+    waiting_for = release_wait(state, ready, staging) if staging and state["needsSync"] else ""
     out = {
+        "releaseWait": waiting_for,
         "readyIssues": ready_issues,
         "readyIssueCount": len(ready_issues),
         "stageablePrNumbers": [p["number"] for p in ready],
@@ -1267,6 +1321,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     for pr in left_out:
         print(f"  left out #{pr['number']}: {'; '.join(pr['details'])}")
     print(f"Staging:        PRs {out['staging']['stagedPrNumbers']}, needs deploy: {out['stagingNeedsSync']}, checks passed: {out['validationOk']}")
+    if waiting_for:
+        print(f"                {waiting_for}")
     rel = out["production"]["release"]
     print(f"Production:     marked for publishing {out['production']['promotionPrNumbers']}, last release: {rel.get('state') or 'unknown'}{' (PAUSED)' if rel.get('paused') else ''}")
     return 0
@@ -1319,8 +1375,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--json", action="store_true")
     p_val.set_defaults(func=cmd_validate)
 
-    p_stage = sub.add_parser("stage", help="Deploy every ready PR to Staging and validate it")
+    p_stage = sub.add_parser("stage", help="Put the next release on Staging: every ready PR, checked together")
     p_stage.add_argument("--force", action="store_true", help="Deploy even if nothing changed or someone is playing on Staging")
+    p_stage.add_argument("--now", action="store_true", help="Add the waiting PRs even while the release on Staging is being reviewed")
     p_stage.add_argument("--skip-unit-tests", action="store_true")
     p_stage.add_argument("--skip-gameplay-tests", action="store_true")
     p_stage.add_argument("--report", default="")
