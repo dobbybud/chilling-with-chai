@@ -1,0 +1,36 @@
+name: Deploy Staging after an update
+
+# Starts Deploy Staging when a PR gets new commits, or when a draft becomes ready. It waits
+# 2 minutes, starting over with every update, so quick changes go out as one deploy.
+# New PRs are covered by team.yml: GitHub starts nothing for PRs it opens itself.
+#
+# This uses `pull_request` because GitHub blocks `pull_request_target` on public repositories.
+# No code from the PR is checked out or run here. PRs from forks get a read-only token, so
+# they wait for the timer in stage.yml.
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize, ready_for_review, reopened]
+
+permissions: {}
+
+jobs:
+  stage:
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # On the job, so that an update to a draft does not stop a wait.
+    concurrency:
+      group: stage-after-update
+      cancel-in-progress: true
+    permissions:
+      actions: write # starts the Deploy Staging workflow
+    steps:
+      - name: Wait 2 minutes for more updates
+        run: sleep 120
+      - name: Start Staging deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/stage.yml/dispatches" -f ref=main

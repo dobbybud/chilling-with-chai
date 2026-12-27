@@ -78,7 +78,7 @@ python3 scripts/validate_gameplay.py --in-process
 
 ## 3. Deploy to Staging
 
-Teams do nothing here. `.github/workflows/stage.yml` looks for new PRs and commits on a 15-minute timer, and also runs after each release. GitHub can start timers late or skip them. To start it right away: **Actions, Deploy Staging, Run workflow**.
+Teams do nothing here. `.github/workflows/stage.yml` starts when a team opens a PR, 2 minutes after the last new commit on a PR or a draft becomes ready (`.github/workflows/stage-after-update.yml`), and after each release. As a backup it also looks for changes on a 15-minute timer, which GitHub can start late or skip. PRs from forks, and PRs opened without `release_pipeline.py`, wait for the timer. To start it right away: **Actions, Deploy Staging, Run workflow**.
 
 It takes the Staging lock, merges the exact latest commit of every ready PR onto `main`, runs the tests, deploys, and checks all published games with the checks from the deployed code.
 

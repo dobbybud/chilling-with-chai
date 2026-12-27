@@ -22,6 +22,7 @@ on:
         required: true
 
 permissions:
+  actions: write # starts Deploy Staging after a PR is opened
   contents: read
   issues: write
   pull-requests: write
@@ -42,3 +43,8 @@ jobs:
           COMMAND: ${{ inputs.command }}
           ARGS: ${{ inputs.args }}
         run: python3 scripts/release_pipeline.py on-github
+      - name: Start Staging deploy
+        if: success() && inputs.command == 'open-pr' && !contains(fromJSON(inputs.args), '--draft')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/stage.yml/dispatches" -f ref=main
