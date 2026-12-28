@@ -182,9 +182,10 @@ function renderAfterGame(room, options) {
 
 async function startOwnGame(room) {
   // Not through sendAction: it would show the new room first, and then leave that one.
+  const ctx = typeof getClientContext === "function" ? getClientContext() : {};
   const { ok, data: created } = await apiFetch("/api/action", {
     method: "POST",
-    body: JSON.stringify({ type: "create_room", gameId: room.gameId, clientId: state.clientId, attribution: getAttribution() }),
+    body: JSON.stringify({ type: "create_room", gameId: room.gameId, clientId: state.clientId, attribution: getAttribution(), ...ctx }),
   }).catch(() => ({ ok: false }));
   if (!ok || !created?.code) {
     showToast(created?.message || "Could not start a new room. Please try again.", true);

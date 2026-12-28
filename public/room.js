@@ -94,7 +94,8 @@ function bindHostJoinForm() {
     if (!name) return;
     state.playerName = name;
     saveSession({ lastName: name });
-    await sendAction({ type: "join_as_player", name });
+    const ctx = typeof getClientContext === "function" ? getClientContext() : {};
+    await sendAction({ type: "join_as_player", name, ...ctx });
   });
 }
 
@@ -992,6 +993,9 @@ function bindRoomEvents(phase) {
   if (phase === "finished") {
     const finishedRoom = state.room;
     bindAfterGameEvents(finishedRoom);
-    document.getElementById("btn-play-again")?.addEventListener("click", () => sendAction({ type: "reset_game" }));
+    document.getElementById("btn-play-again")?.addEventListener("click", () => {
+      const ctx = typeof getClientContext === "function" ? getClientContext() : {};
+      sendAction({ type: "reset_game", ...ctx });
+    });
   }
 }

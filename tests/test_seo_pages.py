@@ -226,7 +226,10 @@ class TestSeoLandingPages(unittest.TestCase):
             for (const [, src, code] of landing.matchAll(/<script(?: src="([^"]+)")?>([\s\S]*?)<\/script>/g)) {
               vm.runInContext(src === "/growth.js" ? growth : code, page);
             }
-            const expected = [[path, "/api/track", { event: "visit", gameId, visitorId: "host", attribution }]];
+            const expectedLandingPath = path.startsWith("/games/") ? `/game/${path.split("/")[2]}` : path;
+            const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+            const clientCtx = { landingPath: expectedLandingPath, language: "", timeZone: expectedTz, viewMode: "" };
+            const expected = [[path, "/api/track", { event: "visit", gameId, visitorId: "host", attribution, ...clientCtx }]];
             assert.deepEqual(requests, expected);
             if (startsRoom) {
               click({ preventDefault: noop });
@@ -236,6 +239,8 @@ class TestSeoLandingPages(unittest.TestCase):
                 clientId: "host",
                 ...(path === "/sankranti-games" ? { themePack: "sankranti" } : {}),
                 attribution,
+                fromDaily: false,
+                ...clientCtx,
               }]);
               assert.deepEqual(requests, expected);
             }
@@ -302,6 +307,114 @@ class TestSeoLandingPages(unittest.TestCase):
             self.assertIn(f"https://chillinwithchai.fun{path}", locs)
         for path, _cf, _pr in list_seo_sitemap_paths():
             self.assertIn(f"https://chillinwithchai.fun{path}", locs)
+
+    def test_daily_cta_consumes_daily_origin_flag_without_double_counting_and_no_syntax_warning(self):
+        # Verify server/seo_pages.py compiles cleanly with SyntaxWarning promoted to error.
+        import py_compile
+        import warnings
+        from pathlib import Path
+
+        seo_path = Path(__file__).resolve().parent.parent / "server" / "seo_pages.py"
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", SyntaxWarning)
+            py_compile.compile(str(seo_path), doraise=True)
+        self.assertEqual([w for w in caught if issubclass(w.category, SyntaxWarning)], [])
+
+        if not shutil.which("node"):
+            return
+        status, _, landing = self._get("/daily")
+        self.assertEqual(status, 200)
+        growth = (Path(__file__).resolve().parent.parent / "public" / "growth.js").read_text(encoding="utf-8")
+        harness = r"""
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs");
+            const vm = require("node:vm");
+            const { landing, growth } = JSON.parse(fs.readFileSync(0));
+            const items = new Map([["chai_from_daily_v1", "1"]]);
+            const sessionStorage = {
+              getItem: (k) => items.get(k) ?? null,
+              setItem: (k, v) => items.set(k, String(v)),
+              removeItem: (k) => items.delete(k),
+            };
+            const localMap = new Map();
+            const localStorage = {
+              getItem: (k) => localMap.get(k) ?? null,
+              setItem: (k, v) => localMap.set(k, String(v)),
+            };
+            const actions = [];
+            let click;
+            const cta = {
+              addEventListener: (_, fn) => { click = fn; },
+              getAttribute: () => "starshot",
+              setAttribute: () => {},
+              removeAttribute: () => {},
+            };
+            const context = vm.createContext({
+              URL, URLSearchParams, sessionStorage, localStorage,
+              innerWidth: 1440,
+              location: { pathname: "/daily", search: "", hostname: "chillinwithchai.fun", href: "" },
+              document: {
+                body: { dataset: { landingGameId: "starshot" } },
+                referrer: "",
+                getElementById: () => null,
+                querySelectorAll: (sel) => (sel === "[data-start-game]" ? [cta] : []),
+              },
+              crypto: { randomUUID: () => "host-daily-1" },
+              fetch: async (url, opts) => {
+                if (url === "/api/action") actions.push(JSON.parse(opts.body));
+                return { ok: true, json: async () => ({ code: "ROOM" }) };
+              },
+            });
+            vm.runInContext("window = globalThis", context);
+            for (const [, src, code] of landing.matchAll(/<script(?: src="([^"]+)")?>([\s\S]*?)<\/script>/g)) {
+              if (src && src.startsWith("/growth.js")) vm.runInContext(growth, context);
+              else if (!src && code.includes("data-start-game")) vm.runInContext(code, context);
+            }
+            click({ preventDefault: () => {} });
+            assert.equal(actions.length, 1);
+            assert.equal(actions[0].fromDaily, true);
+            assert.equal(actions[0].viewMode, "", "1440px desktop host must not be forced to tv viewMode");
+            assert.equal(sessionStorage.getItem("chai_from_daily_v1"), null, "chai_from_daily_v1 must be cleared on /daily click");
+            assert.equal(context.window.ChaiConsumeDailyOrigin(), false);
+            // A second click (or clicking without playing Daily first) must send fromDaily: false
+            click({ preventDefault: () => {} });
+            assert.equal(actions.length, 2);
+            assert.equal(actions[1].fromDaily, false, "clicking on /daily without playing must not set fromDaily");
+        """
+        result = subprocess.run(
+            ["node", "-e", harness],
+            input=json.dumps({"landing": landing.decode("utf-8"), "growth": growth}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_privacy_page_accurately_documents_all_insights_and_storage(self):
+        status, headers, raw = self._get("/privacy")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "text/html; charset=utf-8")
+        page = raw.decode("utf-8")
+        for expected in (
+            "What we count",
+            "we do not use analytics cookies or third-party tracking scripts",
+            "Daily Challenge",
+            "landing page",
+            "without room codes or query strings",
+            "UTC day of the week and hour",
+            "iOS, Android, Desktop, or TV / Host Display",
+            "without saving the raw User-Agent",
+            "browser language and broad time-zone region",
+            "never stored per browser",
+            "below 5 browsers on a day",
+            "Other",
+            "reconnect counts",
+            "planned server handoffs",
+            "for 30 days",
+            "for 90 days",
+            "db-ip.com",
+        ):
+            self.assertIn(expected.lower(), page.lower(), f"Missing privacy disclosure: {expected!r}")
 
 
 if __name__ == "__main__":

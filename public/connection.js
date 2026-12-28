@@ -1,31 +1,45 @@
 // Live room updates: the event stream, reconnecting and leaving.
 
 // --- SSE ---
-function connectSSE() {
+function connectSSE(opts = {}) {
   if (state.eventSource) {
     state.eventSource.close();
     state.eventSource = null;
   }
   if (!state.roomCode || !state.clientId) return;
 
+  const extra = opts.handoff ? "&handoff=1" : opts.reconnect ? "&reconnect=1" : "";
   const url = `/api/events?room=${encodeURIComponent(state.roomCode)}&clientId=${encodeURIComponent(
     state.clientId
-  )}`;
+  )}${extra}`;
   const es = new EventSource(url);
   state.eventSource = es;
   streamHeardAt = Date.now();
+  let handoffConnected = false;
 
   es.onopen = () => {
-    if (state.eventSource === es) connectionBack();
+    if (state.eventSource === es) {
+      if (opts.handoff) handoffConnected = true;
+      connectionBack();
+    }
   };
   es.onerror = () => {
     if (state.eventSource !== es) return;
     connectionLost();
+    // After a deploy handoff succeeds, never let EventSource auto-retry with handoff=1,
+    // or later real reconnects would be misclassified as handoffs.
+    if (opts.handoff && handoffConnected) {
+      es.close();
+      state.eventSource = null;
+      retryResyncLater();
+      return;
+    }
     // The browser retries a dropped stream by itself, but not one the server refused.
     if (es.readyState === EventSource.CLOSED) retryResyncLater();
   };
   es.onmessage = (evt) => {
     if (state.eventSource === es) {
+      if (opts.handoff) handoffConnected = true;
       streamHeardAt = Date.now();
       if (connectionLostAt) connectionBack();
     }
@@ -38,7 +52,7 @@ function connectSSE() {
           state.eventSource = null;
           setTimeout(() => {
             if (state.roomCode && state.clientId && !state.eventSource) {
-              connectSSE();
+              connectSSE({ handoff: true });
             }
           }, 250 + Math.floor(Math.random() * 500));
         }
@@ -46,7 +60,7 @@ function connectSSE() {
       }
       if (msg.type === "session_expired") {
         disconnectRoom();
-        showToast("That room ended. Pick a game to start a new one!");
+        showToast(sessionExpiredMessage(msg));
         return;
       }
       if (msg.type === "state" && msg.room) {
@@ -107,6 +121,13 @@ function retryResyncLater() {
   resyncFailures += 1;
 }
 
+function sessionExpiredMessage(msg) {
+  if (msg?.reason === "not_in_room") {
+    return "You are no longer in that room.";
+  }
+  return "That room ended. Pick a game to start a new one!";
+}
+
 // Fetch the room again and open a new stream. Quiet on failure: the status already shows it.
 async function resyncRoom() {
   const code = state.roomCode;
@@ -129,7 +150,7 @@ async function resyncRoom() {
   if (attempt !== resyncAttempt || state.roomCode !== code) return;
   if (data?.type === "session_expired") {
     disconnectRoom();
-    showToast("That room ended. Pick a game to start a new one!");
+    showToast(sessionExpiredMessage(data));
     return;
   }
   if (!data?.room) {
@@ -138,7 +159,7 @@ async function resyncRoom() {
     return;
   }
   applyRoomState(data.room, null);
-  connectSSE();
+  connectSSE({ reconnect: true });
 }
 
 function checkStream() {

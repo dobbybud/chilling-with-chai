@@ -497,7 +497,8 @@ function bindCodenamesEvents(room) {
     if (res?.type === "error") showToast(res.message, true);
   });
   document.getElementById("cn-back-lobby")?.addEventListener("click", () => {
-    sendAction({ type: "reset_game" });
+    const ctx = typeof getClientContext === "function" ? getClientContext() : {};
+    sendAction({ type: "reset_game", ...ctx });
   });
   document.getElementById("cn-request-hint-btn")?.addEventListener("click", async () => {
     const res = await sendAction({ type: "cn_request_hint" });
