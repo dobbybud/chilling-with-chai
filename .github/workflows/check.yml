@@ -1,10 +1,9 @@
 name: Start the PR check
 
-# Tells the agent that checks PRs (.agents/agents/goal-validator.md) that one is ready, whoever opened it.
-# It only starts the check. An hourly run picks up anything this misses.
-#
-# Pushes don't start it: the checker itself updates branches from `main`.
-# PRs from forks get no secrets from GitHub, so they are skipped here.
+# A PR that is ready, or fixed after `needs-rework`, goes on the page of pending work at once. pending.yml then
+# starts the full check: at once for a P0 fix, and otherwise after contributors had 2 hours to review it.
+# This runs no code, and pending.yml always runs from `main`.
+# PRs from forks get no write access from GitHub, so their turn comes with pending.yml's schedule.
 on:
   pull_request:
     branches: [main]
@@ -25,25 +24,9 @@ jobs:
       (github.event.action != 'unlabeled' || github.event.label.name == 'needs-rework')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: write # starts pending.yml
     steps:
-      - name: Start the check
-        env:
-          CHECK_URL: ${{ secrets.PR_CHECK_URL }}
-          CHECK_TOKEN: ${{ secrets.PR_CHECK_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          if [ -z "$CHECK_URL" ] || [ -z "$CHECK_TOKEN" ]; then
-            echo "::warning::PR_CHECK_URL or PR_CHECK_TOKEN is not set, so PR #$PR waits for the hourly check."
-            exit 0
-          fi
-          # No retry: every accepted request starts another check. The answer stays out of this public log.
-          status="$(curl -sS --max-time 60 -o /dev/null -w '%{http_code}' -X POST "$CHECK_URL" \
-            -H "Authorization: Bearer $CHECK_TOKEN" \
-            -H 'anthropic-version: 2023-06-01' \
-            -H 'Content-Type: application/json' \
-            -d "{\"text\": \"PR #$PR\"}")"
-          if [ "$status" != 200 ]; then
-            echo "::error::The check did not start (HTTP $status). PR #$PR waits for the hourly check."
-            exit 1
-          fi
-          echo "Started the check of PR #$PR."
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/pending.yml/dispatches" -f ref=main

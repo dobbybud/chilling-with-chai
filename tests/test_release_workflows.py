@@ -17,13 +17,21 @@ class TestReleaseWorkflows(unittest.TestCase):
         self.assertNotIn(": write", text)
         self.assertNotIn("${{ secrets", text)
 
-    def test_a_ready_pr_starts_the_check_without_any_access(self):
+    def test_a_ready_pr_only_starts_our_own_workflow_on_main(self):
         text = read("check.yml")
         self.assertIn("types: [opened, reopened, ready_for_review, unlabeled]\n", text)
         self.assertIn("\npermissions: {}\n", text)
         self.assertIn("!github.event.pull_request.draft &&", text)
         self.assertIn("head.repo.full_name == github.repository &&", text)
-        self.assertNotIn("actions/checkout", text)  # never runs the PR's code next to the token
+        self.assertIn('workflows/pending.yml/dispatches" -f ref=main', text)
+        self.assertNotIn("actions/checkout", text)
+        self.assertNotIn("${{ secrets", text)
+
+    def test_the_check_secrets_are_only_used_with_code_from_main(self):
+        text = read("pending.yml")
+        self.assertNotIn("pull_request:", text)
+        self.assertIn("github.ref == 'refs/heads/main'", text)
+        self.assertNotIn("ref: ${{", text)
 
     def test_every_change_to_main_goes_to_staging_and_then_asks_for_approval(self):
         text = read("stage.yml")
