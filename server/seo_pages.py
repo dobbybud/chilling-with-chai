@@ -948,7 +948,9 @@ _INTERACTION_JS = """(function(){
           gameId:gameId,
           themePack:themePack||undefined,
           clientId:info.clientId,
-          attribution:window.getAttribution?.()
+          attribution:window.getAttribution?.(),
+          fromDaily:(window.location.pathname.replace(/\/+$/,"")==="/daily")||Boolean(window.ChaiConsumeDailyOrigin?.()),
+          ...(window.ChaiClientContext?window.ChaiClientContext(window.innerWidth>=1024?"tv":""):{})
         })
       }).then(function(r){
         return r.json().then(function(d){return{ok:r.ok,data:d};});

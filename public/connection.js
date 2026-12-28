@@ -1,16 +1,17 @@
 // Live room updates: the event stream, reconnecting and leaving.
 
 // --- SSE ---
-function connectSSE() {
+function connectSSE(opts = {}) {
   if (state.eventSource) {
     state.eventSource.close();
     state.eventSource = null;
   }
   if (!state.roomCode || !state.clientId) return;
 
+  const extra = opts.handoff ? "&handoff=1" : opts.reconnect ? "&reconnect=1" : "";
   const url = `/api/events?room=${encodeURIComponent(state.roomCode)}&clientId=${encodeURIComponent(
     state.clientId
-  )}`;
+  )}${extra}`;
   const es = new EventSource(url);
   state.eventSource = es;
   streamHeardAt = Date.now();
@@ -38,7 +39,7 @@ function connectSSE() {
           state.eventSource = null;
           setTimeout(() => {
             if (state.roomCode && state.clientId && !state.eventSource) {
-              connectSSE();
+              connectSSE({ handoff: true });
             }
           }, 250 + Math.floor(Math.random() * 500));
         }
@@ -138,7 +139,7 @@ async function resyncRoom() {
     return;
   }
   applyRoomState(data.room, null);
-  connectSSE();
+  connectSSE({ reconnect: true });
 }
 
 function checkStream() {

@@ -27,7 +27,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from server import daily, geo, mind_dial, most_likely
+from server import daily, geo, insights as insights_mod, mind_dial, most_likely
 from server.identity import hide_keys, keys_from_ids
 from server.auth import (
     ADMIN_INVITE_CODE,
@@ -238,6 +238,7 @@ state_lock = threading.RLock()
 rooms: Dict[str, Dict] = {}
 subscribers: Dict[str, List[Tuple[str, "queue.Queue"]]] = {}
 sse_ip_counts: Dict[str, int] = {}
+sse_seen_clients: Dict[str, set] = {}
 SERVER_STARTED_AT = time.time()
 RECENT_PLAY_SECONDS = 15 * 60
 # Browsers replace a stream that was silent for STREAM_SILENT_MS (public/connection.js), so keep this well below it.
@@ -436,6 +437,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
         "ranking": store_data["ranking"],
         "growth": store_data["growth"],
         "places": store_data["places"],
+        "insights": store_data["insights"],
         "testRoomsExcludedFrom": store_data["testRoomsExcludedFrom"],
         "feedback": feedback_summary,
         "deployment": {
@@ -1763,6 +1765,52 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
         self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
+    def _record_visit_insights(self, body: Dict) -> None:
+        if insights_mod.is_bot_or_automated(self.headers.get("User-Agent") or "", self.headers, body):
+            return
+        store.record_insight_visit(
+            user_agent=self.headers.get("User-Agent") or "",
+            view_mode=body.get("viewMode") or "",
+            language=body.get("language") or "",
+            accept_language=self.headers.get("Accept-Language") or "",
+            time_zone=body.get("timeZone") or "",
+            landing_path=body.get("landingPath") or "/",
+            device_id=body.get("visitorId") or "",
+        )
+
+    def _record_action_insights(self, action_type: str, body: Dict, status: int, resp: Dict) -> None:
+        if status != 200 or action_type not in ("create_room", "join_room"):
+            return
+        if insights_mod.is_bot_or_automated(self.headers.get("User-Agent") or "", self.headers, body):
+            return
+        room_code = str(resp.get("code") or body.get("code") or "").strip().upper()
+        with state_lock:
+            room = rooms.get(room_code)
+            if not room or not _counts_toward_analytics(room):
+                return
+        ua = self.headers.get("User-Agent") or ""
+        accept_lang = self.headers.get("Accept-Language") or ""
+        if action_type == "create_room":
+            store.record_insight_room_start(
+                user_agent=ua,
+                view_mode=body.get("viewMode") or "",
+                language=body.get("language") or "",
+                accept_language=accept_lang,
+                time_zone=body.get("timeZone") or "",
+                host_id=body.get("clientId") or resp.get("clientId") or "",
+                from_daily=bool(body.get("fromDaily")),
+            )
+            return
+        view_mode = "tv" if body.get("asDisplay") else (body.get("viewMode") or "")
+        store.record_insight_room_join(
+            user_agent=ua,
+            view_mode=view_mode,
+            language=body.get("language") or "",
+            accept_language=accept_lang,
+            time_zone=body.get("timeZone") or "",
+            device_id=body.get("clientId") or resp.get("clientId") or "",
+        )
+
     def _pre_flight_guard(self, pathname: str) -> bool:
         """Block banned IPs, known scanner User-Agents, and automated probe paths."""
         ip = self._client_ip()
@@ -2087,6 +2135,11 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             code = (qs.get("room", [""])[0] or "").upper().strip()
             client_id = (qs.get("clientId", [""])[0] or "").strip()
+            is_handoff = (qs.get("handoff", [""])[0] or "") == "1"
+            reconnect_hint = (qs.get("reconnect", [""])[0] or "") == "1" or bool(self.headers.get("Last-Event-ID"))
+            is_bot_sse = insights_mod.is_bot_or_automated(self.headers.get("User-Agent") or "", self.headers)
+            sse_room_opened = False
+            sse_is_reconnect = False
             with state_lock:
                 room = get_or_restore_room(code)
                 if not room or not client_id:
@@ -2101,6 +2154,17 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 q = queue.Queue(maxsize=100)
                 subscribers.setdefault(code, []).append((client_id, q))
                 sse_ip_counts[client_ip] = ip_sse + 1
+                if not is_bot_sse and _counts_toward_analytics(room):
+                    if len(sse_seen_clients) > len(rooms) + 64:
+                        for stale_code in [k for k in list(sse_seen_clients.keys()) if k not in rooms]:
+                            sse_seen_clients.pop(stale_code, None)
+                    seen_set = sse_seen_clients.setdefault(code, set())
+                    if not is_handoff and (client_id in seen_set or reconnect_hint):
+                        sse_is_reconnect = True
+                    seen_set.add(client_id)
+                    if not room.get("_sseTracked"):
+                        room["_sseTracked"] = True
+                        sse_room_opened = True
                 player = next((p for p in room["players"] if p["id"] == client_id), None)
                 if player:
                     player["connected"] = True
@@ -2110,6 +2174,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                     "event": None,
                 }
                 broadcast_room(room)
+
+            if sse_room_opened or sse_is_reconnect:
+                store.record_sse_activity(room_opened=sse_room_opened, reconnect=sse_is_reconnect)
 
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -2380,6 +2447,24 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             self._send_json(200, build_admin_analytics_payload(days=30))
             return
 
+        # --- Daily Challenge & bot-filtered tracking guard ---
+        if pathname in ("/api/track", "/api/analytics/event"):
+            _ev_peek = str(body.get("event") or "").strip().lower()
+            if _ev_peek in ("daily_start", "daily_complete"):
+                if not self._check_rate_limit("track_event", self._client_ip(), 300, 60, strike=False):
+                    return
+                if not insights_mod.is_bot_or_automated(self.headers.get("User-Agent") or "", self.headers, body):
+                    store.record_daily_challenge_event(_ev_peek)
+                self._send_json(200, {"ok": True})
+                return
+            if _ev_peek in ("visit", "share_click") and insights_mod.is_bot_or_automated(
+                self.headers.get("User-Agent") or "", self.headers, body
+            ):
+                if not self._check_rate_limit("track_event", self._client_ip(), 300, 60, strike=False):
+                    return
+                self._send_json(200, {"ok": True})
+                return
+
         # --- Privacy-safe GTM funnel & attribution event tracking (no PII/cookies) ---
         if pathname in ("/api/track", "/api/analytics/event"):
             if not self._check_rate_limit("track_event", self._client_ip(), 300, 60, strike=False):
@@ -2394,6 +2479,7 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             if ev == "visit":
                 new_today = store.record_device(body.get("visitorId"), attribution=attr)
                 self._record_place(visits=1, devices=int(new_today))
+                self._record_visit_insights(body)
             self._send_json(200, {"ok": True})
             return
 
@@ -2449,7 +2535,12 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 return
             if action_type in ("dd_revalidate", "starshot_revalidate") and not self._check_rate_limit("starshot_revalidate", client_ip, 100, 60, strike=False):
                 return
+            if action_type == "create_room" and insights_mod.is_bot_or_automated(
+                self.headers.get("User-Agent") or "", self.headers, body
+            ):
+                body["testRoom"] = True
             status, resp = handle_action(body, user=self._current_user(), count_place=self._record_place)
+            self._record_action_insights(action_type, body, status, resp)
             self._send_json(status, resp)
             return
 

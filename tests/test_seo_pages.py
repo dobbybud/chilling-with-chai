@@ -226,7 +226,10 @@ class TestSeoLandingPages(unittest.TestCase):
             for (const [, src, code] of landing.matchAll(/<script(?: src="([^"]+)")?>([\s\S]*?)<\/script>/g)) {
               vm.runInContext(src === "/growth.js" ? growth : code, page);
             }
-            const expected = [[path, "/api/track", { event: "visit", gameId, visitorId: "host", attribution }]];
+            const expectedLandingPath = path.startsWith("/games/") ? `/game/${path.split("/")[2]}` : "Other";
+            const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+            const clientCtx = { landingPath: expectedLandingPath, language: "", timeZone: expectedTz, viewMode: "" };
+            const expected = [[path, "/api/track", { event: "visit", gameId, visitorId: "host", attribution, ...clientCtx }]];
             assert.deepEqual(requests, expected);
             if (startsRoom) {
               click({ preventDefault: noop });
@@ -236,6 +239,8 @@ class TestSeoLandingPages(unittest.TestCase):
                 clientId: "host",
                 ...(path === "/sankranti-games" ? { themePack: "sankranti" } : {}),
                 attribution,
+                fromDaily: false,
+                ...clientCtx,
               }]);
               assert.deepEqual(requests, expected);
             }

@@ -29,6 +29,7 @@ from server.telugu_words import TELUGU_CODENAMES_WORDS
 from server.most_likely_bank import MOST_LIKELY_PROMPTS
 from server.quick_bluff_bank import QUICK_BLUFF_PROMPTS
 from server.trivia_bank import TRIVIA_QUESTIONS
+from server import insights as insights_mod
 
 DATA_DIR = Path(os.environ.get("ARCADE_DATA_DIR") or (Path(__file__).resolve().parent.parent / "data"))
 STORE_PATH = DATA_DIR / "arcade.json"
@@ -1539,8 +1540,204 @@ class ArcadeStore:
                     (self.data.get("growthAnalytics") or {}).get("dailyPlaces") or {},
                     [(today_date - timedelta(days=i)).isoformat() for i in range(STATS_RETENTION_DAYS - 1, -1, -1)],
                 ),
+                "insights": self.get_insights_analytics(days=days, today=today_date),
                 "testRoomsExcludedFrom": self.data["testRoomsExcludedFrom"],
             }
+
+    # --- Privacy-Safe Device, Language, Time-Zone, Peak-Hour & Connection Insights ---
+    def _known_game_slugs_locked(self) -> set:
+        slugs = set(insights_mod.KNOWN_GAME_SLUGS)
+        for g in self.data.get("games", []):
+            gid = str(g.get("id") or "").strip().lower()
+            slug = str(g.get("slug") or "").strip().lower()
+            if gid:
+                slugs.add(gid)
+            if slug:
+                slugs.add(slug)
+        return slugs
+
+    def _get_daily_insights_bucket_locked(self, today_date: date) -> Dict:
+        today_str = today_date.isoformat()
+        first_day = (today_date - timedelta(days=STATS_RETENTION_DAYS - 1)).isoformat()
+        growth = self.data.setdefault("growthAnalytics", {})
+        daily = growth.setdefault("dailyInsights", {})
+        for old_day in [d for d in list(daily.keys()) if str(d) < first_day]:
+            daily.pop(old_day, None)
+        bucket = daily.get(today_str)
+        if not isinstance(bucket, dict):
+            bucket = insights_mod.empty_daily_insights_bucket()
+            daily[today_str] = bucket
+        return bucket
+
+    def _record_lang_and_tz_locked(
+        self,
+        bucket: Dict,
+        lang: str,
+        tz_region: str,
+        device_hash: str,
+    ) -> None:
+        if lang:
+            langs = bucket.setdefault("languages", {})
+            if lang not in langs and len(langs) >= insights_mod.MAX_LANG_KEYS_PER_DAY:
+                lang = "Other"
+            langs[lang] = int(langs.get(lang, 0) or 0) + 1
+            if device_hash:
+                lang_devs = bucket.setdefault("langDevices", {})
+                if device_hash in lang_devs or len(lang_devs) < insights_mod.MAX_DEVICES_PER_DAY:
+                    lang_devs[device_hash] = lang
+        if tz_region:
+            tzs = bucket.setdefault("tzRegions", {})
+            if tz_region not in tzs and len(tzs) >= insights_mod.MAX_TZ_KEYS_PER_DAY:
+                tz_region = "Other"
+            tzs[tz_region] = int(tzs.get(tz_region, 0) or 0) + 1
+            if device_hash:
+                tz_devs = bucket.setdefault("tzDevices", {})
+                if device_hash in tz_devs or len(tz_devs) < insights_mod.MAX_DEVICES_PER_DAY:
+                    tz_devs[device_hash] = tz_region
+
+    def record_insight_visit(
+        self,
+        *,
+        user_agent: object = "",
+        view_mode: object = "",
+        language: object = "",
+        accept_language: object = "",
+        time_zone: object = "",
+        landing_path: object = "/",
+        device_id: object = "",
+        today: Optional[date] = None,
+    ) -> None:
+        today_date = _utc_today(today)
+        device_bucket = insights_mod.classify_device_bucket(user_agent, view_mode)
+        lang = insights_mod.normalize_language(language, accept_language)
+        tz_region = insights_mod.normalize_timezone_region(time_zone)
+        dev_hash = insights_mod.hash_device_id(device_id)
+        with self.lock:
+            coarse_path = insights_mod.normalize_landing_path(landing_path, self._known_game_slugs_locked())
+            bucket = self._get_daily_insights_bucket_locked(today_date)
+            dm = bucket.setdefault("deviceMix", {k: {"visits": 0, "joins": 0} for k in insights_mod.DEVICE_BUCKETS})
+            slot = dm.setdefault(device_bucket, {"visits": 0, "joins": 0})
+            slot["visits"] = int(slot.get("visits", 0) or 0) + 1
+
+            lpaths = bucket.setdefault("landingPaths", {})
+            if coarse_path not in lpaths and len(lpaths) >= insights_mod.MAX_LANDING_PATHS_PER_DAY:
+                coarse_path = "Other"
+            lpaths[coarse_path] = int(lpaths.get(coarse_path, 0) or 0) + 1
+
+            self._record_lang_and_tz_locked(bucket, lang, tz_region, dev_hash)
+            self._save_locked()
+
+    def record_insight_room_start(
+        self,
+        *,
+        user_agent: object = "",
+        view_mode: object = "",
+        language: object = "",
+        accept_language: object = "",
+        time_zone: object = "",
+        host_id: object = "",
+        from_daily: bool = False,
+        now_utc: Optional[datetime] = None,
+    ) -> None:
+        dt = now_utc.astimezone(timezone.utc) if isinstance(now_utc, datetime) else datetime.now(timezone.utc)
+        today_date = dt.date()
+        hour_key = str(dt.hour)
+        device_bucket = insights_mod.classify_device_bucket(user_agent, view_mode)
+        lang = insights_mod.normalize_language(language, accept_language)
+        tz_region = insights_mod.normalize_timezone_region(time_zone)
+        host_hash = insights_mod.hash_device_id(host_id)
+        with self.lock:
+            bucket = self._get_daily_insights_bucket_locked(today_date)
+            dm = bucket.setdefault("deviceMix", {k: {"visits": 0, "joins": 0} for k in insights_mod.DEVICE_BUCKETS})
+            slot = dm.setdefault(device_bucket, {"visits": 0, "joins": 0})
+            slot["joins"] = int(slot.get("joins", 0) or 0) + 1
+
+            rsh = bucket.setdefault("roomStartHours", {})
+            rsh[hour_key] = int(rsh.get(hour_key, 0) or 0) + 1
+
+            if host_hash:
+                hosts = bucket.setdefault("hosts", [])
+                if host_hash not in hosts and len(hosts) < insights_mod.MAX_DEVICES_PER_DAY:
+                    hosts.append(host_hash)
+
+            if from_daily:
+                dc = bucket.setdefault("dailyChallenge", {"started": 0, "completed": 0, "toMultiplayer": 0})
+                dc["toMultiplayer"] = int(dc.get("toMultiplayer", 0) or 0) + 1
+
+            self._record_lang_and_tz_locked(bucket, lang, tz_region, host_hash)
+            self._save_locked()
+
+    def record_insight_room_join(
+        self,
+        *,
+        user_agent: object = "",
+        view_mode: object = "",
+        language: object = "",
+        accept_language: object = "",
+        time_zone: object = "",
+        device_id: object = "",
+        today: Optional[date] = None,
+    ) -> None:
+        today_date = _utc_today(today)
+        device_bucket = insights_mod.classify_device_bucket(user_agent, view_mode)
+        lang = insights_mod.normalize_language(language, accept_language)
+        tz_region = insights_mod.normalize_timezone_region(time_zone)
+        dev_hash = insights_mod.hash_device_id(device_id)
+        with self.lock:
+            bucket = self._get_daily_insights_bucket_locked(today_date)
+            dm = bucket.setdefault("deviceMix", {k: {"visits": 0, "joins": 0} for k in insights_mod.DEVICE_BUCKETS})
+            slot = dm.setdefault(device_bucket, {"visits": 0, "joins": 0})
+            slot["joins"] = int(slot.get("joins", 0) or 0) + 1
+            self._record_lang_and_tz_locked(bucket, lang, tz_region, dev_hash)
+            self._save_locked()
+
+    def record_daily_challenge_event(self, event: str, today: Optional[date] = None) -> bool:
+        ev = str(event or "").strip().lower()
+        field_map = {
+            "daily_start": "started",
+            "daily_complete": "completed",
+            "daily_to_multiplayer": "toMultiplayer",
+        }
+        field = field_map.get(ev)
+        if not field:
+            return False
+        today_date = _utc_today(today)
+        with self.lock:
+            bucket = self._get_daily_insights_bucket_locked(today_date)
+            dc = bucket.setdefault("dailyChallenge", {"started": 0, "completed": 0, "toMultiplayer": 0})
+            dc[field] = int(dc.get(field, 0) or 0) + 1
+            self._save_locked()
+            return True
+
+    def record_sse_activity(
+        self,
+        *,
+        room_opened: bool = False,
+        reconnect: bool = False,
+        today: Optional[date] = None,
+    ) -> None:
+        if not room_opened and not reconnect:
+            return
+        today_date = _utc_today(today)
+        with self.lock:
+            bucket = self._get_daily_insights_bucket_locked(today_date)
+            sse = bucket.setdefault("sse", {"rooms": 0, "reconnects": 0})
+            if room_opened:
+                sse["rooms"] = int(sse.get("rooms", 0) or 0) + 1
+            if reconnect:
+                sse["reconnects"] = int(sse.get("reconnects", 0) or 0) + 1
+            self._save_locked()
+
+    def get_insights_analytics(self, days: int = 30, today: Optional[date] = None) -> Dict:
+        today_date = _utc_today(today)
+        with self.lock:
+            growth = self.data.get("growthAnalytics")
+            return insights_mod.aggregate_insights(
+                growth,
+                days=days,
+                retention_days=STATS_RETENTION_DAYS,
+                today=today_date,
+            )
 
     def create_game(self, owner_email: str, config: Dict, publish_now: bool = False) -> Dict:
         now = _now_ms()

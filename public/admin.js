@@ -25,6 +25,7 @@
     openVersionIds: {}, // which "Version details" are open: { staging, production }
     sortBy: "rank", // rank | plays | p7 | r7 | rd7 | p30 | pop | live
     sortDir: "asc",
+    insightsRange: 30, // 7 | 30
     autoRefresh: true,
     refreshTimer: null,
     gsiLoading: false,
@@ -629,6 +630,272 @@
             .join("")}
         </div>
       </div>
+    `;
+  }
+
+  function renderPrivacyBucketBars(section, emptyLabel) {
+    const buckets = Array.isArray(section?.buckets) ? section.buckets : [];
+    if (buckets.length === 0) {
+      return `<div class="admin-empty">${esc(emptyLabel)}</div>`;
+    }
+    return `
+      <div class="admin-cap-list">
+        ${buckets
+          .map((b) => {
+            const pct =
+              b.sharePct === null || b.sharePct === undefined
+                ? 0
+                : Math.min(100, Math.max(b.count > 0 ? 3 : 0, Math.round(Number(b.sharePct))));
+            return `
+              <div class="admin-cap-row">
+                <div class="admin-cap-head">
+                  <span><strong>${esc(b.label)}</strong></span>
+                  <span><strong>${fmtNum(b.count)}</strong> <span class="admin-muted">(${fmtPct(b.sharePct)})</span></span>
+                </div>
+                <div class="admin-cap-bar"><div style="width:${pct}%"></div></div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function renderInsightsSection(insights) {
+    const ins = insights || {};
+    const is7d = adminState.insightsRange === 7;
+    const windowLabel = is7d ? "last 7 days" : "last 30 days";
+    const win = (is7d ? ins.last7d : ins.last30d) || {};
+    const ret = win.retention || {};
+    const sse = win.sse || {};
+    const dc = win.dailyChallenge || {};
+    const devMix = win.deviceMix || {};
+    const devBuckets = Array.isArray(devMix.buckets) && devMix.buckets.length > 0
+      ? devMix.buckets
+      : [
+          { key: "ios", label: "iOS", visits: 0, joins: 0, total: 0, sharePct: null },
+          { key: "android", label: "Android", visits: 0, joins: 0, total: 0, sharePct: null },
+          { key: "desktop", label: "Desktop", visits: 0, joins: 0, total: 0, sharePct: null },
+          { key: "tv", label: "TV / Host Display", visits: 0, joins: 0, total: 0, sharePct: null },
+        ];
+    const landingRows = Array.isArray(win.landingPaths?.rows) ? win.landingPaths.rows : [];
+    const peakData = win.peakPlayHours || {};
+    const peakDays = Array.isArray(peakData.days) ? peakData.days : [];
+    const peakSlot = peakData.peak || null;
+    const peakMax = Math.max(1, Number(peakData.maxCount || 0));
+
+    const sseRateHtml =
+      sse.reconnectRatePerRoom === null || sse.reconnectRatePerRoom === undefined
+        ? "—"
+        : `${Number(sse.reconnectRatePerRoom).toFixed(2)} <span class="admin-kpi-unit">/ room</span>`;
+    const dcCompletionHtml =
+      dc.completionRatePct === null || dc.completionRatePct === undefined
+        ? "—"
+        : `${fmtPct(dc.completionRatePct)} <span class="admin-kpi-unit">completion</span>`;
+
+    const heatLevel = (cnt) => {
+      if (!cnt || cnt <= 0) return 0;
+      const ratio = cnt / peakMax;
+      if (ratio >= 0.75) return 4;
+      if (ratio >= 0.45) return 3;
+      if (ratio >= 0.2) return 2;
+      return 1;
+    };
+
+    const peakSummaryText = peakSlot
+      ? `Peak window: ${peakSlot.day} ${String(peakSlot.hour).padStart(2, "0")}:00 UTC (${fmtNum(peakSlot.count)} ${peakSlot.count === 1 ? "room" : "rooms"})`
+      : "Peak window: — (no room starts recorded in this window yet)";
+
+    return `
+      <section class="admin-insights-section" aria-label="Audience, Retention and Connection Insights">
+        <div class="admin-panel">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Audience, Retention &amp; Connection Insights</h2>
+              <p class="admin-panel-sub">Privacy-safe device mix, coarse regions, peak hours, retention &amp; SSE reliability (${windowLabel}, UTC)</p>
+            </div>
+            <div class="admin-chart-controls">
+              <div class="admin-seg" role="group" aria-label="Insights date range">
+                <button type="button" class="admin-seg-btn ${is7d ? "active" : ""}" data-insights-range="7" aria-pressed="${is7d ? "true" : "false"}">7d</button>
+                <button type="button" class="admin-seg-btn ${!is7d ? "active" : ""}" data-insights-range="30" aria-pressed="${!is7d ? "true" : "false"}">30d</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="admin-kpi-grid">
+            <div class="admin-kpi-card">
+              <div class="admin-kpi-label">Returning Devices</div>
+              <div class="admin-kpi-val">${fmtPct(ret.returningDevicePct)}</div>
+              <div class="admin-kpi-sub">${fmtNum(ret.returningDevices)} / ${fmtNum(ret.uniqueDevices)} active on 2+ days</div>
+            </div>
+            <div class="admin-kpi-card">
+              <div class="admin-kpi-label">Repeat Hosts</div>
+              <div class="admin-kpi-val">${fmtPct(ret.repeatHostPct)}</div>
+              <div class="admin-kpi-sub">${fmtNum(ret.repeatHosts)} / ${fmtNum(ret.uniqueHosts)} hosts active on 2+ days</div>
+            </div>
+            <div class="admin-kpi-card">
+              <div class="admin-kpi-label">SSE Reconnect Rate</div>
+              <div class="admin-kpi-val">${sseRateHtml}</div>
+              <div class="admin-kpi-sub">${fmtNum(sse.reconnects)} reconnects across ${fmtNum(sse.rooms)} rooms</div>
+            </div>
+            <div class="admin-kpi-card">
+              <div class="admin-kpi-label">Daily Challenge</div>
+              <div class="admin-kpi-val">${dcCompletionHtml}</div>
+              <div class="admin-kpi-sub">${fmtNum(dc.started)} started · ${fmtNum(dc.completed)} completed · ${fmtNum(dc.toMultiplayer)} → multiplayer</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-two-col">
+          <div class="admin-panel">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Device &amp; Screen Mix</h2>
+                <p class="admin-panel-sub">${fmtNum(devMix.totalEvents)} visits &amp; room joins (${windowLabel}, UTC)</p>
+              </div>
+            </div>
+            <div class="admin-cap-list">
+              ${devBuckets
+                .map((b) => {
+                  const pct =
+                    b.sharePct === null || b.sharePct === undefined
+                      ? 0
+                      : Math.min(100, Math.max(b.total > 0 ? 3 : 0, Math.round(Number(b.sharePct))));
+                  return `
+                    <div class="admin-cap-row">
+                      <div class="admin-cap-head">
+                        <span><strong>${esc(b.label)}</strong></span>
+                        <span><strong>${fmtNum(b.total)}</strong> <span class="admin-muted">(${fmtPct(b.sharePct)} · ${fmtNum(b.visits)} visits / ${fmtNum(b.joins)} joins)</span></span>
+                      </div>
+                      <div class="admin-cap-bar"><div style="width:${pct}%"></div></div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+
+          <div class="admin-panel">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Top Landing Paths &amp; Daily Challenge</h2>
+                <p class="admin-panel-sub">Coarse paths only — room codes &amp; query strings stripped (${windowLabel}, UTC)</p>
+              </div>
+            </div>
+            ${
+              landingRows.length === 0
+                ? `<div class="admin-empty">No landing path visits recorded in this window yet.</div>`
+                : `<div class="admin-table-wrap">
+                     <table class="admin-table admin-insights-table">
+                       <thead>
+                         <tr>
+                           <th>Path</th>
+                           <th>Visits</th>
+                           <th>Share</th>
+                         </tr>
+                       </thead>
+                       <tbody>
+                         ${landingRows
+                           .map(
+                             (row) => `
+                           <tr>
+                             <td><code class="admin-path-code">${esc(row.path)}</code></td>
+                             <td><strong>${fmtNum(row.visits)}</strong></td>
+                             <td>${fmtPct(row.sharePct)}</td>
+                           </tr>
+                         `
+                           )
+                           .join("")}
+                       </tbody>
+                     </table>
+                   </div>`
+            }
+            <div class="admin-daily-funnel" aria-label="Daily Challenge funnel">
+              <div class="admin-daily-funnel-title">Daily Challenge Funnel</div>
+              <div class="admin-daily-steps">
+                <div class="admin-daily-step">
+                  <span class="admin-daily-step-lbl">Started</span>
+                  <strong class="admin-daily-step-val">${fmtNum(dc.started)}</strong>
+                  <span class="admin-muted">Prompt 1 answered</span>
+                </div>
+                <div class="admin-daily-arrow" aria-hidden="true">→</div>
+                <div class="admin-daily-step">
+                  <span class="admin-daily-step-lbl">Completed</span>
+                  <strong class="admin-daily-step-val">${fmtNum(dc.completed)}</strong>
+                  <span class="admin-muted">${fmtPct(dc.completionRatePct)} of started</span>
+                </div>
+                <div class="admin-daily-arrow" aria-hidden="true">→</div>
+                <div class="admin-daily-step">
+                  <span class="admin-daily-step-lbl">Multiplayer Room</span>
+                  <strong class="admin-daily-step-val">${fmtNum(dc.toMultiplayer)}</strong>
+                  <span class="admin-muted">${fmtPct(dc.toMultiplayerFromCompletedPct)} of completed</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-two-col">
+          <div class="admin-panel">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Languages</h2>
+                <p class="admin-panel-sub">Buckets with fewer than 5 unique devices are rolled into Other.</p>
+              </div>
+            </div>
+            ${renderPrivacyBucketBars(win.languages, "No language signals recorded in this window yet.")}
+          </div>
+
+          <div class="admin-panel">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Time-Zone Regions</h2>
+                <p class="admin-panel-sub">Buckets with fewer than 5 unique devices are rolled into Other.</p>
+              </div>
+            </div>
+            ${renderPrivacyBucketBars(win.timeZoneRegions, "No time-zone region signals recorded in this window yet.")}
+          </div>
+        </div>
+
+        <div class="admin-panel">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Peak Play Hours (UTC)</h2>
+              <p class="admin-panel-sub">${esc(peakSummaryText)}</p>
+            </div>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-heatmap-table" aria-label="Peak play hours by day of week and UTC hour">
+              <thead>
+                <tr>
+                  <th scope="col">Day</th>
+                  ${Array.from({ length: 24 }, (_, hr) => `<th scope="col">${String(hr).padStart(2, "0")}</th>`).join("")}
+                  <th scope="col">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${peakDays
+                  .map((dayRow) => {
+                    const hours = Array.isArray(dayRow.hours) ? dayRow.hours : [];
+                    return `
+                      <tr>
+                        <th scope="row" class="admin-heatmap-day">${esc(dayRow.day)}</th>
+                        ${Array.from({ length: 24 }, (_, hr) => {
+                          const cnt = Number(hours[hr] || 0);
+                          const lvl = heatLevel(cnt);
+                          const label = `${dayRow.day} ${String(hr).padStart(2, "0")}:00 UTC — ${cnt} ${cnt === 1 ? "room" : "rooms"}`;
+                          return `<td class="admin-heat-cell is-lvl-${lvl}" title="${esc(label)}" aria-label="${esc(label)}">${cnt > 0 ? fmtNum(cnt) : ""}</td>`;
+                        }).join("")}
+                        <td class="admin-heatmap-total"><strong>${fmtNum(dayRow.total)}</strong></td>
+                      </tr>
+                    `;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     `;
   }
 
@@ -1599,6 +1866,9 @@
           </div>
         </div>
 
+        <!-- Audience, Retention & Connection Insights -->
+        ${renderInsightsSection(d.insights)}
+
         <!-- Bottom Grid: Feedback + Capacity -->
         <div class="admin-two-col">
           <div class="admin-panel">
@@ -1963,6 +2233,13 @@
           adminState.sortBy = col;
           adminState.sortDir = col === "rank" ? "asc" : "desc";
         }
+        repaint();
+      });
+    });
+
+    document.querySelectorAll("[data-insights-range]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        adminState.insightsRange = Number(btn.dataset.insightsRange) === 7 ? 7 : 30;
         repaint();
       });
     });

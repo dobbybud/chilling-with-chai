@@ -70,13 +70,57 @@ function trackGrowthEvent(event, extra = {}) {
   } catch {}
 }
 
+const DAILY_ORIGIN_KEY = "chai_from_daily_v1";
+
+function getClientContext(viewModeOverride = "") {
+  let landingPath = "/";
+  let language = "";
+  let timeZone = "";
+  let viewMode = String(viewModeOverride || "").trim().toLowerCase();
+  try {
+    const rawPath = String(window.location?.pathname || "/").split("?")[0].split("#")[0] || "/";
+    if (rawPath === "/daily" || rawPath.startsWith("/daily/")) landingPath = "/daily";
+    else if (rawPath === "/play" || rawPath.startsWith("/play/") || rawPath.startsWith("/room/") || rawPath === "/tv" || rawPath === "/host") landingPath = "/play";
+    else if (rawPath.startsWith("/game/") || rawPath.startsWith("/games/")) {
+      const slug = rawPath.split("/")[2] || "";
+      landingPath = slug ? `/game/${slug.toLowerCase()}` : "/";
+    } else if (rawPath === "/") {
+      landingPath = "/";
+    } else {
+      landingPath = "Other";
+    }
+    if (!viewMode && (rawPath === "/tv" || rawPath === "/host")) {
+      viewMode = "tv";
+    }
+  } catch {}
+  try {
+    language = String(window.navigator?.language || "").trim().slice(0, 32);
+  } catch {}
+  try {
+    timeZone = String(Intl?.DateTimeFormat?.().resolvedOptions?.().timeZone || "").trim().slice(0, 64);
+  } catch {}
+  return { landingPath, language, timeZone, viewMode };
+}
+
+function consumeDailyOrigin() {
+  try {
+    if (sessionStorage.getItem(DAILY_ORIGIN_KEY) === "1") {
+      sessionStorage.removeItem(DAILY_ORIGIN_KEY);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 function trackSessionVisit(gameId = "") {
   captureFirstTouchAttribution();
   try {
     if (sessionStorage.getItem(VISIT_TRACKED_KEY)) return;
     sessionStorage.setItem(VISIT_TRACKED_KEY, "1");
-    trackGrowthEvent("visit", { gameId, visitorId: getVisitorId() });
+    trackGrowthEvent("visit", { gameId, visitorId: getVisitorId(), ...getClientContext() });
   } catch {}
 }
 
 window.ChaiTrackEvent = trackGrowthEvent;
+window.ChaiClientContext = getClientContext;
+window.ChaiConsumeDailyOrigin = consumeDailyOrigin;

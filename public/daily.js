@@ -68,8 +68,18 @@
       status.textContent = "Checking your answer…";
       const result = await sendAnswer(index, answer);
       if (result.checked) {
+        const wasStart = results.length === 0;
         results.push({ stars: result.stars, points: result.points });
         saveResults();
+        try {
+          sessionStorage.setItem("chai_from_daily_v1", "1");
+        } catch {}
+        if (wasStart) {
+          window.ChaiTrackEvent?.("daily_start", { gameId: "starshot" });
+        }
+        if (results.length === prompts.length) {
+          window.ChaiTrackEvent?.("daily_complete", { gameId: "starshot" });
+        }
         showResult(result);
         return;
       }
