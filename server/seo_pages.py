@@ -942,7 +942,7 @@ _INTERACTION_JS = """(function(){
       var info=getClientId();
       fetch("/api/action",{
         method:"POST",
-        headers:{"Content-Type":"application/json"},
+        headers:{"Content-Type":"application/json", ...window.analyticsRequestHeaders?.()},
         body:JSON.stringify({
           type:"create_room",
           gameId:gameId,

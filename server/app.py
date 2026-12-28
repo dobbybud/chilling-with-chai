@@ -348,7 +348,7 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
                     "idleSeconds": max(0, int((now_ms - int(room.get("updatedAt") or now_ms)) / 1000)),
                 }
             )
-            if gid:
+            if gid and _counts_toward_analytics(room):
                 slot = live_by_game.setdefault(gid, {"rooms": 0, "players": 0})
                 slot["rooms"] += 1
                 slot["players"] += len(players)
@@ -1735,6 +1735,15 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
         remote = self.client_address[0] if self.client_address else "unknown"
         return resolve_client_ip(remote, self.headers.get("X-Forwarded-For") or "")
 
+    def _is_analytics_automation(self) -> bool:
+        """Recognize opted-in runners and known browser and gameplay test clients."""
+        user_agent = self.headers.get("User-Agent", "").lower()
+        return (
+            self.headers.get("X-Chai-Automation") == "1"
+            or "headlesschrome/" in user_agent
+            or user_agent.startswith("chillingwithchai-gameplayvalidator/")
+        )
+
     def _send_security_headers(self, frame_options: str = "DENY") -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", frame_options)
@@ -2365,6 +2374,9 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             if ev not in ("visit", "share_click"):
                 self._send_json(400, {"error": "Unsupported tracking event."})
                 return
+            if self._is_analytics_automation():
+                self._send_json(200, {"ok": True})
+                return
             attr = body.get("attribution") if isinstance(body.get("attribution"), dict) else body
             gid = str(body.get("gameId") or "").strip()[:64]
             store.record_funnel_event(ev, attribution=attr, game_id=gid)
@@ -2395,7 +2407,8 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             if not g or not g.get("published"):
                 self._send_json(404, {"error": "Game not found."})
                 return
-            store.record_game_activity(gid, rooms=1, players=1)
+            if not self._is_analytics_automation():
+                store.record_game_activity(gid, rooms=1, players=1)
             self._send_json(200, {"ok": True})
             return
 
@@ -2419,8 +2432,11 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             if not self._check_rate_limit("action", client_ip, 1800, 60, strike=False):
                 return
             action_type = str(body.get("type") or "").strip()
-            if action_type == "create_room" and not self._check_rate_limit("create_room", client_ip, 100, 60, strike=False):
-                return
+            if action_type == "create_room":
+                if not self._check_rate_limit("create_room", client_ip, 100, 60, strike=False):
+                    return
+                if self._is_analytics_automation():
+                    body["testRoom"] = True
             if action_type == "join_room" and not self._check_rate_limit("join_room", client_ip, 300, 60, strike=False):
                 return
             if action_type in ("dd_revalidate", "starshot_revalidate") and not self._check_rate_limit("starshot_revalidate", client_ip, 100, 60, strike=False):

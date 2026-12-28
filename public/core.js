@@ -183,6 +183,9 @@ async function apiFetch(url, options = {}) {
   if (options.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
+  if (url === "/api/action" || url === "/api/arcade/track-play") {
+    Object.assign(headers, analyticsRequestHeaders());
+  }
   const res = await fetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (res.status >= 500) {
