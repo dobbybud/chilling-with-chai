@@ -1191,7 +1191,7 @@
             <div class="admin-panel-head">
               <div>
                 <h2>Languages</h2>
-                <p class="admin-panel-sub">Daily device totals; buckets below 5 are rolled into Other.</p>
+                <p class="admin-panel-sub">Daily device totals; buckets below 5 devices on a day are rolled into Other before combining.</p>
               </div>
             </div>
             ${renderPrivacyBucketBars(win.languages, "No language signals recorded in this window yet.")}
@@ -1201,7 +1201,7 @@
             <div class="admin-panel-head">
               <div>
                 <h2>Time-Zone Regions</h2>
-                <p class="admin-panel-sub">Daily device totals; buckets below 5 are rolled into Other.</p>
+                <p class="admin-panel-sub">Daily device totals; buckets below 5 devices on a day are rolled into Other before combining.</p>
               </div>
             </div>
             ${renderPrivacyBucketBars(win.timeZoneRegions, "No time-zone region signals recorded in this window yet.")}

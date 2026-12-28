@@ -60,7 +60,7 @@ function connectSSE(opts = {}) {
       }
       if (msg.type === "session_expired") {
         disconnectRoom();
-        showToast("That room ended. Pick a game to start a new one!");
+        showToast(sessionExpiredMessage(msg));
         return;
       }
       if (msg.type === "state" && msg.room) {
@@ -121,6 +121,13 @@ function retryResyncLater() {
   resyncFailures += 1;
 }
 
+function sessionExpiredMessage(msg) {
+  if (msg?.reason === "not_in_room") {
+    return "You are no longer in that room.";
+  }
+  return "That room ended. Pick a game to start a new one!";
+}
+
 // Fetch the room again and open a new stream. Quiet on failure: the status already shows it.
 async function resyncRoom() {
   const code = state.roomCode;
@@ -143,7 +150,7 @@ async function resyncRoom() {
   if (attempt !== resyncAttempt || state.roomCode !== code) return;
   if (data?.type === "session_expired") {
     disconnectRoom();
-    showToast("That room ended. Pick a game to start a new one!");
+    showToast(sessionExpiredMessage(data));
     return;
   }
   if (!data?.room) {

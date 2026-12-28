@@ -1175,7 +1175,7 @@ def handle_action(
 
         if action_type == "rejoin":
             if not _is_room_member(room, client_id):
-                return 200, {"type": "session_expired"}
+                return 200, {"type": "session_expired", "reason": "not_in_room"}
             player = next((p for p in room["players"] if p["id"] == client_id), None)
             if player:
                 player["connected"] = True

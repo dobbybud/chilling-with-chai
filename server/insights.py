@@ -70,7 +70,7 @@ AUTOMATED_AGENT_PATTERN = (
     r"|chillingwithchai-gameplayvalidator/|chillingwithchai-live/"
     r"|python-|curl/|wget/|httpx/|aiohttp/|go-http-client|node-fetch|undici|postmanruntime|insomnia/"
     r"|googlehc|kube-probe|cloud-scheduler|healthcheck|pingdom|statuscake|datadog|pagespeed|gtmetrix"
-    r"|^whatsapp/|facebookexternalhit|bingpreview|slurp|yandex|chatgpt-user|anthropic-ai"
+    r"|^whatsapp/|facebookexternalhit|bingpreview|slurp|yandexbot|yandeximages|yandexmetrika|yandex\.com/bots|chatgpt-user|anthropic-ai"
 )
 AUTOMATED_AGENT_RE = re.compile(AUTOMATED_AGENT_PATTERN, re.I)
 
@@ -267,10 +267,13 @@ _UTC_EXACT = frozenset({
 })
 
 
-def _pct(num: int, den: int) -> Optional[float]:
+def _pct(num: int, den: int, cap_100: bool = False) -> Optional[float]:
     if den <= 0:
         return None
-    return round((float(num) / float(den)) * 100.0, 1)
+    val = round((float(num) / float(den)) * 100.0, 1)
+    if cap_100 and val > 100.0:
+        return 100.0
+    return val
 
 
 def _header_get(headers: Optional[Dict], name: str) -> str:
@@ -461,8 +464,9 @@ def _aggregate_privacy_buckets(
     counts_field: str,
     min_devices: int = MIN_COHORT_UNIQUE_DEVICES,
 ) -> Dict:
-    """Sum pure daily counters across allowed_days and roll any named bucket with < min_devices into Other."""
+    """Apply the per-day min_devices floor before summing across allowed_days."""
     counts: Dict[str, int] = {}
+    other_count = 0
 
     for day_str in allowed_days:
         bucket = daily_insights.get(day_str)
@@ -475,23 +479,21 @@ def _aggregate_privacy_buckets(
                 if not k:
                     continue
                 c = max(0, int(val or 0))
-                if c > 0:
+                if c <= 0:
+                    continue
+                if k == "Other" or c < min_devices:
+                    other_count += c
+                else:
                     counts[k] = counts.get(k, 0) + c
 
-    other_count = 0
-    kept: List[Dict] = []
-
-    for key, c in counts.items():
-        if key == "Other" or c < min_devices:
-            other_count += c
-        else:
-            kept.append(
-                {
-                    "key": key,
-                    "label": key,
-                    "count": c,
-                }
-            )
+    kept: List[Dict] = [
+        {
+            "key": key,
+            "label": key,
+            "count": c,
+        }
+        for key, c in counts.items()
+    ]
 
     kept.sort(key=lambda item: (-item["count"], item["label"]))
     if other_count > 0:
@@ -686,9 +688,9 @@ def _aggregate_window(
             "started": daily_ch["started"],
             "completed": daily_ch["completed"],
             "toMultiplayer": daily_ch["toMultiplayer"],
-            "completionRatePct": _pct(daily_ch["completed"], daily_ch["started"]),
-            "toMultiplayerFromStartedPct": _pct(daily_ch["toMultiplayer"], daily_ch["started"]),
-            "toMultiplayerFromCompletedPct": _pct(daily_ch["toMultiplayer"], daily_ch["completed"]),
+            "completionRatePct": _pct(daily_ch["completed"], daily_ch["started"], cap_100=True),
+            "toMultiplayerFromStartedPct": _pct(daily_ch["toMultiplayer"], daily_ch["started"], cap_100=True),
+            "toMultiplayerFromCompletedPct": _pct(daily_ch["toMultiplayer"], daily_ch["completed"], cap_100=True),
         },
         "deviceMix": {
             "totalEvents": device_grand_total,

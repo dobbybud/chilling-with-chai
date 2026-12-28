@@ -1286,7 +1286,7 @@ def render_privacy_page(base_url: Optional[str] = None) -> str:
         "<li>coarse device type (iOS, Android, Desktop, or TV / Host Display), read in memory from your browser's "
         "User-Agent and display mode without saving the raw User-Agent;</li>"
         "<li>coarse browser language and broad time-zone region, counted as daily totals once per browser per UTC day "
-        "(never stored per browser); any language or region below 5 in a reporting window is rolled into Other;</li>"
+        "(never stored per browser); any language or region below 5 browsers on a day is rolled into Other before days are combined;</li>"
         "<li>aggregate live-connection reconnect counts per active room, excluding planned server handoffs;</li>"
         "<li>how many browsers and hosts came back across days, using a random ID stored in your browser;</li>"
         "<li>the approximate country, region and city, as totals. It is often not exact, "

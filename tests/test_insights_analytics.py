@@ -53,6 +53,10 @@ class TestInsightsNormalization(unittest.TestCase):
             "Playwright/1.42",
             "GoogleHC/1.0",
             "kube-probe/1.30",
+            "Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)",
+            "Mozilla/5.0 (compatible; YandexImages/3.0; +http://yandex.com/bots)",
+            "Mozilla/5.0 (compatible; YandexMetrika/2.0; +http://yandex.com/bots)",
+            "Mozilla/5.0 (compatible; YandexDirect/3.0; +http://yandex.com/bots)",
         ]
         for ua in bot_uas:
             self.assertTrue(insights_mod.is_bot_or_automated(ua), ua)
@@ -65,6 +69,9 @@ class TestInsightsNormalization(unittest.TestCase):
             cubot_ua,
             "Mozilla/5.0 (Linux; Android 13; Cubot Note 50) Chrome/120.0",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/123.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 YaBrowser/24.4.0.123 Mobile Safari/537.36",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) YandexSearch/24.4 Mobile/15E148 Safari/604.1",
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Yandex/24.4 Mobile Safari/537.36",
         ]
         for ua in human_uas:
             self.assertFalse(insights_mod.is_bot_or_automated(ua), ua)
@@ -182,6 +189,89 @@ class TestInsightsStoreAggregation(unittest.TestCase):
         self.assertNotIn("Oceania", tz_map)
         self.assertIn("Other", tz_map)
         self.assertEqual(tz_map["Other"]["count"], 4)
+
+    def test_single_browser_over_multiple_days_stays_in_other(self):
+        today = date(2026, 12, 27)
+        # One single browser visiting on 6 different days -> 1 per day (< 5 each day) must stay in "Other"
+        for offset in range(6):
+            visit_day = today - timedelta(days=offset)
+            self.store.record_insight_visit(
+                user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)",
+                language="ja-JP",
+                time_zone="Asia/Tokyo",
+                landing_path="/",
+                device_id="solo-repeat-browser-01",
+                today=visit_day,
+            )
+        # 4 distinct browsers visiting on 2 days -> 4 per day (< 5 each day) must also stay in "Other"
+        for offset in (0, 1):
+            visit_day = today - timedelta(days=offset)
+            for i in range(4):
+                self.store.record_insight_visit(
+                    user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 8)",
+                    language="fr-FR",
+                    time_zone="Australia/Sydney",
+                    landing_path="/",
+                    device_id=f"small-cohort-dev-{i:02d}",
+                    today=visit_day,
+                )
+        # 5 distinct browsers on day 0 (named), plus 2 browsers on day 1 (below 5 on day 1 -> rolled into Other)
+        for i in range(5):
+            self.store.record_insight_visit(
+                user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+                language="en-IN",
+                time_zone="Asia/Kolkata",
+                landing_path="/",
+                device_id=f"india-day0-{i:02d}",
+                today=today,
+            )
+        for i in range(2):
+            self.store.record_insight_visit(
+                user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+                language="en-IN",
+                time_zone="Asia/Kolkata",
+                landing_path="/",
+                device_id=f"india-day1-{i:02d}",
+                today=today - timedelta(days=1),
+            )
+
+        ins = self.store.get_insights_analytics(days=30, today=today)
+        for window_key in ("last7d", "last30d"):
+            win = ins[window_key]
+            lang_map = {b["label"]: b for b in win["languages"]["buckets"]}
+            tz_map = {b["label"]: b for b in win["timeZoneRegions"]["buckets"]}
+            self.assertNotIn("ja-JP", lang_map)
+            self.assertNotIn("fr-FR", lang_map)
+            self.assertNotIn("East & SE Asia", tz_map)
+            self.assertNotIn("Oceania", tz_map)
+            self.assertEqual(lang_map["en-IN"]["count"], 5)
+            self.assertEqual(tz_map["India / South Asia"]["count"], 5)
+            # 6 (ja-JP) + 8 (fr-FR) + 2 (en-IN quiet day) = 16 rolled into Other
+            self.assertEqual(lang_map["Other"]["count"], 16)
+            self.assertEqual(tz_map["Other"]["count"], 16)
+
+    def test_daily_challenge_funnel_percentages_capped_at_100_at_window_edge(self):
+        today = date(2026, 12, 27)
+        just_before_7d = today - timedelta(days=7)
+        first_day_in_7d = today - timedelta(days=6)
+
+        # Two starts happen just before the 7d window; completions and multiplayer transitions land inside 7d
+        self.store.record_daily_challenge_event("daily_start", today=just_before_7d)
+        self.store.record_daily_challenge_event("daily_start", today=just_before_7d)
+        self.store.record_daily_challenge_event("daily_start", today=first_day_in_7d)
+        self.store.record_daily_challenge_event("daily_complete", today=first_day_in_7d)
+        self.store.record_daily_challenge_event("daily_complete", today=first_day_in_7d)
+        self.store.record_daily_challenge_event("daily_to_multiplayer", today=first_day_in_7d)
+        self.store.record_daily_challenge_event("daily_to_multiplayer", today=first_day_in_7d)
+        self.store.record_daily_challenge_event("daily_to_multiplayer", today=first_day_in_7d)
+
+        dc7 = self.store.get_insights_analytics(days=30, today=today)["last7d"]["dailyChallenge"]
+        self.assertEqual(dc7["started"], 1)
+        self.assertEqual(dc7["completed"], 2)
+        self.assertEqual(dc7["toMultiplayer"], 3)
+        self.assertEqual(dc7["completionRatePct"], 100.0)
+        self.assertEqual(dc7["toMultiplayerFromStartedPct"], 100.0)
+        self.assertEqual(dc7["toMultiplayerFromCompletedPct"], 100.0)
 
     def test_returning_devices_and_repeat_hosts_strictly_scoped_to_7d_and_30d_windows(self):
         today = date(2026, 12, 27)
@@ -693,20 +783,20 @@ class TestInsightsEndpointsAndPrivacy(unittest.TestCase):
             self.assertEqual(resp["type"], "state")
             self.assertEqual(sse_status(code, cid), 200)
 
-        # 2. Non-member rejoin returns session_expired (avoiding rejoin 200 -> /api/events 403 loop)
+        # 2. Non-member rejoin returns session_expired with reason not_in_room (avoiding rejoin 200 -> /api/events 403 loop)
         st_nm, resp_nm = app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-stranger"})
         self.assertEqual(st_nm, 200)
-        self.assertEqual(resp_nm, {"type": "session_expired"})
+        self.assertEqual(resp_nm, {"type": "session_expired", "reason": "not_in_room"})
         self.assertEqual(sse_status(code, "m-stranger"), 403)
 
-        # 3. Kicked player gets session_expired on rejoin and 403 on /api/events
+        # 3. Kicked player gets session_expired (reason: not_in_room) on rejoin and 403 on /api/events
         with app_mod.state_lock:
             app_mod.rooms[code]["hostId"] = "m-host"
         st_k, _ = app_mod.handle_action({"type": "kick_player", "code": code, "clientId": "m-host", "playerId": "m-p2"})
         self.assertEqual(st_k, 200)
         st_rk, resp_rk = app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-p2"})
         self.assertEqual(st_rk, 200)
-        self.assertEqual(resp_rk, {"type": "session_expired"})
+        self.assertEqual(resp_rk, {"type": "session_expired", "reason": "not_in_room"})
         self.assertEqual(sse_status(code, "m-p2"), 403)
 
         # 4. Temporary host disconnect (not leave_room) transfers host to m-p1 while keeping m-host eligible to rejoin
@@ -725,7 +815,10 @@ class TestInsightsEndpointsAndPrivacy(unittest.TestCase):
         app_mod.handle_action({"type": "leave_room", "code": code, "clientId": "m-tv"})
         with app_mod.state_lock:
             self.assertFalse(app_mod._is_room_member(app_mod.rooms[code], "m-tv"))
-        self.assertEqual(app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-tv"})[1], {"type": "session_expired"})
+        self.assertEqual(
+            app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-tv"})[1],
+            {"type": "session_expired", "reason": "not_in_room"},
+        )
         self.assertEqual(sse_status(code, "m-tv"), 403)
 
         # 6. Explicitly departed host (leave_room) is NOT added to _displayIds and cannot rejoin or open SSE
@@ -738,8 +831,16 @@ class TestInsightsEndpointsAndPrivacy(unittest.TestCase):
             self.assertEqual(room["hostId"], "m-p3")
             self.assertFalse(app_mod._is_room_member(room, "m-p1"))
             self.assertNotIn("m-p1", room.get("_displayIds") or [])
-        self.assertEqual(app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-p1"})[1], {"type": "session_expired"})
+        self.assertEqual(
+            app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-p1"})[1],
+            {"type": "session_expired", "reason": "not_in_room"},
+        )
         self.assertEqual(sse_status(code, "m-p1"), 403)
+
+        # 7. Actually ended room still returns plain session_expired without not_in_room
+        st_gone, resp_gone = app_mod.handle_action({"type": "rejoin", "code": "ZZZZ", "clientId": "m-host"})
+        self.assertEqual(st_gone, 200)
+        self.assertEqual(resp_gone, {"type": "session_expired"})
 
 
 class TestInsightsFrontendRendering(unittest.TestCase):
@@ -878,7 +979,7 @@ class TestInsightsFrontendRendering(unittest.TestCase):
               assert.ok(html30.includes("0.75"));
               assert.ok(html30.includes("70.0%"));
               assert.ok(html30.includes("TV / Host Display"));
-              assert.ok(html30.includes("Daily device totals; buckets below 5 are rolled into Other."));
+              assert.ok(html30.includes("Daily device totals; buckets below 5 devices on a day are rolled into Other before combining."));
               assert.ok(html30.includes("30.0% of started"));
               assert.ok(html30.includes("Peak window: Sat 20:00 UTC (6 rooms)"));
               assert.ok(!html30.includes("NaN") && !html30.includes("Infinity"));
@@ -973,6 +1074,50 @@ class TestInsightsFrontendRendering(unittest.TestCase):
               assert.ok(!openedUrls[2].includes("handoff=1"), "post-handoff reconnect must NOT keep handoff=1");
               assert.ok(openedUrls[2].includes("reconnect=1"), "post-handoff reconnect must send reconnect=1");
             }).catch((e) => { console.error(e); process.exit(1); });
+        """
+        out = subprocess.run(["node", "-e", harness, str(conn_js)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_connection_js_distinguishes_kicked_vs_ended_room_toast(self):
+        conn_js = PUBLIC / "connection.js"
+        harness = r"""
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs");
+            const vm = require("node:vm");
+            const source = fs.readFileSync(process.argv[1], "utf8");
+
+            const toasts = [];
+            let nextResponse = { ok: true, data: { type: "session_expired", reason: "not_in_room" } };
+            const state = { roomCode: "ABCD", clientId: "player-2", eventSource: null, room: { code: "ABCD" } };
+            const context = vm.createContext({
+              state,
+              EventSource: class { close() {} },
+              AbortController: class { constructor() { this.signal = {}; } abort() {} },
+              document: { getElementById: () => null, visibilityState: "visible" },
+              setTimeout: () => 1,
+              clearTimeout: () => {},
+              apiFetch: async () => nextResponse,
+              render: () => {},
+              showToast: (msg) => toasts.push(msg),
+              clearRoomSession: () => {},
+              closeLeaveModal: () => {},
+              recordClientError: () => {},
+              window: { soundFX: { join() {}, lock() {}, roundStart() {}, reveal() {}, pairMatch() {}, scored() {}, win() {} } },
+            });
+            vm.runInContext(source, context);
+
+            (async () => {
+              await context.resyncRoom();
+              assert.equal(toasts[0], "You are no longer in that room.");
+              assert.ok(!toasts[0].includes("That room ended"));
+
+              state.roomCode = "WXYZ";
+              state.room = { code: "WXYZ" };
+              nextResponse = { ok: true, data: { type: "session_expired" } };
+              await context.resyncRoom();
+              assert.equal(toasts[1], "That room ended. Pick a game to start a new one!");
+            })().catch((e) => { console.error(e); process.exit(1); });
         """
         out = subprocess.run(["node", "-e", harness, str(conn_js)], capture_output=True, text=True, timeout=10)
         self.assertEqual(out.returncode, 0, out.stderr)

@@ -406,7 +406,7 @@ class TestSeoLandingPages(unittest.TestCase):
             "without saving the raw User-Agent",
             "browser language and broad time-zone region",
             "never stored per browser",
-            "below 5",
+            "below 5 browsers on a day",
             "Other",
             "reconnect counts",
             "planned server handoffs",
