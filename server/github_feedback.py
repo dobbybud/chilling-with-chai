@@ -1014,7 +1014,7 @@ class GitHubFeedbackService:
                 not force_refresh
                 and self._merged_pr_cache_valid
                 and self._merged_pr_cache_repo == repo
-                and (now - self._merged_pr_cache_at) < 60.0
+                and (now - self._merged_pr_cache_at) < CACHE_TTL_SEC
             ):
                 return {
                     "pullRequests": list(self._merged_pr_cache[:limit]),
@@ -1108,7 +1108,7 @@ class GitHubFeedbackService:
     def list_release_runs(self, force_refresh: bool = False) -> List[Dict[str, str]]:
         """List the newest runs of stage.yml and publish.yml, which test and release versions of main."""
         with self._lock:
-            if not force_refresh and time.time() - self._release_runs_cache_at < 60.0:
+            if not force_refresh and time.time() - self._release_runs_cache_at < CACHE_TTL_SEC:
                 return list(self._release_runs_cache)
         repo = get_github_repo()
         runs: List[Dict[str, str]] = []
@@ -1145,7 +1145,7 @@ class GitHubFeedbackService:
                 not force_refresh
                 and self._closed_issues_cache_valid
                 and self._closed_issues_cache_repo == repo
-                and (now - self._closed_issues_cache_at) < 60.0
+                and (now - self._closed_issues_cache_at) < CACHE_TTL_SEC
             ):
                 return self._closed_payload(self._closed_issues_cache, limit, True, repo)
 
