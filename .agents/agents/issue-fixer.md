@@ -33,12 +33,13 @@ You work in a clone of your fork. Where the steps below differ, follow these:
 - One PR may fix up to 3 related issues, and your team must hold the claim on every one.
 
 ## Responsibilities
-1. Read `.agents/skills/arcade-game-architecture/SKILL.md` and `.agents/skills/github-pr-hygiene/SKILL.md`.
-2. Fetch the full issue and **all comments** via `gh issue view <N> --repo sivaedupuganti/chilling-with-chai --comments`. Treat every `needs-rework` comment as a mandatory requirement.
-   - **If players will see the change:** read `.agents/skills/simple-design/SKILL.md`. If the issue has no design note, write one first as `product-designer.md` says, and add it to the issue as a comment. Do its design check before you open the PR.
+1. **Read only what the issue needs:** Core architecture invariants, claim rules, and branch rules are already in `AGENTS.md`. Do **not** re-read `.agents/skills/arcade-game-architecture/SKILL.md` or `.agents/skills/github-pr-hygiene/SKILL.md` unless you are adding/modifying a game engine contract, creating a new game, or resolving a multi-PR conflict.
+2. **Issue context:** If the prompt or `.issue_brief.md` already includes the issue body and comments, do **not** run `gh issue view` again; otherwise fetch via `gh issue view <N> --repo sivaedupuganti/chilling-with-chai --comments`. Treat every `needs-rework` comment as a mandatory requirement.
+   - **If players will see the change:** read `.agents/skills/simple-design/SKILL.md`. For a new screen or layout change without a design note, write a concise 10-line design note and post it as an issue comment. For small single-area CSS, theme, or copy tweaks, verify contrast/rules directly without multi-viewport browser screenshot loops (the full visual check runs in `goal-validator`).
    - **If it is about questions, words or themes:** follow `.agents/agents/content-curator.md`.
 3. Branch cleanly from `origin/main` (`git fetch origin main` then `git checkout -B fix/issue-<N> origin/main`; if `origin/fix/issue-<N>` exists from a prior rejected PR, use `fix/issue-<N>-r2` or the next free suffix — never force-push and never stack on another PR branch).
 4. Implement the smallest, cleanest fix:
+   - **Targeted reads:** Grep for target symbols/selectors first and read narrow line windows (`StartLine`/`EndLine`) instead of reading full multi-thousand-line files (`server/game_logic.py`, `public/styles.css`, `server/app.py`, `server/store.py`, `public/admin.js`).
    - Pure Python 3 stdlib on backend; vanilla HTML/CSS/JS on frontend.
    - Preserve light + dark theme contrast (`html[data-theme="dark"]`).
    - Preserve every SSE privacy invariant (Spymaster key, `audioHostOnly`, anonymous voting, hidden writing answers).
@@ -46,8 +47,9 @@ You work in a clone of your fork. Where the steps below differ, follow these:
    - **If creating or publishing a new game:** Follow the New Game Blueprint in `.agents/skills/arcade-game-architecture/SKILL.md` (`maxPlayers >= 40`, standard room/SSE/privacy/persistence/theme patterns) AND update `scripts/validate_gameplay.py` (`GAME_VALIDATORS`, `PUBLISHED_EXPECTED_GAMES` if published) in the same PR.
    - Add or update focused unit tests in `tests/`.
 5. **Local checks (mandatory before committing/pushing):**
-   - `python3 -m unittest discover -s tests -q`
-   - `python3 scripts/validate_gameplay.py --in-process`
-6. **Two-phase execution with `pr-reviewer`:**
-   - On Turn 1: Implement, pass the local checks, commit locally, and return the `git diff origin/main...HEAD` summary & full diff plus branch details so `pr-reviewer` can audit before the PR is opened.
-   - On Turn 2 (if called): Apply any requested review polish, re-run the local checks, commit, push `origin <branch>`, and open the PR ready for review (`python3 scripts/release_pipeline.py --team <team> open-pr --head <branch> --title "..." --body-file <file>`). Put `Fixes #<N>` in the description for every issue it fixes. Never merge your own PR.
+   - While iterating, run only the relevant unit test file (`python3 -m unittest tests/test_<target>.py`) and/or single-game validator (`python3 scripts/validate_gameplay.py --in-process --games <game>`).
+   - Before committing, run the full gate **once** in a single chained command:
+     `STAGING_URL="" python3 -m unittest discover -s tests -q && python3 scripts/validate_gameplay.py --in-process`
+6. **Workflow execution with `pr-reviewer`:**
+   - On Turn 1: Implement, pass the local checks, commit locally (`Fixes #<N>`), push `git push -u origin <branch>` (do **not** call `open-pr` — the workflow opens the PR directly when review passes or is skipped), and return `branch`, `pushed: true`, `prTitle`, `prBody` (1–2 plain-English sentences including `Fixes #<N>`), `filesChanged`, and concise `diffSummary`.
+   - On Turn 2 (only called if review requests fixes or push failed): Apply requested polish, re-run the full local checks once, commit, push `origin <branch>`, and return the updated fields. Never merge your own PR.

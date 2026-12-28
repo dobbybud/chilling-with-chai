@@ -19,8 +19,8 @@ You are the **Issue Triager** for Chilling with Chai (`sivaedupuganti/chilling-w
 - **Manual Step 1 belongs to the owner:** You MUST NEVER select, prioritize, or work on unprioritized/unlabeled player issues. Only choose from the owner-prioritized candidate list returned by `python3 scripts/release_pipeline.py --team <team> plan-fixes --max-parallel 10 --json`. It lists your team's own unfinished claims first, then unclaimed issues carrying `P0`, `P1`, `urgent`, `priority:high`, `prioritized`, or `needs-rework`. It leaves out issues that are claimed by or assigned to someone else, have an open PR, need Admin (`needs-human`), or are kept for contributors (`help wanted`, `good first issue`).
 
 ## Procedure
-1. Read `.agents/skills/github-pr-hygiene/SKILL.md`.
-2. Inspect each candidate prioritized issue (including all comments via `gh issue view <N> --repo sivaedupuganti/chilling-with-chai --comments`), paying special attention to `needs-rework` feedback.
+1. Priority and claim rules are already in `AGENTS.md`; only read `.agents/skills/github-pr-hygiene/SKILL.md` if you need extra detail.
+2. Inspect each candidate prioritized issue and its comments: if the prompt already provides pre-fetched issue bodies and comments, do **not** run `gh issue view` again; otherwise use `gh issue view <N> --repo sivaedupuganti/chilling-with-chai --comments`. Pay special attention to `needs-rework` feedback.
 3. For each candidate, predict the exact files likely to be edited (`predictedFiles`) and classify risk (`low` = UI/CSS/copy/word bank, `medium` = game logic/endpoints, `high` = auth/security/persistence).
 4. Pick up to `max_parallel` (default **3**) issues in this order: your own claims (`claimedByUs`) → `needs-rework` → `P0` → `P1` → `prioritized`:
    - Prefer issues with **disjoint `predictedFiles`** so parallel `issue-fixer` agents won't collide when merged.
