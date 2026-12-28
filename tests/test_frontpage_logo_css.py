@@ -1,4 +1,4 @@
-"""The topbar cup logo stays a 30x30 rounded square on narrow phones."""
+"""CSS regression checks for the topbar cup logo and room header."""
 
 import re
 import unittest
@@ -27,6 +27,13 @@ class TestFrontpageLogoCss(unittest.TestCase):
         dark_mark = self._rule_body(r'html\[data-theme="dark"\]\s+\.brand-mark')
         self.assertRegex(dark_mark, r"\bborder:\s*1px\s+solid\b")
         self.assertNotRegex(dark_mark, r"\bwidth\s*:|\bheight\s*:|\bflex-shrink\s*:")
+
+    def test_light_room_header_uses_light_colors_for_home_and_room_code(self):
+        light_controls = self._rule_body(
+            r'html\[data-theme="light"\]\s+\.topbar--room\s+:is\(\.brand-mark,\s*\.pill-code\)'
+        )
+        self.assertRegex(light_controls, r"\bbackground:\s*var\(--surface-inset\)\s*;")
+        self.assertRegex(light_controls, r"\bcolor:\s*var\(--ink\)\s*;")
 
     def test_topbar_still_wraps_right_controls_and_preserves_room_header(self):
         topbar_sides = self._rule_body(r"\.topbar-left,\s*\.topbar-right")

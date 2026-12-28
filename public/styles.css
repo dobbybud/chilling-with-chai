@@ -367,6 +367,11 @@ body {
   justify-content: center;
 }
 
+html[data-theme="light"] .topbar--room :is(.brand-mark, .pill-code) {
+  background: var(--surface-inset);
+  color: var(--ink);
+}
+
 .topbar--room .brand-mini {
   display: none;
 }
