@@ -36,6 +36,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 HIGH_RISK_LABELS = {"security", "p0", "urgent"}
@@ -124,6 +125,9 @@ BANK_LOGIC_LINE_RE = re.compile(
 )
 MAX_SKIPPABLE_DIFF_LINES = 120
 MAX_FOLLOWUP_REVIEW_CHUNKS = 3
+GH_API_MAX_ATTEMPTS = 3
+GH_API_RETRY_DELAY_SECONDS = 0.5
+INCOMPLETE_BRIEF_MARKER = "[INCOMPLETE BRIEF — GitHub fetch failed:"
 
 
 def load_agent_persona(name: str) -> str:
@@ -336,9 +340,17 @@ def _repo_from_pipeline_cmd(pipeline_cmd: list) -> str:
     return ""
 
 
-def brief_is_truncated(brief: str) -> bool:
-    """Detect whether a formatted issue/PR brief had older comments or body text omitted."""
+def brief_fetch_failed(brief: str) -> bool:
+    """Detect whether one or more GitHub API requests failed while building the brief."""
     text = str(brief or "")
+    return INCOMPLETE_BRIEF_MARKER in text or "[INCOMPLETE BRIEF" in text
+
+
+def brief_is_truncated(brief: str) -> bool:
+    """Detect whether a formatted issue/PR brief had fetch failures or omitted/truncated text."""
+    text = str(brief or "")
+    if brief_fetch_failed(text):
+        return True
     return any(
         marker in text
         for marker in (
@@ -346,6 +358,66 @@ def brief_is_truncated(brief: str) -> bool:
             "[truncated",
             "description truncated]",
         )
+    )
+
+
+def build_brief_prompt_note(briefs, role: str = "fixer") -> str:
+    """Return accurate prompt instructions for complete, length-truncated, or fetch-incomplete briefs."""
+    items = [briefs] if isinstance(briefs, str) else list(briefs or [])
+    has_failed = any(brief_fetch_failed(b) for b in items)
+    has_truncated = any(brief_is_truncated(b) for b in items)
+
+    if role == "triager":
+        if has_failed:
+            return (
+                "Pre-fetched issue bodies and comments (INCOMPLETE — one or more GitHub API requests failed; "
+                "you MUST run `gh issue view <N> --comments` / `gh pr view <PR> --comments` for any issue marked incomplete below):"
+            )
+        if has_truncated:
+            return (
+                "Pre-fetched issue bodies and comments (some older text/comments were omitted for length; "
+                "newest comments are included — run `gh issue view` only if older context is needed):"
+            )
+        return "Pre-fetched issue bodies and comments (complete — DO NOT call `gh issue view` again):"
+
+    if role == "reviewer":
+        if has_failed:
+            return (
+                "Pre-fetched issue & comments (INCOMPLETE — one or more GitHub API requests failed; "
+                "fetch the missing issue/PR details and comments via `gh issue view` / `gh pr view` before approving):"
+            )
+        if has_truncated:
+            return (
+                "Pre-fetched issue & comments (older text/comments omitted; newest comments preserved — "
+                "run `gh issue view` / `gh pr view` if needed):"
+            )
+        return "Pre-fetched issue & comments (complete — DO NOT call `gh issue view` or `gh pr view`):"
+
+    if has_failed:
+        return (
+            "Pre-fetched issue description & comments (INCOMPLETE — one or more GitHub API requests failed; "
+            "you MUST fetch the missing issue/PR details and comments directly via `gh issue view` / `gh pr view` before editing):"
+        )
+    if has_truncated:
+        return (
+            "Pre-fetched issue description & comments (older text/comments were omitted for length; "
+            "newest comments are preserved below — run `gh issue view` / `gh pr view` if you need older context):"
+        )
+    return "Pre-fetched issue description & comments (complete — DO NOT call `gh issue view` or `gh pr view`):"
+
+
+def _format_incomplete_notice(failed_fetches: list, issue_num=None, pr_num=None) -> str:
+    failed = [str(f).strip() for f in (failed_fetches or []) if str(f).strip()]
+    if not failed:
+        return ""
+    issue_cmd = f"`gh issue view {issue_num} --comments`" if issue_num else "`gh issue view`"
+    cmds = [issue_cmd]
+    if pr_num or any("pr " in f.lower() for f in failed):
+        pr_cmd = f"`gh pr view {pr_num} --comments`" if pr_num else "`gh pr view`"
+        cmds.append(pr_cmd)
+    return (
+        f"> **WARNING: {INCOMPLETE_BRIEF_MARKER} {', '.join(failed)}]** "
+        f"Fetch the missing details directly with {' / '.join(cmds)} before acting."
     )
 
 
@@ -418,29 +490,42 @@ def format_issue_brief(
     pr: dict = None,
     pr_comments: list = None,
     max_chars: int = 12000,
+    failed_fetches: list = None,
 ) -> str:
-    """Format an issue + comments (+ optional PR) brief, always preserving the header and newest comments."""
-    header = f"### Issue #{issue.get('number', '')}: {str(issue.get('title') or '').strip()}".rstrip()
-    issue_body = str(issue.get("body") or "").strip() or "_No description._"
+    """Format an issue + comments (+ optional PR) brief, always preserving the header, fetch warnings, and newest comments."""
+    issue_dict = issue if isinstance(issue, dict) else {}
+    pr_dict = pr if isinstance(pr, dict) else None
+    issue_num = issue_dict.get("number", "")
+    pr_num = pr_dict.get("number", "") if pr_dict else ""
+    header = f"### Issue #{issue_num}: {str(issue_dict.get('title') or '').strip()}".rstrip()
+    incomplete_notice = _format_incomplete_notice(failed_fetches, issue_num=issue_num, pr_num=pr_num)
+    issue_body = str(issue_dict.get("body") or "").strip() or "_No description._"
 
     issue_entries = []
     for c in comments or []:
+        if not isinstance(c, dict):
+            continue
         author = (c.get("user") or {}).get("login") or "unknown"
         body = str(c.get("body") or "").strip()
         if body:
             issue_entries.append(f"- @{author}: {body}")
 
-    pr_header = f"#### Existing PR #{pr.get('number', '')}: {str(pr.get('title') or '').strip()}".rstrip() if pr else ""
-    pr_body = str(pr.get("body") or "").strip() if pr else ""
+    pr_header = f"#### Existing PR #{pr_num}: {str(pr_dict.get('title') or '').strip()}".rstrip() if pr_dict else ""
+    pr_body = str(pr_dict.get("body") or "").strip() if pr_dict else ""
     pr_entries = []
-    if pr:
+    if pr_dict:
         for c in pr_comments or []:
+            if not isinstance(c, dict):
+                continue
             author = (c.get("user") or {}).get("login") or "unknown"
             body = str(c.get("body") or "").strip()
             if body:
                 pr_entries.append(f"- @{author}: {body}")
 
-    full_sections = [header, issue_body]
+    full_sections = [header]
+    if incomplete_notice:
+        full_sections.append(incomplete_notice)
+    full_sections.append(issue_body)
     if issue_entries:
         full_sections.append("#### Issue Comments\n" + "\n".join(issue_entries))
     if pr_header:
@@ -451,12 +536,21 @@ def format_issue_brief(
     if len(full_text) <= max_chars:
         return full_text
 
-    if max_chars <= len(header) + 40:
+    sep = "\n\n"
+    top_prefix = f"{header}{sep}{incomplete_notice}" if incomplete_notice else header
+
+    if max_chars <= len(top_prefix) + 40:
+        if incomplete_notice and len(top_prefix) + 16 > max_chars:
+            failed_labels = ", ".join(str(f).strip() for f in (failed_fetches or []) if str(f).strip())
+            compact_notice = f"{INCOMPLETE_BRIEF_MARKER} {failed_labels}]"
+            if len(compact_notice) + len(sep) + 12 < max_chars:
+                short_header = _trim_text_head(header, max_chars - len(compact_notice) - len(sep), "...")
+                return f"{short_header}{sep}{compact_notice}"[:max_chars]
+            return _trim_text_head(compact_notice, max_chars, "]")
         return _trim_text_head(full_text, max_chars, "\n... [truncated]")
 
-    # Reserve header first, then prioritize newest comments (PR comments first, then issue comments).
-    sep = "\n\n"
-    remaining = max_chars - len(header)
+    # Reserve header (and any incomplete-fetch warning) first, then prioritize newest comments (PR first, then issue).
+    remaining = max_chars - len(top_prefix)
 
     has_issue_comments = bool(issue_entries)
     has_pr_comments = bool(pr_header and pr_entries)
@@ -495,7 +589,7 @@ def format_issue_brief(
         )
 
     # Spend whatever budget remains on PR header/body and issue body.
-    fixed_len = len(header)
+    fixed_len = len(top_prefix)
     for blk in (issue_comments_block, pr_comments_block):
         if blk:
             fixed_len += len(sep) + len(blk)
@@ -521,6 +615,8 @@ def format_issue_brief(
         )
 
     out_sections = [header]
+    if incomplete_notice:
+        out_sections.append(incomplete_notice)
     if issue_body_block:
         out_sections.append(issue_body_block)
     if issue_comments_block:
@@ -536,14 +632,29 @@ def format_issue_brief(
     return result
 
 
-def _gh_api_json(path: str):
-    res = subprocess.run(["gh", "api", path], capture_output=True, text=True)
-    if res.returncode != 0 or not (res.stdout or "").strip():
-        return None
-    try:
-        return json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
+def _gh_api_json(
+    path: str,
+    max_attempts: int = GH_API_MAX_ATTEMPTS,
+    retry_delay: float = GH_API_RETRY_DELAY_SECONDS,
+    expected_type=None,
+):
+    """Run `gh api <path>` with retries, returning parsed JSON or None on persistent failure."""
+    attempts = max(1, int(max_attempts or 1))
+    for attempt in range(attempts):
+        try:
+            res = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=False)
+        except (OSError, subprocess.SubprocessError):
+            res = None
+        if res is not None and res.returncode == 0 and (res.stdout or "").strip():
+            try:
+                parsed = json.loads(res.stdout)
+            except json.JSONDecodeError:
+                parsed = None
+            if parsed is not None and (expected_type is None or isinstance(parsed, expected_type)):
+                return parsed
+        if attempt + 1 < attempts and retry_delay > 0:
+            time.sleep(retry_delay * (attempt + 1))
+    return None
 
 
 def _sort_comments_chronologically(items: list) -> list:
@@ -555,23 +666,91 @@ def _sort_comments_chronologically(items: list) -> list:
     return [item for _, item in sorted(enumerate(items or []), key=_key)]
 
 
-def fetch_issue_brief(repo: str, num: int, fix_pr: int = 0) -> str:
+def fetch_issue_brief(
+    repo: str,
+    num: int,
+    fix_pr: int = 0,
+    max_attempts: int = GH_API_MAX_ATTEMPTS,
+    retry_delay: float = GH_API_RETRY_DELAY_SECONDS,
+) -> str:
     """Fetch issue body, comments, and (if set) existing PR feedback once in Python."""
-    issue = _gh_api_json(f"repos/{repo}/issues/{num}") or {"number": num, "title": "", "body": ""}
-    comments = _sort_comments_chronologically(
-        _gh_api_json(f"repos/{repo}/issues/{num}/comments?per_page=100") or []
+    failed_fetches = []
+
+    def _fetch(path: str, expected_type, label: str):
+        data = _gh_api_json(
+            path,
+            max_attempts=max_attempts,
+            retry_delay=retry_delay,
+            expected_type=expected_type,
+        )
+        if not isinstance(data, expected_type):
+            failed_fetches.append(label)
+            return None
+        return data
+
+    issue_raw = _fetch(f"repos/{repo}/issues/{num}", dict, f"issue #{num}")
+    if issue_raw is not None:
+        issue = issue_raw if "number" in issue_raw else {"number": num, **issue_raw}
+    else:
+        issue = {
+            "number": num,
+            "title": "(issue details unavailable — fetch failed)",
+            "body": "_Unavailable because GitHub fetch failed._",
+        }
+
+    comments_raw = _fetch(
+        f"repos/{repo}/issues/{num}/comments?per_page=100",
+        list,
+        f"issue #{num} comments",
     )
+    comments = _sort_comments_chronologically(
+        [c for c in (comments_raw if comments_raw is not None else []) if isinstance(c, dict)]
+    )
+
     pr = None
     pr_comments = []
     if fix_pr:
-        pr = _gh_api_json(f"repos/{repo}/pulls/{fix_pr}")
-        issue_c = _gh_api_json(f"repos/{repo}/issues/{fix_pr}/comments?per_page=100") or []
-        review_c = _gh_api_json(f"repos/{repo}/pulls/{fix_pr}/comments?per_page=100") or []
-        reviews = _gh_api_json(f"repos/{repo}/pulls/{fix_pr}/reviews?per_page=100") or []
-        pr_comments = _sort_comments_chronologically(
-            list(issue_c) + list(review_c) + [r for r in reviews if str(r.get("body") or "").strip()]
+        pr_raw = _fetch(f"repos/{repo}/pulls/{fix_pr}", dict, f"PR #{fix_pr}")
+        if pr_raw is not None:
+            pr = pr_raw if "number" in pr_raw else {"number": fix_pr, **pr_raw}
+        else:
+            pr = {
+                "number": fix_pr,
+                "title": "(PR details unavailable — fetch failed)",
+                "body": "_Unavailable because GitHub fetch failed._",
+            }
+
+        issue_c_raw = _fetch(
+            f"repos/{repo}/issues/{fix_pr}/comments?per_page=100",
+            list,
+            f"PR #{fix_pr} comments",
         )
-    return format_issue_brief(issue, comments, pr=pr, pr_comments=pr_comments)
+        review_c_raw = _fetch(
+            f"repos/{repo}/pulls/{fix_pr}/comments?per_page=100",
+            list,
+            f"PR #{fix_pr} review comments",
+        )
+        reviews_raw = _fetch(
+            f"repos/{repo}/pulls/{fix_pr}/reviews?per_page=100",
+            list,
+            f"PR #{fix_pr} reviews",
+        )
+        issue_c = [c for c in (issue_c_raw if issue_c_raw is not None else []) if isinstance(c, dict)]
+        review_c = [c for c in (review_c_raw if review_c_raw is not None else []) if isinstance(c, dict)]
+        reviews = [
+            r
+            for r in (reviews_raw if reviews_raw is not None else [])
+            if isinstance(r, dict) and str(r.get("body") or "").strip()
+        ]
+        pr_comments = _sort_comments_chronologically(issue_c + review_c + reviews)
+
+    return format_issue_brief(
+        issue,
+        comments,
+        pr=pr,
+        pr_comments=pr_comments,
+        failed_fetches=failed_fetches,
+    )
 
 
 def _split_diff_by_file(raw_diff: str) -> list:
@@ -1009,6 +1188,9 @@ else:
         int(c["number"]): fetch_issue_brief(repo, int(c["number"]), int(c.get("fixPr") or 0))
         for c in candidate_issues
     }
+    for num, brief_text in briefs_by_num.items():
+        if brief_fetch_failed(brief_text):
+            log(f"Issue #{num}: pre-fetched brief is INCOMPLETE due to failed GitHub API request(s)")
 
     selected_issues = []
     fix_results = []
@@ -1048,14 +1230,9 @@ else:
             "required": ["selected", "rationale"],
         }
 
-        briefs_block = "\n\n---\n\n".join(briefs_by_num[int(c["number"])] for c in candidate_issues)
-        any_brief_truncated = any(brief_is_truncated(briefs_by_num[int(c["number"])]) for c in candidate_issues)
-        brief_note = (
-            "Pre-fetched issue bodies and comments (some older text/comments were omitted for length; "
-            "newest comments are included — run `gh issue view` only if older context is needed):"
-            if any_brief_truncated
-            else "Pre-fetched issue bodies and comments (complete — DO NOT call `gh issue view` again):"
-        )
+        candidate_briefs = [briefs_by_num[int(c["number"])] for c in candidate_issues]
+        briefs_block = "\n\n---\n\n".join(candidate_briefs)
+        brief_note = build_brief_prompt_note(candidate_briefs, role="triager")
         triager_prompt = (
             f"{load_agent_persona('issue-triager')}\n\n"
             f"You work for Team {team_name}. Candidate issues (your own claims and unclaimed owner-prioritized issues; "
@@ -1153,18 +1330,16 @@ else:
             num = int(item["number"])
             branch = item.get("branch") or f"fix/issue-{num}"
             fix_pr = int(item.get("fixPr") or 0)
-            issue_brief = briefs_by_num.get(num, f"### Issue #{num}: {item['title']}")
+            issue_brief = briefs_by_num.get(num) or format_issue_brief(
+                {"number": num, "title": item.get("title", ""), "body": ""},
+                [],
+                failed_fetches=[f"issue #{num}"],
+            )
             risk = infer_risk(item, issue_brief)
             item = {**item, "risk": risk}
             chosen_model = select_fixer_model(item, fixer_model_arg)
             conflict_note = item.get("conflictAvoidanceNote") or ""
-            is_truncated_brief = brief_is_truncated(issue_brief)
-            brief_header = (
-                "Pre-fetched issue description & comments (older text/comments were omitted for length; "
-                "newest comments are preserved below — run `gh issue view` / `gh pr view` if you need older context):"
-                if is_truncated_brief
-                else "Pre-fetched issue description & comments (complete — DO NOT call `gh issue view` or `gh pr view`):"
-            )
+            brief_header = build_brief_prompt_note(issue_brief, role="fixer")
             rework_note = (
                 "IMPORTANT: This issue has `needs-rework` because a prior attempt was sent back. "
                 "Address EVERY comment.\n"
@@ -1254,11 +1429,7 @@ else:
                             if diff_info.get("truncated")
                             else "\nThe full diff is shown below (untruncated). Set `reviewedAllFiles: true` after reviewing it.\n"
                         )
-                        review_brief_note = (
-                            "Pre-fetched issue & comments (older text/comments omitted; newest comments preserved — run `gh issue view` if needed):"
-                            if is_truncated_brief
-                            else "Pre-fetched issue & comments (complete — DO NOT call `gh issue view`):"
-                        )
+                        review_brief_note = build_brief_prompt_note(issue_brief, role="reviewer")
                         review_prompt = (
                             f"{reviewer_persona}\n\n"
                             f"Audit Turn 1 fix for Issue #{num}: {item['title']}\n"

@@ -1,6 +1,7 @@
 """Unit tests for token-quota optimizations and safety gates in scripts/workflows/fix_and_stage_workflow.py."""
 
 import ast
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -375,6 +376,189 @@ class TestFixAndStageWorkflow(unittest.TestCase):
         self.assertIn("truncated", truncated)
         self.assertTrue(is_trunc(truncated))
 
+        # Incomplete marker MUST survive even when format_issue_brief also truncates long content
+        fetch_failed = self.ns["brief_fetch_failed"]
+        truncated_incomplete = fmt(
+            {"number": 222, "title": "Reduce token quota", "body": "Long spec " * 200},
+            old_comments + [latest_issue_comment],
+            pr={"number": 223, "title": "Optimize workflow", "body": "Fixes #222"},
+            pr_comments=old_pr_comments + [latest_pr_review],
+            max_chars=1500,
+            failed_fetches=["PR #223 reviews"],
+        )
+        self.assertLessEqual(len(truncated_incomplete), 1500)
+        self.assertIn(self.ns["INCOMPLETE_BRIEF_MARKER"], truncated_incomplete)
+        self.assertIn("PR #223 reviews", truncated_incomplete)
+        self.assertIn("MUST FIX BEFORE MERGE:", truncated_incomplete)
+        self.assertTrue(fetch_failed(truncated_incomplete))
+        self.assertTrue(is_trunc(truncated_incomplete))
+
+        # Extreme tight max_chars still preserves incomplete marker
+        tiny_incomplete = fmt(
+            {"number": 222, "title": "Very long issue title for compact fallback", "body": "x" * 500},
+            [],
+            max_chars=120,
+            failed_fetches=["issue #222 comments"],
+        )
+        self.assertLessEqual(len(tiny_incomplete), 120)
+        self.assertIn(self.ns["INCOMPLETE_BRIEF_MARKER"], tiny_incomplete)
+        self.assertIn("issue #222 comments", tiny_incomplete)
+        self.assertTrue(fetch_failed(tiny_incomplete))
+        self.assertTrue(is_trunc(tiny_incomplete))
+
+    def test_gh_api_json_retries_transient_failures_and_validates_types(self):
+        gh_api_json = self.ns["_gh_api_json"]
+
+        # Transient failure (returncode 1 -> invalid JSON -> success) retries and succeeds
+        responses = [
+            subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="502 Bad Gateway"),
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="not-json", stderr=""),
+            subprocess.CompletedProcess(args=[], returncode=0, stdout='{"number": 222, "title": "OK"}', stderr=""),
+        ]
+        with mock.patch.object(self.ns["subprocess"], "run", side_effect=responses) as m_run, mock.patch.object(
+            self.ns["time"], "sleep"
+        ) as m_sleep:
+            data = gh_api_json("repos/o/r/issues/222", max_attempts=3, retry_delay=0.25, expected_type=dict)
+            self.assertEqual(data, {"number": 222, "title": "OK"})
+            self.assertEqual(m_run.call_count, 3)
+            self.assertEqual([c.args[0] for c in m_sleep.call_args_list], [0.25, 0.5])
+
+        # Persistent failure exhausts retries and returns None
+        fail_res = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="rate limited")
+        with mock.patch.object(self.ns["subprocess"], "run", return_value=fail_res) as m_run, mock.patch.object(
+            self.ns["time"], "sleep"
+        ) as m_sleep:
+            data = gh_api_json("repos/o/r/issues/222", max_attempts=3, retry_delay=0.1, expected_type=dict)
+            self.assertIsNone(data)
+            self.assertEqual(m_run.call_count, 3)
+            self.assertEqual(m_sleep.call_count, 2)
+
+        # Wrong JSON type (dict when list expected) is retried and rejected as None
+        wrong_type = subprocess.CompletedProcess(args=[], returncode=0, stdout='{"message": "error"}', stderr="")
+        with mock.patch.object(self.ns["subprocess"], "run", return_value=wrong_type) as m_run:
+            data = gh_api_json("repos/o/r/issues/222/comments", max_attempts=2, retry_delay=0, expected_type=list)
+            self.assertIsNone(data)
+            self.assertEqual(m_run.call_count, 2)
+
+        # Valid empty list [] succeeds immediately without retrying
+        empty_list = subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr="")
+        with mock.patch.object(self.ns["subprocess"], "run", return_value=empty_list) as m_run:
+            data = gh_api_json("repos/o/r/issues/222/comments", max_attempts=3, retry_delay=0, expected_type=list)
+            self.assertEqual(data, [])
+            self.assertEqual(m_run.call_count, 1)
+
+    def test_fetch_issue_brief_marks_incomplete_on_any_failed_endpoint_and_preserves_empty_lists(self):
+        fetch_brief = self.ns["fetch_issue_brief"]
+        is_trunc = self.ns["brief_is_truncated"]
+        fetch_failed = self.ns["brief_fetch_failed"]
+        prompt_note = self.ns["build_brief_prompt_note"]
+
+        repo = "sivaedupuganti/chilling-with-chai"
+        base_payloads = {
+            f"repos/{repo}/issues/222": {"number": 222, "title": "Reduce quota", "body": "Keep tokens low."},
+            f"repos/{repo}/issues/222/comments?per_page=100": [
+                {"user": {"login": "sivaedupuganti"}, "body": "Issue comment text.", "created_at": "2026-01-01T00:00:00Z"}
+            ],
+            f"repos/{repo}/pulls/223": {"number": 223, "title": "Optimize workflow", "body": "Fixes #222"},
+            f"repos/{repo}/issues/223/comments?per_page=100": [
+                {"user": {"login": "alice"}, "body": "PR thread comment.", "created_at": "2026-01-02T00:00:00Z"}
+            ],
+            f"repos/{repo}/pulls/223/comments?per_page=100": [
+                {"user": {"login": "bob"}, "body": "Inline review comment.", "created_at": "2026-01-03T00:00:00Z"}
+            ],
+            f"repos/{repo}/pulls/223/reviews?per_page=100": [
+                {"user": {"login": "sivakrishna99"}, "body": "Must fix failed fetches.", "submitted_at": "2026-01-04T00:00:00Z"}
+            ],
+        }
+
+        def _make_runner(overrides):
+            def _run(cmd, **kwargs):
+                path = cmd[2]
+                val = overrides.get(path, base_payloads[path])
+                if callable(val):
+                    return val()
+                if val is None:
+                    return subprocess.CompletedProcess(args=cmd, returncode=1, stdout="", stderr="HTTP 500")
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=json.dumps(val), stderr="")
+
+            return _run
+
+        # 1. All endpoints succeed with empty comments/reviews ([]) -> complete, NOT truncated/incomplete
+        empty_overrides = {
+            f"repos/{repo}/issues/222/comments?per_page=100": [],
+            f"repos/{repo}/issues/223/comments?per_page=100": [],
+            f"repos/{repo}/pulls/223/comments?per_page=100": [],
+            f"repos/{repo}/pulls/223/reviews?per_page=100": [],
+        }
+        with mock.patch.object(self.ns["subprocess"], "run", side_effect=_make_runner(empty_overrides)):
+            complete_brief = fetch_brief(repo, 222, fix_pr=223, max_attempts=2, retry_delay=0)
+        self.assertFalse(fetch_failed(complete_brief))
+        self.assertFalse(is_trunc(complete_brief))
+        self.assertIn("### Issue #222: Reduce quota", complete_brief)
+        for role in ("fixer", "reviewer", "triager"):
+            note = prompt_note(complete_brief, role=role)
+            self.assertIn("complete — DO NOT call", note)
+
+        # 2. Transient failure on PR reviews succeeds on retry -> complete brief includes review feedback
+        review_calls = {"count": 0}
+
+        def _flaky_reviews():
+            review_calls["count"] += 1
+            if review_calls["count"] == 1:
+                return subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="temporary timeout")
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps(base_payloads[f"repos/{repo}/pulls/223/reviews?per_page=100"]),
+                stderr="",
+            )
+
+        with mock.patch.object(
+            self.ns["subprocess"],
+            "run",
+            side_effect=_make_runner({f"repos/{repo}/pulls/223/reviews?per_page=100": _flaky_reviews}),
+        ):
+            retried_brief = fetch_brief(repo, 222, fix_pr=223, max_attempts=3, retry_delay=0)
+        self.assertEqual(review_calls["count"], 2)
+        self.assertFalse(fetch_failed(retried_brief))
+        self.assertFalse(is_trunc(retried_brief))
+        self.assertIn("Must fix failed fetches.", retried_brief)
+
+        # 3. Persistent failure on EACH endpoint marks brief incomplete and forbids "complete — DO NOT call"
+        endpoint_cases = [
+            (f"repos/{repo}/issues/222", "issue #222", "gh issue view"),
+            (f"repos/{repo}/issues/222/comments?per_page=100", "issue #222 comments", "gh issue view"),
+            (f"repos/{repo}/pulls/223", "PR #223", "gh pr view"),
+            (f"repos/{repo}/issues/223/comments?per_page=100", "PR #223 comments", "gh pr view"),
+            (f"repos/{repo}/pulls/223/comments?per_page=100", "PR #223 review comments", "gh pr view"),
+            (f"repos/{repo}/pulls/223/reviews?per_page=100", "PR #223 reviews", "gh pr view"),
+        ]
+        for failing_path, expected_label, expected_cmd in endpoint_cases:
+            with self.subTest(failing_path=failing_path):
+                with mock.patch.object(
+                    self.ns["subprocess"], "run", side_effect=_make_runner({failing_path: None})
+                ):
+                    incomplete_brief = fetch_brief(repo, 222, fix_pr=223, max_attempts=2, retry_delay=0)
+                self.assertTrue(fetch_failed(incomplete_brief), f"Expected fetch_failed for {failing_path}")
+                self.assertTrue(is_trunc(incomplete_brief), f"Expected brief_is_truncated for {failing_path}")
+                self.assertIn(self.ns["INCOMPLETE_BRIEF_MARKER"], incomplete_brief)
+                self.assertIn(expected_label, incomplete_brief)
+                self.assertIn(expected_cmd, incomplete_brief)
+                # Even if PR metadata fetch failed, PR review comments that succeeded must still be kept
+                if failing_path == f"repos/{repo}/pulls/223":
+                    self.assertIn("Must fix failed fetches.", incomplete_brief)
+                for role in ("fixer", "reviewer", "triager"):
+                    note = prompt_note(incomplete_brief, role=role)
+                    self.assertNotIn("DO NOT call", note)
+                    self.assertNotIn("complete —", note)
+                    self.assertIn("INCOMPLETE", note)
+                    self.assertIn("gh issue view", note)
+                    self.assertIn("gh pr view", note)
+                # Triager with a mix of complete + incomplete briefs must still flag INCOMPLETE
+                mixed_note = prompt_note([complete_brief, incomplete_brief], role="triager")
+                self.assertIn("INCOMPLETE", mixed_note)
+                self.assertNotIn("DO NOT call", mixed_note)
+
     def test_format_bounded_diff_and_validate_review_verdict(self):
         bound_diff = self.ns["format_bounded_diff"]
         validate_verdict = self.ns["validate_review_verdict"]
@@ -573,7 +757,9 @@ class TestFixAndStageWorkflow(unittest.TestCase):
         self.assertIn("both light mode and dark mode", designer_doc)
         self.assertNotIn("live browser checks still run in `goal-validator`", designer_doc)
         self.assertIn("truncated", fixer_doc.lower())
+        self.assertIn("incomplete", fixer_doc.lower())
         self.assertIn("truncated", reviewer_doc.lower())
+        self.assertIn("incomplete", reviewer_doc.lower())
 
 
 if __name__ == "__main__":

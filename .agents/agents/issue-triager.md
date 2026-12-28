@@ -20,7 +20,7 @@ You are the **Issue Triager** for Chilling with Chai (`sivaedupuganti/chilling-w
 
 ## Procedure
 1. Priority and claim rules are already in `AGENTS.md`; only read `.agents/skills/github-pr-hygiene/SKILL.md` if you need extra detail.
-2. Inspect each candidate prioritized issue and its comments: if the prompt already provides complete (untruncated) pre-fetched issue bodies and comments, do **not** run `gh issue view` again; if a brief is missing or marked truncated/omitted, fetch via `gh issue view <N> --repo sivaedupuganti/chilling-with-chai --comments`. Pay special attention to `needs-rework` feedback.
+2. Inspect each candidate prioritized issue and its comments: if the prompt already provides complete (untruncated) pre-fetched issue bodies and comments, do **not** run `gh issue view` again; if a brief is missing or marked incomplete/truncated/omitted, fetch via `gh issue view <N> --repo sivaedupuganti/chilling-with-chai --comments`. Pay special attention to `needs-rework` feedback.
 3. For each candidate, predict the exact files likely to be edited (`predictedFiles`) and classify risk for fixer model routing (`low` = small CSS/theme/wording/question-bank data only, `medium` = game logic/JS/endpoints, `high` = P0/auth/security/privacy/persistence).
 4. Pick up to `max_parallel` (default **3**) issues in this order: your own claims (`claimedByUs`) → `needs-rework` → `P0` → `P1` → `prioritized`:
    - Prefer issues with **disjoint `predictedFiles`** so parallel `issue-fixer` agents won't collide when merged.
