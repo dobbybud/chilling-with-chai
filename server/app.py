@@ -246,12 +246,12 @@ _VALID_SSE_CLIENT_ID_RE = re.compile(r"^[\x21-\x7e]{1,120}$")
 
 
 def _is_room_member(room: Dict, client_id: str) -> bool:
-    """Return True if client_id is the room host, a joined player, or a registered TV display."""
+    """Return True if client_id is the room host, an active player, or a registered TV display."""
     if not room or not client_id:
         return False
     if client_id == room.get("hostId"):
         return True
-    if any(p.get("id") == client_id for p in (room.get("players") or [])):
+    if any(p.get("id") == client_id and not p.get("left") for p in (room.get("players") or [])):
         return True
     return client_id in (room.get("_displayIds") or [])
 SERVER_STARTED_AT = time.time()
@@ -720,7 +720,7 @@ def ensure_room_host(room: Dict, leaving: str = "") -> None:
     players = [p["id"] for p in room["players"] if p["id"] in connected_ids]
     if players or connected_ids:
         prev_host = room.get("hostId")
-        if prev_host and len(prev_host) <= MAX_SSE_CLIENT_ID_LEN:
+        if prev_host and prev_host != leaving and len(prev_host) <= MAX_SSE_CLIENT_ID_LEN:
             displays = room.setdefault("_displayIds", [])
             if prev_host not in displays and len(displays) < MAX_SSE_SEEN_PER_ROOM:
                 displays.append(prev_host)
@@ -964,6 +964,8 @@ def handle_action(
             return 400, {"type": "error", "message": message}
 
         if action_type == "rejoin":
+            if not _is_room_member(room, client_id):
+                return 200, {"type": "session_expired"}
             player = next((p for p in room["players"] if p["id"] == client_id), None)
             if player:
                 player["connected"] = True
@@ -973,11 +975,17 @@ def handle_action(
 
         if action_type == "leave_room":
             was_host = client_id == room["hostId"]
+            displays = room.get("_displayIds")
+            if isinstance(displays, list) and client_id in displays:
+                displays[:] = [cid for cid in displays if cid != client_id]
             if not leave_finished_game(room, client_id):
                 remove_player(room, client_id)
             update_waiting(room)
             if was_host:
                 ensure_room_host(room, leaving=client_id)
+                if room.get("hostId") == client_id:
+                    active_players = [p["id"] for p in room["players"] if not p.get("left")]
+                    room["hostId"] = active_players[0] if active_players else (displays[0] if displays else "")
             room_code = room.get("code") or code
             if not room["players"] and not subscribers.get(room_code):
                 rooms.pop(room_code, None)

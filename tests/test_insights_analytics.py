@@ -656,6 +656,91 @@ class TestInsightsEndpointsAndPrivacy(unittest.TestCase):
         self.assertEqual(sse["reconnects"], 3)
         self.assertEqual(sse["reconnectRatePerRoom"], 3.0)
 
+    def test_rejoin_and_sse_membership_for_kicked_departed_and_handoff_members(self):
+        import queue
+
+        server = app_mod.ArcadeHTTPServer(("127.0.0.1", 0), app_mod.GreatMindsHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def sse_status(code: str, cid: str) -> int:
+            req = urllib.request.Request(
+                f"{base}/api/events?room={code}&clientId={cid}",
+                headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    resp.readline()
+                    return resp.status
+            except urllib.error.HTTPError as err:
+                return err.code
+
+        # Setup room with host, 2 players, and a TV display
+        _, cr = app_mod.handle_action({"type": "create_room", "clientId": "m-host", "gameId": "great-minds", "testRoom": True})
+        code = cr["code"]
+        self.addCleanup(app_mod.rooms.pop, code, None)
+        self.addCleanup(app_mod.subscribers.pop, code, None)
+        app_mod.handle_action({"type": "join_room", "code": code, "clientId": "m-p1", "name": "Asha"})
+        app_mod.handle_action({"type": "join_room", "code": code, "clientId": "m-p2", "name": "Bala"})
+        app_mod.handle_action({"type": "join_room", "code": code, "clientId": "m-tv", "asDisplay": True})
+
+        # 1. Valid host, player, and TV display can rejoin and open SSE
+        for cid in ("m-host", "m-p1", "m-p2", "m-tv"):
+            st, resp = app_mod.handle_action({"type": "rejoin", "code": code, "clientId": cid})
+            self.assertEqual(st, 200)
+            self.assertEqual(resp["type"], "state")
+            self.assertEqual(sse_status(code, cid), 200)
+
+        # 2. Non-member rejoin returns session_expired (avoiding rejoin 200 -> /api/events 403 loop)
+        st_nm, resp_nm = app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-stranger"})
+        self.assertEqual(st_nm, 200)
+        self.assertEqual(resp_nm, {"type": "session_expired"})
+        self.assertEqual(sse_status(code, "m-stranger"), 403)
+
+        # 3. Kicked player gets session_expired on rejoin and 403 on /api/events
+        with app_mod.state_lock:
+            app_mod.rooms[code]["hostId"] = "m-host"
+        st_k, _ = app_mod.handle_action({"type": "kick_player", "code": code, "clientId": "m-host", "playerId": "m-p2"})
+        self.assertEqual(st_k, 200)
+        st_rk, resp_rk = app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-p2"})
+        self.assertEqual(st_rk, 200)
+        self.assertEqual(resp_rk, {"type": "session_expired"})
+        self.assertEqual(sse_status(code, "m-p2"), 403)
+
+        # 4. Temporary host disconnect (not leave_room) transfers host to m-p1 while keeping m-host eligible to rejoin
+        with app_mod.state_lock:
+            room = app_mod.rooms[code]
+            app_mod.subscribers[code] = [("m-p1", queue.Queue())]
+            app_mod.ensure_room_host(room)
+            self.assertEqual(room["hostId"], "m-p1")
+            self.assertTrue(app_mod._is_room_member(room, "m-host"))
+        st_rh, resp_rh = app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-host"})
+        self.assertEqual(st_rh, 200)
+        self.assertEqual(resp_rh["type"], "state")
+        self.assertEqual(sse_status(code, "m-host"), 200)
+
+        # 5. Explicitly departed TV display is removed from _displayIds and cannot rejoin or open SSE
+        app_mod.handle_action({"type": "leave_room", "code": code, "clientId": "m-tv"})
+        with app_mod.state_lock:
+            self.assertFalse(app_mod._is_room_member(app_mod.rooms[code], "m-tv"))
+        self.assertEqual(app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-tv"})[1], {"type": "session_expired"})
+        self.assertEqual(sse_status(code, "m-tv"), 403)
+
+        # 6. Explicitly departed host (leave_room) is NOT added to _displayIds and cannot rejoin or open SSE
+        app_mod.handle_action({"type": "join_room", "code": code, "clientId": "m-p3", "name": "Cora"})
+        with app_mod.state_lock:
+            app_mod.subscribers[code] = [("m-p1", queue.Queue()), ("m-p3", queue.Queue())]
+        app_mod.handle_action({"type": "leave_room", "code": code, "clientId": "m-p1"})
+        with app_mod.state_lock:
+            room = app_mod.rooms[code]
+            self.assertEqual(room["hostId"], "m-p3")
+            self.assertFalse(app_mod._is_room_member(room, "m-p1"))
+            self.assertNotIn("m-p1", room.get("_displayIds") or [])
+        self.assertEqual(app_mod.handle_action({"type": "rejoin", "code": code, "clientId": "m-p1"})[1], {"type": "session_expired"})
+        self.assertEqual(sse_status(code, "m-p1"), 403)
+
 
 class TestInsightsFrontendRendering(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
