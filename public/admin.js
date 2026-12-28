@@ -149,13 +149,24 @@
     if (adminState.autoRefresh) refreshIfIdle();
   });
 
+  function captureFocusSelector(active) {
+    if (!active) return "";
+    if (active.dataset?.gfSort) return `[data-gf-sort="${active.dataset.gfSort}"]`;
+    if (active.dataset?.sort) return `[data-sort="${active.dataset.sort}"]`;
+    if (active.dataset?.gameFunnelRange) return `[data-game-funnel-range="${active.dataset.gameFunnelRange}"]`;
+    if (active.matches?.("[data-party-daily] > summary")) return "[data-party-daily] > summary";
+    return "";
+  }
+
   function repaint() {
     if (!adminState.mounted) return;
     const container = document.getElementById("admin-analytics-root");
     if (!container) return;
     // Keep the cursor where Admin is typing a reason: the redraw replaces the text box.
-    const typing = document.activeElement?.matches?.("[data-reject-reason]") ? document.activeElement : null;
+    const active = document.activeElement;
+    const typing = active?.matches?.("[data-reject-reason]") ? active : null;
     const cursor = typing && [typing.selectionStart, typing.selectionEnd, typing.selectionDirection];
+    const focusSelector = typing ? "" : captureFocusSelector(active);
     container.innerHTML = renderInner();
     bindInnerEvents();
     const box = typing && document.getElementById(typing.id);
@@ -163,6 +174,8 @@
       box.focus({ preventScroll: true });
       box.setSelectionRange(...cursor);
       box.scrollTop = typing.scrollTop;
+    } else if (focusSelector) {
+      document.querySelector?.(focusSelector)?.focus?.({ preventScroll: true });
     }
     if (!adminState.loading && !adminState.config?.authenticated && adminState.config?.googleEnabled) {
       initGoogleSignInButton();

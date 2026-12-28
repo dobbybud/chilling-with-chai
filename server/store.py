@@ -135,7 +135,8 @@ def _empty_party_size_bucket() -> Dict[str, int]:
 
 
 def _sanitize_game_id(val: object) -> str:
-    return re.sub(r"[^a-z0-9_-]", "", str(val or "").strip().lower())[:64]
+    text = str(val or "").strip().lower()
+    return "".join(ch for ch in text if ch.isalnum() or ch in ("-", "_"))[:64]
 
 
 def _empty_funnel_bucket() -> Dict[str, int]:
@@ -1468,10 +1469,10 @@ class ArcadeStore:
         """Record aggregate drop-off phase (lobby, round1, midGame, finished) per game."""
         gid = _sanitize_game_id(game_id)
         field = DROP_OFF_FIELDS.get(str(phase or ""))
-        if not gid or not field:
-            return False
         prev_field = DROP_OFF_FIELDS.get(str(prev_phase or ""))
-        if prev_field == field:
+        if not gid or (not field and not prev_field):
+            return False
+        if field and prev_field == field:
             return True
         today_date = _utc_today(today)
         today_str = today_date.isoformat()
@@ -1479,11 +1480,17 @@ class ArcadeStore:
         with self.lock:
             growth = self.data.setdefault("growthAnalytics", {})
             daily_games = growth.setdefault("dailyGameFunnel", {})
-            day_games = daily_games.setdefault(today_str, {})
-            bucket = day_games.setdefault(gid, _empty_game_funnel_bucket())
-            if prev_field:
-                bucket[prev_field] = max(0, int(bucket.get(prev_field, 0) or 0) - 1)
-            bucket[field] = int(bucket.get(field, 0) or 0) + 1
+            if field:
+                day_games = daily_games.setdefault(today_str, {})
+                bucket = day_games.setdefault(gid, _empty_game_funnel_bucket())
+                if prev_field:
+                    bucket[prev_field] = max(0, int(bucket.get(prev_field, 0) or 0) - 1)
+                bucket[field] = int(bucket.get(field, 0) or 0) + 1
+            elif prev_field:
+                day_games = daily_games.get(today_str)
+                bucket = day_games.get(gid) if isinstance(day_games, dict) else None
+                if isinstance(bucket, dict):
+                    bucket[prev_field] = max(0, int(bucket.get(prev_field, 0) or 0) - 1)
             self._prune_daily_map_locked(daily_games, cutoff_str)
             self._save_locked()
             return True

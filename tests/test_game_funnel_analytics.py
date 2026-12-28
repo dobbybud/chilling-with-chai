@@ -286,6 +286,12 @@ class TestGameFunnelAnalytics(unittest.TestCase):
 
         with app_mod.state_lock:
             self.assertEqual(app_mod.rooms[code_a]["phase"], Phases.FINISHED)
+        # Immediately after finishing Game 1, drop-off is recorded as finished
+        gm_finished = next(
+            r for r in self.test_store.get_growth_analytics(days=30)["gameFunnel7d"] if r["gameId"] == "great-minds"
+        )
+        self.assertEqual(gm_finished["dropOff"]["total"], 1)
+        self.assertEqual(gm_finished["dropOff"]["finished"], 1)
 
         # Replay great-minds (reset_game) and play 1 more round without finishing again
         app_mod.handle_action({"type": "reset_game", "clientId": "host-secret-A", "code": code_a})
@@ -365,7 +371,8 @@ class TestGameFunnelAnalytics(unittest.TestCase):
         self.assertEqual(gm["avgRounds"], 2.0)
         self.assertEqual(gm["avgPlayers"], 5.0)
         self.assertEqual(gm["dropOff"]["total"], 1)
-        self.assertEqual(gm["dropOff"]["finished"], 1)
+        self.assertEqual(gm["dropOff"]["round1"], 1)
+        self.assertEqual(gm["dropOff"]["finished"], 0)
 
         qb = next(r for r in growth["gameFunnel7d"] if r["gameId"] == "quick-bluff")
         self.assertEqual(qb["roomsCreated"], 1)
@@ -666,6 +673,337 @@ class TestGameFunnelAnalytics(unittest.TestCase):
         ss_game = next(g for g in overview["games"] if g["id"] == "starshot")
         self.assertEqual(ss_game["last7d"]["players"], 2)
 
+    def test_non_english_game_titles_keep_real_game_id_without_duplicate_rows(self):
+        base_cfg = self.test_store.get_game("great-minds")["live"]
+        cafe = self.test_store.create_game(
+            "admin@test",
+            {**base_cfg, "title": "Café Quiz", "icon": "☕"},
+            publish_now=True,
+        )
+        jp = self.test_store.create_game(
+            "admin@test",
+            {**base_cfg, "title": "クイズ", "icon": "🎯"},
+            publish_now=True,
+        )
+        te = self.test_store.create_game(
+            "admin@test",
+            {**base_cfg, "title": "తెలుగు క్విజ్", "icon": "🪷"},
+            publish_now=True,
+        )
+        self.assertEqual(cafe["id"], "café-quiz")
+        self.assertEqual(jp["id"], "クイズ")
+        self.assertTrue(te["id"] and te["id"] != "custom-game")
+
+        # Play Café Quiz -> activate in round 1 -> switch to クイズ -> leave in lobby
+        code_u, _ = self._create_room(cafe["id"], client_id="host-u")
+        app_mod.handle_action({"type": "join_room", "clientId": "u1", "code": code_u, "name": "U1"})
+        app_mod.handle_action({"type": "join_room", "clientId": "u2", "code": code_u, "name": "U2"})
+        app_mod.handle_action({"type": "start_game", "clientId": "host-u", "code": code_u})
+        st_sw, res_sw = app_mod.handle_action(
+            {"type": "switch_game", "clientId": "host-u", "code": code_u, "gameId": jp["id"]}
+        )
+        self.assertEqual(st_sw, 200, res_sw)
+        for pid in ("u1", "u2", "host-u"):
+            app_mod.handle_action({"type": "leave_room", "clientId": pid, "code": code_u})
+
+        # Also play Telugu game for 2 rounds and leave mid-game
+        code_te, _ = self._create_room(te["id"], client_id="host-te")
+        app_mod.handle_action({"type": "join_room", "clientId": "te1", "code": code_te, "name": "T1"})
+        app_mod.handle_action({"type": "join_room", "clientId": "te2", "code": code_te, "name": "T2"})
+        app_mod.handle_action({"type": "start_game", "clientId": "host-te", "code": code_te})
+        app_mod.handle_action({"type": "reveal_now", "clientId": "host-te", "code": code_te})
+        app_mod.handle_action({"type": "lock_scores", "clientId": "host-te", "code": code_te})
+        app_mod.handle_action({"type": "next_round", "clientId": "host-te", "code": code_te})
+        for pid in ("te1", "te2", "host-te"):
+            app_mod.handle_action({"type": "leave_room", "clientId": pid, "code": code_te})
+
+        growth = self.test_store.get_growth_analytics(days=30)
+        funnel_ids = [r["gameId"] for r in growth["gameFunnel7d"]]
+        self.assertNotIn("caf-quiz", funnel_ids)
+        self.assertEqual(funnel_ids.count("café-quiz"), 1)
+        self.assertEqual(funnel_ids.count("クイズ"), 1)
+        self.assertEqual(funnel_ids.count(te["id"]), 1)
+
+        cafe_row = next(r for r in growth["gameFunnel7d"] if r["gameId"] == "café-quiz")
+        self.assertEqual(cafe_row["title"], "Café Quiz")
+        self.assertEqual(cafe_row["roomsCreated"], 1)
+        self.assertEqual(cafe_row["activatedRooms"], 1)
+        self.assertEqual(cafe_row["activationRatePct"], 100.0)
+        self.assertEqual(cafe_row["dropOff"]["round1"], 1)
+
+        jp_row = next(r for r in growth["gameFunnel7d"] if r["gameId"] == "クイズ")
+        self.assertEqual(jp_row["title"], "クイズ")
+        self.assertEqual(jp_row["roomsCreated"], 1)
+        self.assertEqual(jp_row["dropOff"]["lobby"], 1)
+
+        te_row = next(r for r in growth["gameFunnel7d"] if r["gameId"] == te["id"])
+        self.assertEqual(te_row["title"], "తెలుగు క్విజ్")
+        self.assertEqual(te_row["roomsCreated"], 1)
+        self.assertEqual(te_row["activatedRooms"], 1)
+        self.assertEqual(te_row["dropOff"]["midGame"], 1)
+
+        sw = growth["gameSwitches7d"]
+        self.assertEqual(sw["total"], 1)
+        self.assertEqual(sw["pairs"][0]["fromGameId"], "café-quiz")
+        self.assertEqual(sw["pairs"][0]["fromTitle"], "Café Quiz")
+        self.assertEqual(sw["pairs"][0]["toGameId"], "クイズ")
+        self.assertEqual(sw["pairs"][0]["toTitle"], "クイズ")
+
+    def test_pre_deploy_and_cross_day_restored_rooms_never_push_activation_above_100(self):
+        from server.game_logic import add_or_reconnect_player, create_room, start_round
+
+        gm_cfg = self.test_store.get_game("great-minds")["live"]
+
+        # (a1) Pre-deploy room restored from snapshot in lobby (no _gameSessionDay, never counted in roomsCreated)
+        pre_lobby = create_room("PRE1", "host-pre1", game_config=gm_cfg)
+        pre_lobby["_funnelActivated"] = False
+        pre_lobby["_funnelCompleted"] = False
+        add_or_reconnect_player(pre_lobby, "p1", "Pre1A")
+        add_or_reconnect_player(pre_lobby, "p2", "Pre1B")
+        self.assertTrue(self.snapshots.save_room(pre_lobby))
+        self._created_codes.append("PRE1")
+
+        # (a2) Pre-deploy room already active before deploy (_funnelActivated=True, no _gameSessionDay)
+        pre_active = create_room("PRE2", "host-pre2", game_config=gm_cfg)
+        pre_active["_funnelActivated"] = True
+        pre_active["_funnelCompleted"] = False
+        add_or_reconnect_player(pre_active, "q1", "Pre2A")
+        add_or_reconnect_player(pre_active, "q2", "Pre2B")
+        start_round(pre_active)
+        self.assertTrue(self.snapshots.save_room(pre_active))
+        self._created_codes.append("PRE2")
+
+        # Restore & play both pre-deploy rooms through activation, finish, replay, and leave
+        app_mod.handle_action({"type": "update_settings", "clientId": "host-pre1", "code": "PRE1", "targetScore": 3})
+        app_mod.handle_action({"type": "start_game", "clientId": "host-pre1", "code": "PRE1"})
+        app_mod.handle_action({"type": "submit_answer", "clientId": "p1", "code": "PRE1", "answer": "CHAI"})
+        app_mod.handle_action({"type": "submit_answer", "clientId": "p2", "code": "PRE1", "answer": "CHAI"})
+        app_mod.handle_action({"type": "lock_scores", "clientId": "host-pre1", "code": "PRE1"})
+        app_mod.handle_action({"type": "reset_game", "clientId": "host-pre1", "code": "PRE1"})
+        for pid in ("p1", "p2", "host-pre1"):
+            app_mod.handle_action({"type": "leave_room", "clientId": pid, "code": "PRE1"})
+
+        app_mod.handle_action({"type": "join_room", "clientId": "q3", "code": "PRE2", "name": "Pre2C"})
+        app_mod.handle_action({"type": "switch_game", "clientId": "host-pre2", "code": "PRE2", "gameId": "quick-bluff"})
+        for pid in ("q1", "q2", "q3", "host-pre2"):
+            app_mod.handle_action({"type": "leave_room", "clientId": pid, "code": "PRE2"})
+
+        # Also create & activate 1 fresh post-deploy room for great-minds
+        code_new, _ = self._create_room("great-minds", client_id="host-new")
+        app_mod.handle_action({"type": "join_room", "clientId": "n1", "code": code_new, "name": "New1"})
+        app_mod.handle_action({"type": "join_room", "clientId": "n2", "code": code_new, "name": "New2"})
+        app_mod.handle_action({"type": "start_game", "clientId": "host-new", "code": code_new})
+
+        growth = self.test_store.get_growth_analytics(days=30)
+        gm = next(r for r in growth["gameFunnel7d"] if r["gameId"] == "great-minds")
+        self.assertEqual(gm["roomsCreated"], 1)
+        self.assertEqual(gm["activatedRooms"], 1)
+        self.assertEqual(gm["activationRatePct"], 100.0)
+        self.assertEqual(gm["completedGames"], 0)
+        self.assertEqual(gm["replays"], 0)
+        # Switch from PRE2 -> quick-bluff still recorded, and quick-bluff starts a properly tracked session
+        self.assertEqual(growth["gameSwitches7d"]["total"], 1)
+        qb = next(r for r in growth["gameFunnel7d"] if r["gameId"] == "quick-bluff")
+        self.assertEqual(qb["roomsCreated"], 1)
+        self.assertEqual(qb["dropOff"]["lobby"], 1)
+
+        # (b) Cross-day room: created on day1, restored and activated on day2 -> both land on day1 (never > 100%)
+        day1 = date(2026, 12, 20)
+        day2 = date(2026, 12, 21)
+        code_cd, _ = self._create_room("starshot", client_id="host-cd")
+        with app_mod.state_lock:
+            room_cd = app_mod.rooms.pop(code_cd)
+            # Re-attribute creation to day1 to simulate creation right before UTC midnight
+            room_cd["_gameSessionDay"] = day1.isoformat()
+            self.test_store.record_game_funnel_delta("starshot", rooms_created=1, today=day1)
+            self.snapshots.save_room(room_cd)
+        app_mod.handle_action({"type": "join_room", "clientId": "cd1", "code": code_cd, "name": "CD1"})
+        app_mod.handle_action({"type": "join_room", "clientId": "cd2", "code": code_cd, "name": "CD2"})
+        app_mod.handle_action({"type": "start_game", "clientId": "host-cd", "code": code_cd})
+
+        daily_starshot = self.test_store.data["growthAnalytics"]["dailyGameFunnel"]
+        self.assertEqual(daily_starshot[day1.isoformat()]["starshot"]["roomsCreated"], 1)
+        self.assertEqual(daily_starshot[day1.isoformat()]["starshot"]["activatedRooms"], 1)
+        self.assertEqual(daily_starshot.get(day2.isoformat(), {}).get("starshot", {}).get("activatedRooms", 0), 0)
+        ss_day2 = next(
+            r for r in self.test_store.get_growth_analytics(days=30, today=day2)["gameFunnel7d"]
+            if r["gameId"] == "starshot"
+        )
+        self.assertEqual(ss_day2["activationRatePct"], 100.0)
+
+    def test_expired_room_cleanup_does_not_hold_store_lock_double_count_or_swallow_errors(self):
+        import threading
+
+        now_ms = int(time.time() * 1000)
+
+        # (a) Verify store.lock is NOT held while reading snapshot files on disk
+        code_io, _ = self._create_room("great-minds", client_id="host-io")
+        with app_mod.state_lock:
+            r_io = app_mod.rooms.pop(code_io)
+            r_io["updatedAt"] = now_ms - (ROOM_TTL_MS + 60_000)
+            self.snapshots.save_room(r_io)
+
+        lock_was_free = []
+        orig_find = self.snapshots.find_expired_files
+
+        def spy_find(*args, **kwargs):
+            # Probe store.lock from a separate thread because RLock is re-entrant on the same thread
+            res = []
+
+            def probe():
+                acquired = self.test_store.lock.acquire(blocking=False)
+                if acquired:
+                    self.test_store.lock.release()
+                res.append(acquired)
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=2)
+            lock_was_free.extend(res)
+            return orig_find(*args, **kwargs)
+
+        with patch.object(self.snapshots, "find_expired_files", side_effect=spy_find):
+            app_mod.cleanup_idle_rooms(now_ms=now_ms)
+
+        self.assertEqual(lock_was_free, [True], "store.lock must not be held while reading snapshot files")
+
+        # (b) Verify racing cleanup_idle_rooms + get_or_restore_room never double-counts an expired snapshot
+        code_race, _ = self._create_room("starshot", client_id="host-race")
+        with app_mod.state_lock:
+            r_race = app_mod.rooms.pop(code_race)
+            r_race["updatedAt"] = now_ms - (ROOM_TTL_MS + 60_000)
+            self.snapshots.save_room(r_race)
+
+        # Interleave get_or_restore_room right after cleanup_idle_rooms finishes scanning disk (outside state_lock)
+        orig_find2 = self.snapshots.find_expired_files
+
+        def find_then_restore(*args, **kwargs):
+            found = orig_find2(*args, **kwargs)
+            with app_mod.state_lock:
+                self.assertIsNone(app_mod.get_or_restore_room(code_race))
+            return found
+
+        with patch.object(self.snapshots, "find_expired_files", side_effect=find_then_restore):
+            app_mod.cleanup_idle_rooms(now_ms=now_ms)
+
+        # Also test two threads racing directly on claim_expired_file at a barrier
+        code_race2, _ = self._create_room("starshot", client_id="host-race2")
+        with app_mod.state_lock:
+            r_race2 = app_mod.rooms.pop(code_race2)
+            r_race2["updatedAt"] = now_ms - (ROOM_TTL_MS + 60_000)
+            self.snapshots.save_room(r_race2)
+        barrier = threading.Barrier(2)
+        claimed_results = []
+
+        def race_load():
+            barrier.wait(timeout=2)
+            self.snapshots.load_room(code_race2, now_ms=now_ms, on_expired=lambda r: claimed_results.append(r["code"]))
+
+        t1 = threading.Thread(target=race_load)
+        t2 = threading.Thread(target=race_load)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        self.assertEqual(claimed_results, [code_race2])
+
+        growth = self.test_store.get_growth_analytics(days=30)
+        ss = next(r for r in growth["gameFunnel7d"] if r["gameId"] == "starshot")
+        self.assertEqual(ss["dropOff"]["total"], 1)
+        self.assertEqual(ss["dropOff"]["lobby"], 1)
+
+        # (c) Verify unexpected callback errors are NOT swallowed by load_room or cleanup_expired_files
+        code_err1, _ = self._create_room("quick-bluff", client_id="host-err1")
+        with app_mod.state_lock:
+            r_err1 = app_mod.rooms.pop(code_err1)
+            r_err1["updatedAt"] = now_ms - (ROOM_TTL_MS + 60_000)
+            self.snapshots.save_room(r_err1)
+
+        def boom(_room):
+            raise RuntimeError("callback bug must not be swallowed")
+
+        with self.assertRaises(RuntimeError):
+            self.snapshots.load_room(code_err1, now_ms=now_ms, on_expired=boom)
+
+        code_err2, _ = self._create_room("quick-bluff", client_id="host-err2")
+        with app_mod.state_lock:
+            r_err2 = app_mod.rooms.pop(code_err2)
+            r_err2["updatedAt"] = now_ms - (ROOM_TTL_MS + 60_000)
+            self.snapshots.save_room(r_err2)
+
+        with self.assertRaises(RuntimeError):
+            self.snapshots.cleanup_expired_files(now_ms=now_ms, on_expired=boom)
+
+    def test_finished_room_replay_abandoned_in_lobby_round1_or_midgame_updates_dropoff(self):
+        def finish_great_minds(host_id, p1, p2):
+            code, _ = self._create_room("great-minds", client_id=host_id)
+            app_mod.handle_action({"type": "join_room", "clientId": p1, "code": code, "name": "P1"})
+            app_mod.handle_action({"type": "join_room", "clientId": p2, "code": code, "name": "P2"})
+            app_mod.handle_action({"type": "update_settings", "clientId": host_id, "code": code, "targetScore": 3})
+            app_mod.handle_action({"type": "start_game", "clientId": host_id, "code": code})
+            for round_idx in range(3):
+                if round_idx > 0:
+                    app_mod.handle_action({"type": "next_round", "clientId": host_id, "code": code})
+                app_mod.handle_action({"type": "submit_answer", "clientId": p1, "code": code, "answer": "CHAI"})
+                app_mod.handle_action({"type": "submit_answer", "clientId": p2, "code": code, "answer": "CHAI"})
+                app_mod.handle_action({"type": "lock_scores", "clientId": host_id, "code": code})
+            with app_mod.state_lock:
+                self.assertEqual(app_mod.rooms[code]["phase"], Phases.FINISHED)
+            return code
+
+        # 1. Finish -> reset_game -> abandoned in lobby
+        c_lobby = finish_great_minds("hl1", "pl1", "pl2")
+        app_mod.handle_action({"type": "reset_game", "clientId": "hl1", "code": c_lobby})
+        for pid in ("pl1", "pl2", "hl1"):
+            app_mod.handle_action({"type": "leave_room", "clientId": pid, "code": c_lobby})
+
+        # 2. Finish -> start_game directly from FINISHED -> goes idle in round 1
+        c_r1 = finish_great_minds("hr1", "pr1", "pr2")
+        app_mod.handle_action({"type": "start_game", "clientId": "hr1", "code": c_r1})
+        with app_mod.state_lock:
+            app_mod.rooms[c_r1]["updatedAt"] = int(time.time() * 1000) - (40 * 60 * 1000)
+        app_mod.cleanup_idle_rooms()
+
+        # 3. Finish -> reset_game -> plays 2 rounds -> abandoned in midGame
+        c_mid = finish_great_minds("hm1", "pm1", "pm2")
+        app_mod.handle_action({"type": "reset_game", "clientId": "hm1", "code": c_mid})
+        app_mod.handle_action({"type": "update_settings", "clientId": "hm1", "code": c_mid, "targetScore": 25})
+        app_mod.handle_action({"type": "start_game", "clientId": "hm1", "code": c_mid})
+        app_mod.handle_action({"type": "submit_answer", "clientId": "pm1", "code": c_mid, "answer": "ONE"})
+        app_mod.handle_action({"type": "submit_answer", "clientId": "pm2", "code": c_mid, "answer": "TWO"})
+        app_mod.handle_action({"type": "lock_scores", "clientId": "hm1", "code": c_mid})
+        app_mod.handle_action({"type": "next_round", "clientId": "hm1", "code": c_mid})
+        for pid in ("pm1", "pm2", "hm1"):
+            app_mod.handle_action({"type": "leave_room", "clientId": pid, "code": c_mid})
+
+        # 4. Finish -> reset_game -> replay also finishes -> stays finished without double-counting completedGames
+        c_fin = finish_great_minds("hf1", "pf1", "pf2")
+        app_mod.handle_action({"type": "reset_game", "clientId": "hf1", "code": c_fin})
+        app_mod.handle_action({"type": "start_game", "clientId": "hf1", "code": c_fin})
+        for round_idx in range(3):
+            if round_idx > 0:
+                app_mod.handle_action({"type": "next_round", "clientId": "hf1", "code": c_fin})
+            app_mod.handle_action({"type": "submit_answer", "clientId": "pf1", "code": c_fin, "answer": "CHAI"})
+            app_mod.handle_action({"type": "submit_answer", "clientId": "pf2", "code": c_fin, "answer": "CHAI"})
+            app_mod.handle_action({"type": "lock_scores", "clientId": "hf1", "code": c_fin})
+        with app_mod.state_lock:
+            self.assertEqual(app_mod.rooms[c_fin]["phase"], Phases.FINISHED)
+        for pid in ("pf1", "pf2", "hf1"):
+            app_mod.handle_action({"type": "leave_room", "clientId": pid, "code": c_fin})
+
+        gm = next(
+            r for r in self.test_store.get_growth_analytics(days=30)["gameFunnel7d"] if r["gameId"] == "great-minds"
+        )
+        self.assertEqual(gm["roomsCreated"], 4)
+        self.assertEqual(gm["activatedRooms"], 4)
+        self.assertEqual(gm["completedGames"], 4)
+        self.assertEqual(gm["replays"], 4)
+        self.assertEqual(gm["dropOff"]["total"], 4)
+        self.assertEqual(gm["dropOff"]["lobby"], 1)
+        self.assertEqual(gm["dropOff"]["round1"], 1)
+        self.assertEqual(gm["dropOff"]["midGame"], 1)
+        self.assertEqual(gm["dropOff"]["finished"], 1)
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_admin_frontend_renders_funnel_party_size_dropoff_switches_and_preserves_state(self):
         js = Path(app_mod.__file__).parent.parent / "public" / "admin.js"
@@ -769,37 +1107,60 @@ class TestGameFunnelAnalytics(unittest.TestCase):
             async function run(empty) {
               const container = {};
               const listeners = {};
-              const fakeEls = (selector) => {
-                if (selector === "[data-game-funnel-range]") {
-                  return [
-                    { dataset: { gameFunnelRange: "7" }, addEventListener: (_, fn) => { listeners.range7 = fn; } },
-                    { dataset: { gameFunnelRange: "30" }, addEventListener: (_, fn) => { listeners.range30 = fn; } },
-                  ];
-                }
-                if (selector === "[data-party-daily]") {
-                  const el = { open: false, addEventListener: (_, fn) => { listeners.toggleDaily = () => { el.open = true; fn(); }; } };
-                  return [el];
-                }
-                if (selector === "[data-gf-sort]") {
-                  const th = {
-                    dataset: { gfSort: "activation" },
-                    addEventListener: (ev, fn) => {
-                      if (ev === "keydown") listeners.sortKeydown = fn;
-                    },
-                  };
-                  return [th];
-                }
-                return [];
+              const focusCalls = [];
+              let intervalFn = null;
+              const doc = {
+                activeElement: null,
+                getElementById: (id) => (id === "admin-analytics-root" ? container : null),
+                querySelector: (selector) => ({
+                  selector,
+                  focus: (opts) => {
+                    focusCalls.push({ selector, opts });
+                  },
+                }),
+                querySelectorAll: (selector) => {
+                  if (selector === "[data-game-funnel-range]") {
+                    return [
+                      { dataset: { gameFunnelRange: "7" }, addEventListener: (_, fn) => { listeners.range7 = fn; } },
+                      { dataset: { gameFunnelRange: "30" }, addEventListener: (_, fn) => { listeners.range30 = fn; } },
+                    ];
+                  }
+                  if (selector === "[data-party-daily]") {
+                    const el = { open: false, addEventListener: (_, fn) => { listeners.toggleDaily = () => { el.open = true; fn(); }; } };
+                    return [el];
+                  }
+                  if (selector === "[data-gf-sort]") {
+                    const th = {
+                      dataset: { gfSort: "activation" },
+                      matches: (sel) => sel === "[data-gf-sort]",
+                      addEventListener: (ev, fn) => {
+                        if (ev === "keydown") listeners.sortKeydown = fn;
+                        if (ev === "click") listeners.sortClick = fn;
+                      },
+                    };
+                    listeners.gfSortEl = th;
+                    return [th];
+                  }
+                  if (selector === "[data-sort]") {
+                    const th = {
+                      dataset: { sort: "plays" },
+                      matches: (sel) => sel === "[data-sort]",
+                      addEventListener: (ev, fn) => {
+                        if (ev === "click") listeners.rankingSortClick = fn;
+                      },
+                    };
+                    listeners.rankingSortEl = th;
+                    return [th];
+                  }
+                  return [];
+                },
+                visibilityState: "visible",
               };
               const context = vm.createContext({
                 window: { location: { hash: "", search: "", pathname: "/admin" } },
                 URLSearchParams,
-                document: {
-                  getElementById: (id) => (id === "admin-analytics-root" ? container : null),
-                  querySelectorAll: fakeEls,
-                  visibilityState: "visible",
-                },
-                setInterval: () => 1,
+                document: doc,
+                setInterval: (fn) => { intervalFn = fn; return 1; },
                 clearInterval: () => {},
                 fetch: async (url) => response(url === "/api/analytics/config" ? { authenticated: true, user: { email: "admin@test" } } : makeOverview(empty)),
               });
@@ -807,7 +1168,17 @@ class TestGameFunnelAnalytics(unittest.TestCase):
               context.window.ChaiAdmin.setActiveTab("analytics", { silent: true });
               context.window.ChaiAdmin.mountFullView();
               for (let i = 0; i < 6; i++) await new Promise(setImmediate);
-              return { html: container.innerHTML, listeners, getHtml: () => container.innerHTML };
+              return {
+                html: container.innerHTML,
+                listeners,
+                doc,
+                focusCalls,
+                triggerAutoRefresh: async () => {
+                  intervalFn();
+                  for (let i = 0; i < 6; i++) await new Promise(setImmediate);
+                },
+                getHtml: () => container.innerHTML,
+              };
             }
 
             (async () => {
@@ -835,11 +1206,27 @@ class TestGameFunnelAnalytics(unittest.TestCase):
               assert.ok(!popRes.html.includes("NaN"));
               assert.ok(!popRes.html.includes("Infinity"));
 
-              // Toggle Daily breakdown open, sort via keyboard Enter, & switch to 7d -> verify all persist across repaint
+              // Toggle Daily breakdown open, sort via keyboard Enter with focus on sortable header, & switch to 7d
               assert.ok(popRes.html.includes('aria-pressed="true">30d</button>'));
               assert.ok(popRes.html.includes('data-gf-sort="rooms" tabindex="0" aria-sort="descending"'));
               popRes.listeners.toggleDaily();
+              popRes.doc.activeElement = popRes.listeners.gfSortEl;
               popRes.listeners.sortKeydown({ key: "Enter", preventDefault: () => {} });
+              assert.equal(popRes.focusCalls.at(-1)?.selector, '[data-gf-sort="activation"]');
+              assert.equal(popRes.focusCalls.at(-1)?.opts?.preventScroll, true);
+
+              // Auto-refresh redraw while focused on sortable header also preserves keyboard focus
+              const beforeRefresh = popRes.focusCalls.length;
+              await popRes.triggerAutoRefresh();
+              assert.equal(popRes.focusCalls.length, beforeRefresh + 1);
+              assert.equal(popRes.focusCalls.at(-1)?.selector, '[data-gf-sort="activation"]');
+
+              // Ranking table sortable header focus is also preserved on click redraw
+              popRes.doc.activeElement = popRes.listeners.rankingSortEl;
+              popRes.listeners.rankingSortClick();
+              assert.equal(popRes.focusCalls.at(-1)?.selector, '[data-sort="plays"]');
+
+              popRes.doc.activeElement = null;
               popRes.listeners.range7();
               const afterToggle = popRes.getHtml();
               assert.ok(afterToggle.includes("last 7 days, UTC"));

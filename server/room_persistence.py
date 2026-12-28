@@ -15,7 +15,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 DATA_DIR = Path(os.environ.get("ARCADE_DATA_DIR") or (Path(__file__).resolve().parent.parent / "data"))
 ROOMS_DIR = DATA_DIR / "rooms"
@@ -120,6 +120,29 @@ class RoomSnapshotStore:
             self._dirty.discard(c)
             self._deleted.discard(c)
 
+    def claim_expired_file(self, code: str, expected_mtime_ns: Optional[int] = None) -> bool:
+        """Atomically remove an expired snapshot file once so racing callers cannot double-count it."""
+        c = self._clean_code(code)
+        if not c:
+            return False
+        path = self._path_for(c)
+        with self._lock:
+            if expected_mtime_ns is not None:
+                try:
+                    if path.stat().st_mtime_ns != expected_mtime_ns:
+                        return False
+                except OSError:
+                    return False
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                return False
+            except OSError:
+                return False
+            self._dirty.discard(c)
+            self._deleted.discard(c)
+            return True
+
     def load_room(self, code: str, now_ms: Optional[int] = None, on_expired=None) -> Optional[Dict]:
         """Load a live room snapshot if present and not expired (> ROOM_TTL_MS)."""
         c = self._clean_code(code)
@@ -129,6 +152,7 @@ class RoomSnapshotStore:
         if not path.is_file():
             return None
         try:
+            mtime_ns = path.stat().st_mtime_ns
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
@@ -138,12 +162,8 @@ class RoomSnapshotStore:
         now = int(time.time() * 1000) if now_ms is None else now_ms
         updated_at = int(room.get("updatedAt") or room.get("createdAt") or 0)
         if updated_at and (now - updated_at) > ROOM_TTL_MS:
-            if callable(on_expired):
-                try:
-                    on_expired(room)
-                except Exception:
-                    pass
-            self.delete_room(c)
+            if self.claim_expired_file(c, expected_mtime_ns=mtime_ns) and callable(on_expired):
+                on_expired(room)
             return None
         return room
 
@@ -166,6 +186,34 @@ class RoomSnapshotStore:
                     saved += 1
         return saved
 
+    def find_expired_files(
+        self,
+        now_ms: Optional[int] = None,
+        skip_codes=None,
+    ) -> List[Tuple[str, Dict, int]]:
+        """Scan snapshot files on disk without mutating or holding external locks."""
+        if not self.rooms_dir.is_dir():
+            return []
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        skip = {self._clean_code(c) for c in (skip_codes or ()) if c}
+        expired: List[Tuple[str, Dict, int]] = []
+        try:
+            for p in self.rooms_dir.glob("*.json"):
+                code = self._clean_code(p.stem)
+                if not code or code in skip:
+                    continue
+                try:
+                    mtime_ns = p.stat().st_mtime_ns
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    updated_at = int(raw.get("updatedAt") or raw.get("createdAt") or 0)
+                    if updated_at and (now - updated_at) > ROOM_TTL_MS:
+                        expired.append((code, raw, mtime_ns))
+                except (OSError, ValueError):
+                    pass
+        except OSError:
+            pass
+        return expired
+
     def cleanup_expired_files(
         self,
         now_ms: Optional[int] = None,
@@ -173,30 +221,13 @@ class RoomSnapshotStore:
         skip_codes=None,
     ) -> int:
         """Delete stale snapshot files older than ROOM_TTL_MS."""
-        if not self.rooms_dir.is_dir():
-            return 0
-        now = int(time.time() * 1000) if now_ms is None else now_ms
-        skip = {self._clean_code(c) for c in (skip_codes or ()) if c}
+        candidates = self.find_expired_files(now_ms=now_ms, skip_codes=skip_codes)
         removed = 0
-        try:
-            for p in self.rooms_dir.glob("*.json"):
-                if self._clean_code(p.stem) in skip:
-                    continue
-                try:
-                    raw = json.loads(p.read_text(encoding="utf-8"))
-                    updated_at = int(raw.get("updatedAt") or raw.get("createdAt") or 0)
-                    if updated_at and (now - updated_at) > ROOM_TTL_MS:
-                        if callable(on_expired):
-                            try:
-                                on_expired(raw)
-                            except Exception:
-                                pass
-                        p.unlink(missing_ok=True)
-                        removed += 1
-                except (OSError, ValueError):
-                    pass
-        except OSError:
-            pass
+        for code, raw, mtime_ns in candidates:
+            if self.claim_expired_file(code, expected_mtime_ns=mtime_ns):
+                removed += 1
+                if callable(on_expired):
+                    on_expired(raw)
         return removed
 
 

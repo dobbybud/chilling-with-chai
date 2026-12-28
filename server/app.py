@@ -626,9 +626,9 @@ def _parse_utc_day(day_str: str) -> Optional[date]:
         return None
 
 
-def _init_game_session_analytics(room: Dict, today: Optional[date] = None) -> None:
-    day_str = (today or datetime.now(timezone.utc).date()).isoformat()
-    room["_gameSessionDay"] = day_str
+def _init_game_session_analytics(room: Dict, today: Optional[date] = None) -> date:
+    day_obj = today or datetime.now(timezone.utc).date()
+    room["_gameSessionDay"] = day_obj.isoformat()
     room["_gameFunnelActivated"] = False
     room["_gameFunnelCompleted"] = False
     room["_gameFunnelReplayed"] = False
@@ -638,16 +638,16 @@ def _init_game_session_analytics(room: Dict, today: Optional[date] = None) -> No
     room["_gameActivatedPlayerCount"] = 0
     room["_gameActivatedDay"] = ""
     room["_gameSessionRounds"] = 0
-    room["_gameEverCompleted"] = False
+    return day_obj
 
 
 def _classify_room_dropoff_phase(room: Dict) -> str:
-    if room.get("phase") == Phases.FINISHED or room.get("_gameEverCompleted") or room.get("_gameFunnelCompleted"):
+    if room.get("phase") == Phases.FINISHED:
         return "finished"
-    max_round = max(int(room.get("round") or 0), int(room.get("_gameSessionRounds") or 0))
-    if max_round <= 0:
+    current_round = int(room.get("round") or 0)
+    if current_round <= 0:
         return "lobby"
-    if room.get("template") == "codenames" and max_round == 1:
+    if room.get("template") == "codenames" and current_round == 1:
         cn = room.get("codenames") or {}
         clue_turns = sum(
             1
@@ -656,9 +656,22 @@ def _classify_room_dropoff_phase(room: Dict) -> str:
         )
         if clue_turns >= 2:
             return "midGame"
-    if max_round == 1:
+    if current_round == 1:
         return "round1"
     return "midGame"
+
+
+def _clear_room_dropoff(room: Dict) -> None:
+    if not room.get("_gameDropOffRecorded"):
+        return
+    gid = str(room.get("gameId") or "").strip()
+    prev_phase = str(room.get("_gameDropOffPhase") or "")
+    target_day = _parse_utc_day(str(room.get("_gameDropOffDay") or room.get("_gameSessionDay") or ""))
+    if _counts_toward_analytics(room) and gid and prev_phase:
+        store.record_room_dropoff(gid, "", prev_phase=prev_phase, today=target_day)
+    room["_gameDropOffRecorded"] = False
+    room["_gameDropOffPhase"] = ""
+    room["_gameDropOffDay"] = ""
 
 
 def _maybe_record_room_dropoff(room: Dict, *, today: Optional[date] = None) -> bool:
@@ -667,16 +680,19 @@ def _maybe_record_room_dropoff(room: Dict, *, today: Optional[date] = None) -> b
     gid = str(room.get("gameId") or "").strip()
     if not gid:
         return False
+    session_day = _parse_utc_day(str(room.get("_gameSessionDay") or ""))
+    if session_day is None and today is None:
+        return False
     phase = _classify_room_dropoff_phase(room)
     prev_phase = str(room.get("_gameDropOffPhase") or "")
     if room.get("_gameDropOffRecorded"):
         if prev_phase == phase:
             return False
-        target_day = _parse_utc_day(str(room.get("_gameDropOffDay") or "")) or today
+        target_day = _parse_utc_day(str(room.get("_gameDropOffDay") or "")) or session_day or today
         store.record_room_dropoff(gid, phase, prev_phase=prev_phase, today=target_day)
         room["_gameDropOffPhase"] = phase
         return True
-    day_obj = _parse_utc_day(str(room.get("_gameSessionDay") or "")) or today
+    day_obj = session_day or today
     day_str = (day_obj or datetime.now(timezone.utc).date()).isoformat()
     if store.record_room_dropoff(gid, phase, today=day_obj):
         room["_gameDropOffRecorded"] = True
@@ -690,11 +706,11 @@ def _maybe_record_game_replay(room: Dict) -> None:
     if not _counts_toward_analytics(room):
         return
     gid = str(room.get("gameId") or "").strip()
-    if not gid or room.get("_gameFunnelReplayed"):
+    session_day = _parse_utc_day(str(room.get("_gameSessionDay") or ""))
+    if not gid or session_day is None or room.get("_gameFunnelReplayed"):
         return
     if room.get("_gameFunnelCompleted"):
         room["_gameFunnelReplayed"] = True
-        session_day = _parse_utc_day(str(room.get("_gameSessionDay") or ""))
         store.record_game_funnel_delta(gid, replays=1, today=session_day)
 
 
@@ -735,14 +751,13 @@ def _maybe_record_room_activated(room: Dict) -> None:
                     real_players, prev_bucket=prev_bucket, today=act_day
                 )
 
-        if not gid:
+        session_day = _parse_utc_day(str(room.get("_gameSessionDay") or ""))
+        if not gid or session_day is None:
             return
         if not room.get("_gameFunnelActivated"):
             if real_players >= 2 and in_play:
-                session_day = _parse_utc_day(str(room.get("_gameSessionDay") or ""))
-                today_day = session_day or datetime.now(timezone.utc).date()
                 room["_gameFunnelActivated"] = True
-                room["_gameActivatedDay"] = today_day.isoformat()
+                room["_gameActivatedDay"] = session_day.isoformat()
                 room["_gameActivatedPlayerCount"] = real_players
                 rounds_so_far = max(1, int(room.get("_gameSessionRounds") or int(room.get("round") or 1)))
                 store.record_game_funnel_delta(
@@ -750,14 +765,14 @@ def _maybe_record_room_activated(room: Dict) -> None:
                     activated_rooms=1,
                     rounds_played=rounds_so_far,
                     activated_players=real_players,
-                    today=today_day,
+                    today=session_day,
                 )
         else:
             prev_game_peak = int(room.get("_gameActivatedPlayerCount") or 0)
             if real_players > prev_game_peak:
                 delta = real_players - prev_game_peak
                 room["_gameActivatedPlayerCount"] = real_players
-                act_day = _parse_utc_day(str(room.get("_gameActivatedDay") or room.get("_gameSessionDay") or ""))
+                act_day = _parse_utc_day(str(room.get("_gameActivatedDay") or "")) or session_day
                 store.record_game_funnel_delta(gid, activated_players=delta, today=act_day)
 
 
@@ -767,6 +782,7 @@ def _maybe_record_game_completed(room: Dict) -> None:
     if room.get("phase") != Phases.FINISHED:
         return
     gid = str(room.get("gameId") or "").strip()
+    session_day = _parse_utc_day(str(room.get("_gameSessionDay") or ""))
     with store.batch_save():
         if not room.get("_funnelCompleted"):
             room["_funnelCompleted"] = True
@@ -775,11 +791,9 @@ def _maybe_record_game_completed(room: Dict) -> None:
                 attribution=room.get("attribution"),
                 game_id=gid,
             )
-        if gid and not room.get("_gameFunnelCompleted"):
-            room["_gameEverCompleted"] = True
+        if gid and session_day is not None and not room.get("_gameFunnelCompleted"):
             if room.get("_gameFunnelActivated"):
                 room["_gameFunnelCompleted"] = True
-                session_day = _parse_utc_day(str(room.get("_gameSessionDay") or ""))
                 store.record_game_funnel_delta(gid, completed_games=1, today=session_day)
         _maybe_record_room_dropoff(room)
 
@@ -948,12 +962,20 @@ def cleanup_idle_rooms(now_ms: Optional[int] = None) -> int:
         active_codes = set(rooms.keys())
     for code in evicted_codes:
         room_snapshots.delete_room(code)
-    with store.batch_save():
-        room_snapshots.cleanup_expired_files(
-            now_ms=now,
-            on_expired=_maybe_record_room_dropoff,
-            skip_codes=active_codes,
-        )
+    # Read snapshot files on disk outside both state_lock and store.lock.
+    expired_candidates = room_snapshots.find_expired_files(now_ms=now, skip_codes=active_codes)
+    if expired_candidates:
+        with state_lock:
+            claimed_expired: List[Dict] = []
+            for code, raw, mtime_ns in expired_candidates:
+                if code in rooms:
+                    continue
+                if room_snapshots.claim_expired_file(code, expected_mtime_ns=mtime_ns):
+                    claimed_expired.append(raw)
+            if claimed_expired:
+                with store.batch_save():
+                    for raw in claimed_expired:
+                        _maybe_record_room_dropoff(raw)
     return evicted
 
 
@@ -985,8 +1007,8 @@ def background_ticker() -> None:
         if run_cleanup:
             try:
                 cleanup_idle_rooms(now_ms=now_ms)
-            except Exception:
-                pass
+            except OSError as exc:
+                print(f"[cleanup] idle room cleanup failed: {exc}", file=sys.stderr, flush=True)
 
         if snapshot_copy is not None:
             try:
@@ -1036,7 +1058,7 @@ def handle_action(
             room["_funnelActivatedDay"] = ""
             room["_partySizePeak"] = 0
             room["_partySizeBucket"] = ""
-            _init_game_session_analytics(room)
+            session_day = _init_game_session_analytics(room)
             rooms[new_code] = room
             joined_host = bool(data.get("joinAsPlayer") and data.get("name"))
             if _counts_toward_analytics(room):
@@ -1045,7 +1067,7 @@ def handle_action(
                     if game_record:
                         store.record_game_activity(game_id, rooms=1, players=1 if joined_host else 0)
                     if actual_game_id:
-                        store.record_game_funnel_delta(actual_game_id, rooms_created=1)
+                        store.record_game_funnel_delta(actual_game_id, rooms_created=1, today=session_day)
                     store.record_funnel_event(
                         "room_created",
                         attribution=room["attribution"],
@@ -1283,13 +1305,15 @@ def handle_action(
                 if problem:
                     return 400, {"type": "error", "message": problem}
             if action_type == "start_game" and room["phase"] != Phases.LOBBY:
-                if _counts_toward_analytics(room) and (room.get("_funnelCompleted") or int(room.get("round") or 0) >= 1):
-                    store.record_funnel_event(
-                        "replay",
-                        attribution=room.get("attribution"),
-                        game_id=str(room.get("gameId") or ""),
-                    )
-                _maybe_record_game_replay(room)
+                with store.batch_save():
+                    if _counts_toward_analytics(room) and (room.get("_funnelCompleted") or int(room.get("round") or 0) >= 1):
+                        store.record_funnel_event(
+                            "replay",
+                            attribution=room.get("attribution"),
+                            game_id=str(room.get("gameId") or ""),
+                        )
+                    _maybe_record_game_replay(room)
+                    _clear_room_dropoff(room)
                 room["_funnelCompleted"] = False
                 reset_game(room)
             start_round(room)
@@ -1299,7 +1323,8 @@ def handle_action(
                     store.record_game_activity(room["gameId"], rounds=1)
                     if room.get("_gameFunnelActivated"):
                         act_day = _parse_utc_day(str(room.get("_gameActivatedDay") or room.get("_gameSessionDay") or ""))
-                        store.record_game_funnel_delta(room["gameId"], rounds_played=1, today=act_day)
+                        if act_day is not None:
+                            store.record_game_funnel_delta(room["gameId"], rounds_played=1, today=act_day)
                 _maybe_record_room_activated(room)
             auto_play_bots_for_phase(room)
             broadcast_room(room, event="round_started")
@@ -1626,6 +1651,7 @@ def handle_action(
                         game_id=str(room.get("gameId") or ""),
                     )
                 _maybe_record_game_replay(room)
+                _clear_room_dropoff(room)
             room["_funnelCompleted"] = False
             reset_game(room)
             broadcast_room(room, event="game_reset")
@@ -1661,9 +1687,13 @@ def handle_action(
                     )
                 room["_funnelCompleted"] = False
                 switch_room_game(room, game_config)
-                _init_game_session_analytics(room)
+                session_day = _init_game_session_analytics(room)
                 if _counts_toward_analytics(room):
-                    store.record_game_funnel_delta(game_id, rooms_created=1)
+                    store.record_game_funnel_delta(
+                        str(room.get("gameId") or game_id).strip(),
+                        rooms_created=1,
+                        today=session_day,
+                    )
             room_snapshots.mark_dirty(room.get("code") or code)
             broadcast_room(
                 room,
