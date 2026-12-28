@@ -75,13 +75,88 @@ function trackGrowthEvent(event, extra = {}) {
   } catch {}
 }
 
+const DAILY_ORIGIN_KEY = "chai_from_daily_v1";
+const COARSE_OCCASION_PATHS = new Set([
+  "/holiday-party-games",
+  "/family-game-night",
+  "/indian-family-party-games",
+  "/sankranti-games",
+]);
+const COARSE_SITE_PATHS = {
+  "/feedback": "/feedback",
+  "/report": "/feedback",
+  "/bugs": "/feedback",
+  "/ideas": "/feedback",
+  "/privacy": "/privacy",
+  "/about": "/about",
+  "/how-to-play": "/how-to-play",
+};
+
+function getClientContext(viewModeOverride = "") {
+  let landingPath = "/";
+  let language = "";
+  let timeZone = "";
+  let viewMode = String(viewModeOverride || "").trim().toLowerCase();
+  try {
+    const rawPath = String(window.location?.pathname || "/").split("?")[0].split("#")[0] || "/";
+    const cleanPath = rawPath.replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase() || "/";
+    if (cleanPath === "/") {
+      landingPath = "/";
+    } else if (cleanPath === "/daily" || cleanPath.startsWith("/daily/")) {
+      landingPath = "/daily";
+    } else if (
+      cleanPath === "/play" ||
+      cleanPath.startsWith("/play/") ||
+      cleanPath === "/room" ||
+      cleanPath.startsWith("/room/") ||
+      cleanPath === "/join" ||
+      cleanPath.startsWith("/join/") ||
+      cleanPath === "/tv" ||
+      cleanPath === "/host"
+    ) {
+      landingPath = "/play";
+    } else if (cleanPath.startsWith("/game/") || cleanPath.startsWith("/games/")) {
+      const slug = cleanPath.split("/")[2] || "";
+      landingPath = slug ? `/game/${slug}` : "/";
+    } else if (COARSE_OCCASION_PATHS.has(cleanPath)) {
+      landingPath = cleanPath;
+    } else if (COARSE_SITE_PATHS[cleanPath]) {
+      landingPath = COARSE_SITE_PATHS[cleanPath];
+    } else {
+      landingPath = "Other";
+    }
+    if (!viewMode && (cleanPath === "/tv" || cleanPath === "/host")) {
+      viewMode = "tv";
+    }
+  } catch {}
+  try {
+    language = String(window.navigator?.language || "").trim().slice(0, 32);
+  } catch {}
+  try {
+    timeZone = String(Intl?.DateTimeFormat?.().resolvedOptions?.().timeZone || "").trim().slice(0, 64);
+  } catch {}
+  return { landingPath, language, timeZone, viewMode };
+}
+
+function consumeDailyOrigin() {
+  try {
+    if (sessionStorage.getItem(DAILY_ORIGIN_KEY) === "1") {
+      sessionStorage.removeItem(DAILY_ORIGIN_KEY);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 function trackSessionVisit(gameId = "") {
   captureFirstTouchAttribution();
   try {
     if (sessionStorage.getItem(VISIT_TRACKED_KEY)) return;
     sessionStorage.setItem(VISIT_TRACKED_KEY, "1");
-    trackGrowthEvent("visit", { gameId, visitorId: getVisitorId() });
+    trackGrowthEvent("visit", { gameId, visitorId: getVisitorId(), ...getClientContext() });
   } catch {}
 }
 
 window.ChaiTrackEvent = trackGrowthEvent;
+window.ChaiClientContext = getClientContext;
+window.ChaiConsumeDailyOrigin = consumeDailyOrigin;

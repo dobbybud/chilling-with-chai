@@ -500,7 +500,8 @@ function bindArcadeEvents() {
       submitBtn.disabled = true;
       submitBtn.textContent = "Joining…";
     }
-    const data = await sendAction({ type: "join_room", code, name, attribution: getAttribution() });
+    const ctx = typeof getClientContext === "function" ? getClientContext() : {};
+    const data = await sendAction({ type: "join_room", code, name, attribution: getAttribution(), ...ctx });
     if (data && data.code) {
       clearPendingJoin();
       state.roomCode = data.code;
@@ -538,7 +539,9 @@ function bindArcadeEvents() {
         render();
         return;
       }
-      const data = await sendAction({ type: "create_room", gameId, attribution: getAttribution() });
+      const ctx = typeof getClientContext === "function" ? getClientContext() : {};
+      const fromDaily = typeof consumeDailyOrigin === "function" ? consumeDailyOrigin() : false;
+      const data = await sendAction({ type: "create_room", gameId, attribution: getAttribution(), fromDaily, ...ctx });
       if (data && data.code) {
         state.roomCode = data.code;
         state.role = "host";
