@@ -54,12 +54,17 @@ function getAttribution() {
   return captureFirstTouchAttribution();
 }
 
+// WebDriver also covers headed browser tests with an ordinary User-Agent.
+function analyticsRequestHeaders() {
+  return window.navigator?.webdriver === true ? { "X-Chai-Automation": "1" } : {};
+}
+
 function trackGrowthEvent(event, extra = {}) {
   if (!event) return;
   try {
     fetch("/api/track", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...analyticsRequestHeaders() },
       body: JSON.stringify({
         event,
         attribution: getAttribution(),
