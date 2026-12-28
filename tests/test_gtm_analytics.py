@@ -219,6 +219,41 @@ class TestGtmAnalytics(unittest.TestCase):
                 app_mod.rooms.pop(code2, None)
 
 
+    def test_automation_requests_leave_analytics_unchanged(self):
+        before = self.store_path.read_bytes()
+        requests = (
+            ("/api/track", {"event": "visit", "visitorId": "visitor", "utmSource": "test"}),
+            ("/api/analytics/event", {"event": "share_click"}),
+            ("/api/arcade/track-play", {"gameId": "great-minds"}),
+            ("/api/action", {
+                "type": "create_room", "gameId": "great-minds",
+                "clientId": "host", "joinAsPlayer": True, "name": "Host",
+            }),
+        )
+        for automated, headers in (
+            (True, {"X-Chai-Automation": "1"}),
+            (True, {"User-Agent": "Mozilla/5.0 HeadlessChrome/140.0.0.0 Safari/537.36"}),
+            (True, {"User-Agent": "ChillingWithChai-GameplayValidator/2.0"}),
+            (False, {"User-Agent": "Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36"}),
+        ):
+            with self.subTest(headers=headers):
+                for path, body in requests:
+                    status, raw, _ = self._invoke("POST", path, body=body, headers=headers)
+                    self.assertEqual(status, 200, raw)
+                    if path == "/api/action":
+                        code = json.loads(raw)["code"]
+                        self.addCleanup(app_mod.rooms.pop, code, None)
+                if automated:
+                    self.assertEqual(self.store_path.read_bytes(), before)
+
+        overview = app_mod.build_admin_analytics_payload()
+        self.assertEqual(overview["growth"]["today"]["visits"], 1)
+        self.assertEqual(overview["growth"]["today"]["shareClicks"], 1)
+        self.assertEqual(overview["growth"]["today"]["roomsCreated"], 1)
+        self.assertEqual(overview["summary"]["allTimePlays"], 2)
+        game = next(game for game in overview["games"] if game["id"] == "great-minds")
+        self.assertEqual((game["liveRooms"], game["livePlayers"]), (1, 1))
+
     def test_test_room_mark_excludes_only_opted_in_rooms_from_analytics(self):
         snapshots = RoomSnapshotStore(self.store_path.parent / "rooms")
         for test_room in (None, "true", True):
