@@ -15,18 +15,31 @@ function connectSSE(opts = {}) {
   const es = new EventSource(url);
   state.eventSource = es;
   streamHeardAt = Date.now();
+  let handoffConnected = false;
 
   es.onopen = () => {
-    if (state.eventSource === es) connectionBack();
+    if (state.eventSource === es) {
+      if (opts.handoff) handoffConnected = true;
+      connectionBack();
+    }
   };
   es.onerror = () => {
     if (state.eventSource !== es) return;
     connectionLost();
+    // After a deploy handoff succeeds, never let EventSource auto-retry with handoff=1,
+    // or later real reconnects would be misclassified as handoffs.
+    if (opts.handoff && handoffConnected) {
+      es.close();
+      state.eventSource = null;
+      retryResyncLater();
+      return;
+    }
     // The browser retries a dropped stream by itself, but not one the server refused.
     if (es.readyState === EventSource.CLOSED) retryResyncLater();
   };
   es.onmessage = (evt) => {
     if (state.eventSource === es) {
+      if (opts.handoff) handoffConnected = true;
       streamHeardAt = Date.now();
       if (connectionLostAt) connectionBack();
     }

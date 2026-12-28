@@ -539,8 +539,7 @@ function bindArcadeEvents() {
         render();
         return;
       }
-      const hostViewMode = window.innerWidth >= 1024 ? "tv" : "";
-      const ctx = typeof getClientContext === "function" ? getClientContext(hostViewMode) : {};
+      const ctx = typeof getClientContext === "function" ? getClientContext() : {};
       const fromDaily = typeof consumeDailyOrigin === "function" ? consumeDailyOrigin() : false;
       const data = await sendAction({ type: "create_room", gameId, attribution: getAttribution(), fromDaily, ...ctx });
       if (data && data.code) {

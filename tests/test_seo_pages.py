@@ -226,7 +226,7 @@ class TestSeoLandingPages(unittest.TestCase):
             for (const [, src, code] of landing.matchAll(/<script(?: src="([^"]+)")?>([\s\S]*?)<\/script>/g)) {
               vm.runInContext(src === "/growth.js" ? growth : code, page);
             }
-            const expectedLandingPath = path.startsWith("/games/") ? `/game/${path.split("/")[2]}` : "Other";
+            const expectedLandingPath = path.startsWith("/games/") ? `/game/${path.split("/")[2]}` : path;
             const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
             const clientCtx = { landingPath: expectedLandingPath, language: "", timeZone: expectedTz, viewMode: "" };
             const expected = [[path, "/api/track", { event: "visit", gameId, visitorId: "host", attribution, ...clientCtx }]];
@@ -351,6 +351,7 @@ class TestSeoLandingPages(unittest.TestCase):
             };
             const context = vm.createContext({
               URL, URLSearchParams, sessionStorage, localStorage,
+              innerWidth: 1440,
               location: { pathname: "/daily", search: "", hostname: "chillinwithchai.fun", href: "" },
               document: {
                 body: { dataset: { landingGameId: "starshot" } },
@@ -372,8 +373,13 @@ class TestSeoLandingPages(unittest.TestCase):
             click({ preventDefault: () => {} });
             assert.equal(actions.length, 1);
             assert.equal(actions[0].fromDaily, true);
+            assert.equal(actions[0].viewMode, "", "1440px desktop host must not be forced to tv viewMode");
             assert.equal(sessionStorage.getItem("chai_from_daily_v1"), null, "chai_from_daily_v1 must be cleared on /daily click");
             assert.equal(context.window.ChaiConsumeDailyOrigin(), false);
+            // A second click (or clicking without playing Daily first) must send fromDaily: false
+            click({ preventDefault: () => {} });
+            assert.equal(actions.length, 2);
+            assert.equal(actions[1].fromDaily, false, "clicking on /daily without playing must not set fromDaily");
         """
         result = subprocess.run(
             ["node", "-e", harness],
@@ -383,6 +389,32 @@ class TestSeoLandingPages(unittest.TestCase):
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_privacy_page_accurately_documents_all_insights_and_storage(self):
+        status, headers, raw = self._get("/privacy")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "text/html; charset=utf-8")
+        page = raw.decode("utf-8")
+        for expected in (
+            "What we count",
+            "we do not use analytics cookies or third-party tracking scripts",
+            "Daily Challenge",
+            "landing page",
+            "without room codes or query strings",
+            "UTC day of the week and hour",
+            "iOS, Android, Desktop, or TV / Host Display",
+            "without saving the raw User-Agent",
+            "browser language and broad time-zone region",
+            "never stored per browser",
+            "below 5",
+            "Other",
+            "reconnect counts",
+            "planned server handoffs",
+            "for 30 days",
+            "for 90 days",
+            "db-ip.com",
+        ):
+            self.assertIn(expected.lower(), page.lower(), f"Missing privacy disclosure: {expected!r}")
 
 
 if __name__ == "__main__":

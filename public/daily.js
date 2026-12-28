@@ -71,10 +71,10 @@
         const wasStart = results.length === 0;
         results.push({ stars: result.stars, points: result.points });
         saveResults();
-        try {
-          sessionStorage.setItem("chai_from_daily_v1", "1");
-        } catch {}
         if (wasStart) {
+          try {
+            sessionStorage.setItem("chai_from_daily_v1", "1");
+          } catch {}
           window.ChaiTrackEvent?.("daily_start", { gameId: "starshot" });
         }
         if (results.length === prompts.length) {

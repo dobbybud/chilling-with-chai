@@ -581,6 +581,9 @@ function bindImposterEvents(room) {
 
   const resetBtn = document.getElementById("imp-reset-btn");
   if (resetBtn) {
-    resetBtn.addEventListener("click", () => sendAction({ type: "reset_game" }));
+    resetBtn.addEventListener("click", () => {
+      const ctx = typeof getClientContext === "function" ? getClientContext() : {};
+      sendAction({ type: "reset_game", ...ctx });
+    });
   }
 }

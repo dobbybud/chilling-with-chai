@@ -76,6 +76,21 @@ function trackGrowthEvent(event, extra = {}) {
 }
 
 const DAILY_ORIGIN_KEY = "chai_from_daily_v1";
+const COARSE_OCCASION_PATHS = new Set([
+  "/holiday-party-games",
+  "/family-game-night",
+  "/indian-family-party-games",
+  "/sankranti-games",
+]);
+const COARSE_SITE_PATHS = {
+  "/feedback": "/feedback",
+  "/report": "/feedback",
+  "/bugs": "/feedback",
+  "/ideas": "/feedback",
+  "/privacy": "/privacy",
+  "/about": "/about",
+  "/how-to-play": "/how-to-play",
+};
 
 function getClientContext(viewModeOverride = "") {
   let landingPath = "/";
@@ -84,17 +99,33 @@ function getClientContext(viewModeOverride = "") {
   let viewMode = String(viewModeOverride || "").trim().toLowerCase();
   try {
     const rawPath = String(window.location?.pathname || "/").split("?")[0].split("#")[0] || "/";
-    if (rawPath === "/daily" || rawPath.startsWith("/daily/")) landingPath = "/daily";
-    else if (rawPath === "/play" || rawPath.startsWith("/play/") || rawPath.startsWith("/room/") || rawPath === "/tv" || rawPath === "/host") landingPath = "/play";
-    else if (rawPath.startsWith("/game/") || rawPath.startsWith("/games/")) {
-      const slug = rawPath.split("/")[2] || "";
-      landingPath = slug ? `/game/${slug.toLowerCase()}` : "/";
-    } else if (rawPath === "/") {
+    const cleanPath = rawPath.replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase() || "/";
+    if (cleanPath === "/") {
       landingPath = "/";
+    } else if (cleanPath === "/daily" || cleanPath.startsWith("/daily/")) {
+      landingPath = "/daily";
+    } else if (
+      cleanPath === "/play" ||
+      cleanPath.startsWith("/play/") ||
+      cleanPath === "/room" ||
+      cleanPath.startsWith("/room/") ||
+      cleanPath === "/join" ||
+      cleanPath.startsWith("/join/") ||
+      cleanPath === "/tv" ||
+      cleanPath === "/host"
+    ) {
+      landingPath = "/play";
+    } else if (cleanPath.startsWith("/game/") || cleanPath.startsWith("/games/")) {
+      const slug = cleanPath.split("/")[2] || "";
+      landingPath = slug ? `/game/${slug}` : "/";
+    } else if (COARSE_OCCASION_PATHS.has(cleanPath)) {
+      landingPath = cleanPath;
+    } else if (COARSE_SITE_PATHS[cleanPath]) {
+      landingPath = COARSE_SITE_PATHS[cleanPath];
     } else {
       landingPath = "Other";
     }
-    if (!viewMode && (rawPath === "/tv" || rawPath === "/host")) {
+    if (!viewMode && (cleanPath === "/tv" || cleanPath === "/host")) {
       viewMode = "tv";
     }
   } catch {}

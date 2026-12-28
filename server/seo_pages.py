@@ -949,8 +949,8 @@ _INTERACTION_JS = """(function(){
           themePack:themePack||undefined,
           clientId:info.clientId,
           attribution:window.getAttribution?.(),
-          fromDaily:Boolean(window.ChaiConsumeDailyOrigin?.())||(window.location.pathname.replace(/\\/+$/,"")==="/daily"),
-          ...(window.ChaiClientContext?window.ChaiClientContext(window.innerWidth>=1024?"tv":""):{})
+          fromDaily:Boolean(window.ChaiConsumeDailyOrigin?.()),
+          ...(window.ChaiClientContext?window.ChaiClientContext():{})
         })
       }).then(function(r){
         return r.json().then(function(d){return{ok:r.ok,data:d};});
@@ -1276,10 +1276,19 @@ def render_privacy_page(base_url: Optional[str] = None) -> str:
     base = (base_url or DEFAULT_ORIGIN).strip().rstrip("/")
     body = (
         "<h1>What we count</h1>"
-        "<p>No account is needed. To see how far the games reach, we keep daily totals for 30 days:</p>"
+        "<p>No account is needed, and we do not use analytics cookies or third-party tracking scripts. "
+        "To see how far the games reach and keep rooms reliable, we keep daily totals for 30 days:</p>"
         "<ul>"
-        "<li>visits, rooms and games played;</li>"
-        "<li>how many browsers came, using a random ID stored in your browser;</li>"
+        "<li>visits, rooms, games played, and Daily Challenge starts, completions, and rooms started after playing it;</li>"
+        "<li>which general landing page a visit opened (such as the home page, a game page, /daily, or /play), "
+        "without room codes or query strings;</li>"
+        "<li>the UTC day of the week and hour when rooms start;</li>"
+        "<li>coarse device type (iOS, Android, Desktop, or TV / Host Display), read in memory from your browser's "
+        "User-Agent and display mode without saving the raw User-Agent;</li>"
+        "<li>coarse browser language and broad time-zone region, counted as daily totals once per browser per UTC day "
+        "(never stored per browser); any language or region below 5 in a reporting window is rolled into Other;</li>"
+        "<li>aggregate live-connection reconnect counts per active room, excluding planned server handoffs;</li>"
+        "<li>how many browsers and hosts came back across days, using a random ID stored in your browser;</li>"
         "<li>the approximate country, region and city, as totals. It is often not exact, "
         "for example on mobile data or a VPN. We do not ask your browser for your location.</li>"
         "</ul>"

@@ -46,69 +46,33 @@ KNOWN_GAME_SLUGS: Set[str] = {
     "bubble-hop",
 }
 
-_BOT_SUBSTRINGS = (
-    "headlesschrome/",
-    "chillingwithchai-gameplayvalidator/",
-    "chillingwithchai-live/",
-    "playwright",
-    "puppeteer",
-    "selenium",
-    "webdriver",
-    "phantomjs",
-    "cypress",
-    "googlebot",
-    "bingbot",
-    "bingpreview",
-    "slurp",
-    "duckduckbot",
-    "baiduspider",
-    "yandex",
-    "applebot",
-    "facebookexternalhit",
-    "facebot",
-    "twitterbot",
-    "linkedinbot",
-    "discordbot",
-    "slackbot",
-    "telegrambot",
-    "whatsapp/",
-    "semrushbot",
-    "ahrefsbot",
-    "mj12bot",
-    "petalbot",
-    "bytespider",
-    "gptbot",
-    "chatgpt-user",
-    "oai-searchbot",
-    "claudebot",
-    "anthropic-ai",
-    "ccbot",
-    "curl/",
-    "wget/",
-    "python-urllib",
-    "python-requests",
-    "python-httpx",
-    "httpx/",
-    "aiohttp/",
-    "go-http-client",
-    "node-fetch",
-    "undici",
-    "postmanruntime",
-    "insomnia/",
-    "uptimerobot",
-    "pingdom",
-    "statuscake",
-    "datadog",
-    "kube-probe",
-    "googlehc",
-    "healthcheck",
-    "chrome-lighthouse",
-    "lighthouse",
-    "pagespeed",
-    "gtmetrix",
-)
+KNOWN_OCCASION_PATHS = frozenset({
+    "/holiday-party-games",
+    "/family-game-night",
+    "/indian-family-party-games",
+    "/sankranti-games",
+})
 
-_BOT_TOKEN_RE = re.compile(r"(?:^|[\s/(;])(?:[a-z0-9._-]*bot|spider|crawler)(?:$|[\s/);_])")
+KNOWN_SITE_PATHS: Dict[str, str] = {
+    "/feedback": "/feedback",
+    "/report": "/feedback",
+    "/bugs": "/feedback",
+    "/ideas": "/feedback",
+    "/privacy": "/privacy",
+    "/about": "/about",
+    "/how-to-play": "/how-to-play",
+}
+
+# Single robot / automation User-Agent test shared across the whole app.
+# Specifically avoids matching Cubot Android phones (e.g. "CUBOT P80") via (?<!cu)bot\b.
+AUTOMATED_AGENT_PATTERN = (
+    r"^$|(?<!cu)bot\b|crawl|spider|headless|lighthouse|playwright|puppeteer|selenium|webdriver|phantomjs|cypress"
+    r"|chillingwithchai-gameplayvalidator/|chillingwithchai-live/"
+    r"|python-|curl/|wget/|httpx/|aiohttp/|go-http-client|node-fetch|undici|postmanruntime|insomnia/"
+    r"|googlehc|kube-probe|cloud-scheduler|healthcheck|pingdom|statuscake|datadog|pagespeed|gtmetrix"
+    r"|^whatsapp/|facebookexternalhit|bingpreview|slurp|yandex|chatgpt-user|anthropic-ai"
+)
+AUTOMATED_AGENT_RE = re.compile(AUTOMATED_AGENT_PATTERN, re.I)
 
 _TV_VIEW_MODES = frozenset({
     "tv",
@@ -332,13 +296,8 @@ def hash_device_id(raw_id: object) -> str:
 
 
 def is_bot_user_agent(user_agent: object) -> bool:
-    """Return True if a User-Agent belongs to a crawler, monitor, or automation client."""
-    ua = str(user_agent or "").strip().lower()
-    if not ua:
-        return False
-    if any(tok in ua for tok in _BOT_SUBSTRINGS):
-        return True
-    return bool(_BOT_TOKEN_RE.search(ua))
+    """Return True if a User-Agent is missing or belongs to a crawler, monitor, or automation client."""
+    return bool(AUTOMATED_AGENT_RE.search(str(user_agent or "").strip()))
 
 
 def is_bot_or_automated(
@@ -346,7 +305,7 @@ def is_bot_or_automated(
     headers: Optional[Dict] = None,
     body: Optional[Dict] = None,
 ) -> bool:
-    """Identify bots, automated test runners, and preview/test payloads."""
+    """Identify bots, automated test runners, and preview/test payloads using one shared robot check."""
     auto_hdr = _header_get(headers, "X-Chai-Automation").lower()
     if auto_hdr in ("1", "true", "yes"):
         return True
@@ -428,7 +387,7 @@ def normalize_timezone_region(raw_tz: object = "") -> str:
 
 
 def normalize_landing_path(raw_path: object = "", known_slugs: Optional[Iterable[str]] = None) -> str:
-    """Coarse landing path normalizer: /, /game/<slug>, /daily, /play, or Other.
+    """Coarse landing path normalizer: /, /game/<slug>, /daily, /play, occasion/info pages, or Other.
 
     Never preserves query strings, fragments, room codes, or arbitrary segments.
     """
@@ -458,6 +417,8 @@ def normalize_landing_path(raw_path: object = "", known_slugs: Optional[Iterable
         or text.startswith("/play/")
         or text == "/room"
         or text.startswith("/room/")
+        or text == "/join"
+        or text.startswith("/join/")
         or text in ("/tv", "/host")
     ):
         return "/play"
@@ -473,17 +434,19 @@ def normalize_landing_path(raw_path: object = "", known_slugs: Optional[Iterable
         if _SLUG_RE.match(slug) and slug in allowed:
             return f"/game/{slug}"
         return "Other"
+    if text in KNOWN_OCCASION_PATHS:
+        return text
+    if text in KNOWN_SITE_PATHS:
+        return KNOWN_SITE_PATHS[text]
     return "Other"
 
 
 def empty_daily_insights_bucket() -> Dict:
-    """Fresh per-UTC-day insights bucket."""
+    """Fresh per-UTC-day insights bucket (pure daily aggregate counters for language/region)."""
     return {
         "deviceMix": {k: {"visits": 0, "joins": 0} for k in DEVICE_BUCKETS},
         "languages": {},
-        "langDevices": {},
         "tzRegions": {},
-        "tzDevices": {},
         "roomStartHours": {},
         "hosts": [],
         "landingPaths": {},
@@ -496,12 +459,10 @@ def _aggregate_privacy_buckets(
     daily_insights: Dict,
     allowed_days: Set[str],
     counts_field: str,
-    devices_field: str,
     min_devices: int = MIN_COHORT_UNIQUE_DEVICES,
 ) -> Dict:
-    """Aggregate daily counters and roll any named bucket with < min_devices unique devices into Other."""
+    """Sum pure daily counters across allowed_days and roll any named bucket with < min_devices into Other."""
     counts: Dict[str, int] = {}
-    unique_devs: Dict[str, Set[str]] = {}
 
     for day_str in allowed_days:
         bucket = daily_insights.get(day_str)
@@ -513,45 +474,32 @@ def _aggregate_privacy_buckets(
                 k = str(key or "").strip()
                 if not k:
                     continue
-                counts[k] = counts.get(k, 0) + max(0, int(val or 0))
-        raw_devs = bucket.get(devices_field)
-        if isinstance(raw_devs, dict):
-            for dev_hash, key in raw_devs.items():
-                k = str(key or "").strip()
-                dh = str(dev_hash or "").strip()
-                if not k or not dh:
-                    continue
-                unique_devs.setdefault(k, set()).add(dh)
+                c = max(0, int(val or 0))
+                if c > 0:
+                    counts[k] = counts.get(k, 0) + c
 
     other_count = 0
-    other_devs: Set[str] = set()
     kept: List[Dict] = []
 
-    all_keys = set(counts.keys()) | set(unique_devs.keys())
-    for key in all_keys:
-        c = counts.get(key, 0)
-        devs = unique_devs.get(key, set())
-        if key == "Other" or len(devs) < min_devices:
+    for key, c in counts.items():
+        if key == "Other" or c < min_devices:
             other_count += c
-            other_devs |= devs
         else:
             kept.append(
                 {
                     "key": key,
                     "label": key,
-                    "count": max(c, len(devs)),
-                    "uniqueDevices": len(devs),
+                    "count": c,
                 }
             )
 
-    kept.sort(key=lambda item: (-item["uniqueDevices"], -item["count"], item["label"]))
-    if other_count > 0 or other_devs:
+    kept.sort(key=lambda item: (-item["count"], item["label"]))
+    if other_count > 0:
         kept.append(
             {
                 "key": "Other",
                 "label": "Other",
-                "count": max(other_count, len(other_devs)),
-                "uniqueDevices": len(other_devs),
+                "count": other_count,
             }
         )
 
@@ -568,46 +516,30 @@ def _aggregate_privacy_buckets(
 def _aggregate_window(
     daily_insights: Dict,
     daily_devices: Dict,
-    all_day_keys: List[str],
     allowed_days: Set[str],
 ) -> Dict:
-    # Multi-day device & host counts within the retention window (all_day_keys)
+    # Multi-day device & host counts strictly within allowed_days (7d for 7d view, 30d for 30d view)
     device_days: Dict[str, int] = {}
-    for day_str in all_day_keys:
+    for day_str in allowed_days:
         devs = daily_devices.get(day_str)
         if isinstance(devs, dict):
             for dh in devs.keys():
                 device_days[dh] = device_days.get(dh, 0) + 1
 
-    window_devices: Set[str] = set()
-    for day_str in allowed_days:
-        devs = daily_devices.get(day_str)
-        if isinstance(devs, dict):
-            window_devices.update(devs.keys())
-
-    unique_devices = len(window_devices)
-    returning_devices = sum(1 for dh in window_devices if device_days.get(dh, 0) >= 2)
+    unique_devices = len(device_days)
+    returning_devices = sum(1 for cnt in device_days.values() if cnt >= 2)
     new_devices = unique_devices - returning_devices
 
     host_days: Dict[str, int] = {}
-    for day_str in all_day_keys:
+    for day_str in allowed_days:
         bucket = daily_insights.get(day_str)
         hosts = bucket.get("hosts") if isinstance(bucket, dict) else None
         if isinstance(hosts, list):
             for hh in set(str(x) for x in hosts if x):
                 host_days[hh] = host_days.get(hh, 0) + 1
 
-    window_hosts: Set[str] = set()
-    for day_str in allowed_days:
-        bucket = daily_insights.get(day_str)
-        hosts = bucket.get("hosts") if isinstance(bucket, dict) else None
-        if isinstance(hosts, list):
-            for hh in hosts:
-                if hh:
-                    window_hosts.add(str(hh))
-
-    unique_hosts = len(window_hosts)
-    repeat_hosts = sum(1 for hh in window_hosts if host_days.get(hh, 0) >= 2)
+    unique_hosts = len(host_days)
+    repeat_hosts = sum(1 for cnt in host_days.values() if cnt >= 2)
 
     # Device & screen mix
     dev_totals = {k: {"visits": 0, "joins": 0} for k in DEVICE_BUCKETS}
@@ -767,10 +699,10 @@ def _aggregate_window(
             "rows": landing_rows,
         },
         "languages": _aggregate_privacy_buckets(
-            daily_insights, allowed_days, "languages", "langDevices", MIN_COHORT_UNIQUE_DEVICES
+            daily_insights, allowed_days, "languages", MIN_COHORT_UNIQUE_DEVICES
         ),
         "timeZoneRegions": _aggregate_privacy_buckets(
-            daily_insights, allowed_days, "tzRegions", "tzDevices", MIN_COHORT_UNIQUE_DEVICES
+            daily_insights, allowed_days, "tzRegions", MIN_COHORT_UNIQUE_DEVICES
         ),
         "peakPlayHours": {
             "timezone": "UTC",
@@ -802,6 +734,6 @@ def aggregate_insights(
     return {
         "minCohortUniqueDevices": MIN_COHORT_UNIQUE_DEVICES,
         "retentionDays": retention_days,
-        "last7d": _aggregate_window(daily_insights, daily_devices, all_day_keys, last7_set),
-        "last30d": _aggregate_window(daily_insights, daily_devices, all_day_keys, last30_set),
+        "last7d": _aggregate_window(daily_insights, daily_devices, last7_set),
+        "last30d": _aggregate_window(daily_insights, daily_devices, last30_set),
     }

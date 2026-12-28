@@ -836,7 +836,7 @@
                 <div class="admin-daily-step">
                   <span class="admin-daily-step-lbl">Multiplayer Room</span>
                   <strong class="admin-daily-step-val">${fmtNum(dc.toMultiplayer)}</strong>
-                  <span class="admin-muted">${fmtPct(dc.toMultiplayerFromCompletedPct)} of completed</span>
+                  <span class="admin-muted">${fmtPct(dc.toMultiplayerFromStartedPct)} of started</span>
                 </div>
               </div>
             </div>
@@ -848,7 +848,7 @@
             <div class="admin-panel-head">
               <div>
                 <h2>Languages</h2>
-                <p class="admin-panel-sub">Buckets with fewer than 5 unique devices are rolled into Other.</p>
+                <p class="admin-panel-sub">Daily device totals; buckets below 5 are rolled into Other.</p>
               </div>
             </div>
             ${renderPrivacyBucketBars(win.languages, "No language signals recorded in this window yet.")}
@@ -858,7 +858,7 @@
             <div class="admin-panel-head">
               <div>
                 <h2>Time-Zone Regions</h2>
-                <p class="admin-panel-sub">Buckets with fewer than 5 unique devices are rolled into Other.</p>
+                <p class="admin-panel-sub">Daily device totals; buckets below 5 are rolled into Other.</p>
               </div>
             </div>
             ${renderPrivacyBucketBars(win.timeZoneRegions, "No time-zone region signals recorded in this window yet.")}
