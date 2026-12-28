@@ -949,7 +949,7 @@ _INTERACTION_JS = """(function(){
           themePack:themePack||undefined,
           clientId:info.clientId,
           attribution:window.getAttribution?.(),
-          fromDaily:(window.location.pathname.replace(/\/+$/,"")==="/daily")||Boolean(window.ChaiConsumeDailyOrigin?.()),
+          fromDaily:Boolean(window.ChaiConsumeDailyOrigin?.())||(window.location.pathname.replace(/\\/+$/,"")==="/daily"),
           ...(window.ChaiClientContext?window.ChaiClientContext(window.innerWidth>=1024?"tv":""):{})
         })
       }).then(function(r){
