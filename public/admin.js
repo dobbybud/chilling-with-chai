@@ -128,18 +128,26 @@
     stopAutoRefresh();
     if (!adminState.mounted || !adminState.autoRefresh || !adminState.config?.authenticated || adminState.signingOut) return;
     const intervalMs = adminState.activeTab === "releases" ? 60000 : 10000;
-    adminState.refreshTimer = setInterval(() => {
-      if (
-        adminState.mounted &&
-        adminState.config?.authenticated &&
-        !adminState.busyKey &&
-        !document.activeElement?.matches?.("[data-reject-reason]") && // a redraw would interrupt a phone keyboard
-        document.visibilityState !== "hidden"
-      ) {
-        fetchOverview({ silent: true });
-      }
-    }, intervalMs);
+    adminState.refreshTimer = setInterval(refreshIfIdle, intervalMs);
   }
+
+  function refreshIfIdle() {
+    if (
+      adminState.mounted &&
+      adminState.config?.authenticated &&
+      !adminState.signingOut &&
+      !adminState.busyKey &&
+      !document.activeElement?.matches?.("[data-reject-reason]") && // a redraw would interrupt a phone keyboard
+      document.visibilityState !== "hidden"
+    ) {
+      fetchOverview({ silent: true });
+    }
+  }
+
+  // Coming back from another tab (GitHub, Staging) shows the latest state at once, not after the next tick.
+  document.addEventListener?.("visibilitychange", () => {
+    if (adminState.autoRefresh) refreshIfIdle();
+  });
 
   function repaint() {
     if (!adminState.mounted) return;
