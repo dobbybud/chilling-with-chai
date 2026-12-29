@@ -170,6 +170,7 @@ function captureViewState(root) {
 }
 
 function renderView(root) {
+  disconnectHubPreviews();
   if (state.room) {
     const phase = state.room.phase;
     if (state.room.template === "bubble-pop" && phase === "writing") {
