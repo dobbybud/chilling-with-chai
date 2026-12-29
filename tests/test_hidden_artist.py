@@ -3,6 +3,8 @@
 import copy
 import json
 import re
+import shutil
+import subprocess
 import unittest
 
 from server import hidden_artist, store as store_mod
@@ -233,11 +235,88 @@ class TestHiddenArtist(unittest.TestCase):
         switch_room_game(room, copy.deepcopy(GAMES["quick-bluff"]))
         self.assertIsNone(serialize_room_for_client(room, "p0")["hiddenArtist"])
 
-    def test_mobile_touch_action_and_frontend_assets(self):
+    def test_skip_word_rolls_back_mid_round_points(self):
+        room = new_room(players=4, timer=60)
+        artist = room["hiddenArtist"]["artistId"]
+        guessers = [p for p in room["players"] if p["id"] != artist]
+        hidden_artist.pick_word(room, artist, 0)
+        secret = room["hiddenArtist"]["secretWord"]
+        self.assertTrue(submit_answer(room, guessers[0]["id"], secret))
+        self.assertGreater(guessers[0]["score"], 0)
+        artist_player = next(p for p in room["players"] if p["id"] == artist)
+        self.assertGreater(artist_player["score"], 0)
+
+        self.assertTrue(skip_prompt(room))
+        self.assertEqual(room["hiddenArtist"]["step"], hidden_artist.STEP_PICK)
+        self.assertEqual(guessers[0]["score"], 0)
+        self.assertEqual(artist_player["score"], 0)
+        self.assertEqual(room["hiddenArtist"]["roundPoints"], {})
+
+    def test_mobile_touch_action_canvas_fit_and_feed_contrast(self):
         self.assertIn("touch-action: none;", CSS)
         self.assertIn("handleHiddenArtistDrawEvent", JS)
         self.assertTrue((PUBLIC / "hidden-artist.js").is_file())
         self.assertTrue((PUBLIC / "hidden-artist.css").is_file())
+        ha_css = (PUBLIC / "hidden-artist.css").read_text(encoding="utf-8")
+        ha_js = (PUBLIC / "hidden-artist.js").read_text(encoding="utf-8")
+        self.assertIn("calc(44dvh * 4 / 3)", ha_css)
+        self.assertIn("calc(62dvh * 4 / 3)", ha_css)
+        self.assertIn("calc(68dvh * 4 / 3)", ha_css)
+        self.assertNotIn('class="ha-feed-name" style="color:', ha_js)
+        self.assertIn("color: var(--ink);", ha_css)
+
+        if shutil.which("node"):
+            harness = r"""
+                const assert = require("node:assert/strict");
+                const fs = require("node:fs");
+                const vm = require("node:vm");
+                const src = fs.readFileSync("public/hidden-artist.js", "utf8");
+                const sandbox = {
+                  document: { getElementById: () => null, querySelectorAll: () => [] },
+                  window: {},
+                  getMe: () => null,
+                  esc: (s) => String(s),
+                  initials: () => "AB",
+                  sendAction: async () => ({}),
+                  renderLeaderboard: () => "",
+                  showToast: () => {},
+                  resyncRoom: () => {},
+                  state: { room: null },
+                };
+                vm.runInNewContext(src, sandbox);
+                const makeCanvas = (left, top, width, height) => ({
+                  getBoundingClientRect: () => ({ left, top, width, height }),
+                });
+                // Exact 4:3 box (400x300)
+                assert.deepEqual(
+                  Array.from(sandbox.haPointerToCanvas(makeCanvas(10, 20, 400, 300), { clientX: 210, clientY: 170 })),
+                  [400, 300]
+                );
+                // Wider than 4:3 box (600x300 -> 400x300 centered, 100px letterbox each side)
+                assert.deepEqual(
+                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 100, clientY: 0 })),
+                  [0, 0]
+                );
+                assert.deepEqual(
+                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 500, clientY: 300 })),
+                  [800, 600]
+                );
+                assert.deepEqual(
+                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 300, clientY: 150 })),
+                  [400, 300]
+                );
+                // Taller than 4:3 box (400x500 -> 400x300 centered, 100px letterbox top/bottom)
+                assert.deepEqual(
+                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 400, 500), { clientX: 0, clientY: 100 })),
+                  [0, 0]
+                );
+                assert.deepEqual(
+                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 400, 500), { clientX: 400, clientY: 400 })),
+                  [800, 600]
+                );
+            """
+            res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
 
 
 class TestHiddenArtistBank(unittest.TestCase):

@@ -357,7 +357,7 @@ function renderHiddenArtistFeedHtml(ha) {
     .map((entry) =>
       entry.kind === "solved"
         ? `<div class="ha-feed-item ha-feed-solved"><span>✓ <strong>${esc(entry.name)}</strong> got it!</span><span class="delta-pill plus3">+${entry.points}</span></div>`
-        : `<div class="ha-feed-item"><span class="ha-feed-name" style="color:${esc(entry.color)}">${esc(entry.name)}:</span> <span>${esc(entry.text)}</span></div>`
+        : `<div class="ha-feed-item"><span class="ha-feed-guess"><span class="ha-feed-dot" style="background:${esc(entry.color)}" aria-hidden="true"></span><span class="ha-feed-name">${esc(entry.name)}:</span> <span>${esc(entry.text)}</span></span></div>`
     )
     .join("");
 }
@@ -535,8 +535,22 @@ function haPointerToCanvas(canvas, evt) {
   const rect = canvas.getBoundingClientRect();
   const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
   const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
-  const x = Math.round(((clientX - rect.left) / Math.max(1, rect.width)) * HA_CANVAS_W);
-  const y = Math.round(((clientY - rect.top) / Math.max(1, rect.height)) * HA_CANVAS_H);
+  // Account for object-fit: contain letterboxing if the element box deviates from 4:3.
+  const targetRatio = HA_CANVAS_W / HA_CANVAS_H;
+  const rectRatio = rect.width / Math.max(1, rect.height);
+  let drawW = rect.width;
+  let drawH = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (rectRatio > targetRatio) {
+    drawW = rect.height * targetRatio;
+    offsetX = (rect.width - drawW) / 2;
+  } else if (rectRatio < targetRatio) {
+    drawH = rect.width / targetRatio;
+    offsetY = (rect.height - drawH) / 2;
+  }
+  const x = Math.round(((clientX - rect.left - offsetX) / Math.max(1, drawW)) * HA_CANVAS_W);
+  const y = Math.round(((clientY - rect.top - offsetY) / Math.max(1, drawH)) * HA_CANVAS_H);
   return [Math.max(0, Math.min(HA_CANVAS_W, x)), Math.max(0, Math.min(HA_CANVAS_H, y))];
 }
 

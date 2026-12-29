@@ -80,6 +80,7 @@ def new_state() -> Dict:
         "guessFeed": [],
         "solvedIds": [],
         "lastFeedback": {},
+        "roundPoints": {},
         "artistPoints": 0,
         "roundGuesserCount": 0,
         "result": None,
@@ -261,6 +262,7 @@ def _reset_round_draw_state(room: Dict, state: Dict) -> None:
     state["guessFeed"] = []
     state["solvedIds"] = []
     state["lastFeedback"] = {}
+    state["roundPoints"] = {}
     state["artistPoints"] = 0
     state["roundGuesserCount"] = max(1, sum(1 for p in room["players"] if p["id"] != state["artistId"]))
     state["result"] = None
@@ -292,6 +294,14 @@ def skip_word(room: Dict) -> bool:
     state = room.get("hiddenArtist")
     if not state or room.get("phase") != "writing":
         return False
+    # Roll back any points earned on the aborted word so skipping mid-draw cannot double-score.
+    for pid, pts in (state.get("roundPoints") or {}).items():
+        if not pts:
+            continue
+        player = next((p for p in room["players"] if p["id"] == pid), None)
+        if player:
+            player["score"] = max(0, int(player.get("score") or 0) - int(pts))
+            player["lastDelta"] = 0
     _reset_round_draw_state(room, state)
     room["updatedAt"] = _now_ms()
     return True
@@ -485,6 +495,8 @@ def submit_guess(room: Dict, player: Dict, raw_guess: str) -> Tuple[bool, str, b
         player["score"] = int(player.get("score") or 0) + pts
         player["lastDelta"] = pts
         player["answeredAtMs"] = now
+        round_pts = state.setdefault("roundPoints", {})
+        round_pts[player["id"]] = int(round_pts.get(player["id"]) or 0) + pts
         state["lastFeedback"][player["id"]] = {
             "status": "correct",
             "points": pts,
@@ -500,6 +512,7 @@ def submit_guess(room: Dict, player: Dict, raw_guess: str) -> Tuple[bool, str, b
         if artist and delta > 0:
             artist["score"] = int(artist.get("score") or 0) + delta
             artist["lastDelta"] = new_artist_pts
+            round_pts[artist["id"]] = int(round_pts.get(artist["id"]) or 0) + delta
         state["artistPoints"] = new_artist_pts
 
         feed = state.setdefault("guessFeed", [])
@@ -601,6 +614,7 @@ def forget_player(room: Dict, player_id: str, writing: bool) -> bool:
     if not state:
         return False
     state["lastFeedback"].pop(player_id, None)
+    (state.get("roundPoints") or {}).pop(player_id, None)
     if state.get("result"):
         state["result"]["solved"] = [
             s for s in state["result"]["solved"] if s["playerId"] != player_id

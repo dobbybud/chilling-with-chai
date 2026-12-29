@@ -91,9 +91,10 @@
 /* Fixed light paper surface so all 6 ink colors stay readable in both themes. */
 .ha-canvas-frame {
   width: 100%;
-  max-width: 820px;
+  max-width: min(100%, 820px, calc(44dvh * 4 / 3));
   aspect-ratio: 4 / 3;
   max-height: 44dvh;
+  margin: 0 auto;
   border: 2px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: #ffffff;
@@ -352,8 +353,29 @@ html[data-theme="dark"] .ha-canvas-frame {
   border: 1px solid var(--success-border);
 }
 
+.ha-feed-guess {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ha-feed-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  border: 1px solid rgba(17, 24, 39, 0.18);
+}
+
+html[data-theme="dark"] .ha-feed-dot {
+  border-color: rgba(248, 250, 252, 0.28);
+}
+
 .ha-feed-name {
   font-weight: 800;
+  color: var(--ink);
 }
 
 .ha-feed-empty {
@@ -430,6 +452,7 @@ html[data-theme="dark"] .ha-canvas-frame {
 
 @media (min-width: 900px) {
   .ha-canvas-frame {
+    max-width: min(100%, 820px, calc(62dvh * 4 / 3));
     max-height: 62dvh;
   }
 
@@ -452,7 +475,7 @@ html[data-theme="dark"] .ha-canvas-frame {
   }
 
   .ha-stage-tv .ha-canvas-frame {
-    max-width: 960px;
+    max-width: min(100%, 960px, calc(68dvh * 4 / 3));
     max-height: 68dvh;
   }
 }
