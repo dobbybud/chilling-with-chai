@@ -21,7 +21,7 @@ function renderCueCard(prompt, previewWord = "") {
 function renderLeaderboard(room) {
   const topScore = room.players.length ? room.players[0].score : 0;
   const isLightning = room.template === "trivia" && Boolean(room.settings?.lightningMode);
-  const target = room.template === "most-likely" ? room.round || 1 : room.template === "mind-dial" ? Math.max(8, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
+  const target = room.template === "most-likely" ? room.round || 1 : room.template === "mind-dial" || room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
   return `
     ${renderTeamScoreBanner(room)}
     <div class="leaderboard">
@@ -277,7 +277,14 @@ function renderTeamLobby(room, me) {
 }
 
 function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
-  const timerOptions = isTeamBlitz
+  const timerOptions = room.template === "hidden-artist"
+    ? [
+        { v: 0, label: "Off" },
+        { v: 45, label: "45s" },
+        { v: 60, label: "60s" },
+        { v: 90, label: "90s" },
+      ]
+    : isTeamBlitz
     ? [
         { v: 30, label: "30s" },
         { v: 45, label: "45s" },
@@ -339,6 +346,8 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
           ? renderMostLikelyRounds(room)
           : room.template === "mind-dial"
           ? renderMindDialSettings(room)
+          : room.template === "hidden-artist"
+          ? renderHiddenArtistSettings(room)
           : `<div class="seg-group">
                <span class="field-label">${
                  room.template === "bubble-pop"
@@ -402,9 +411,10 @@ function lobbySettingsLabel(room, isTriviaModeSwitch) {
   const theme = room.themePacks?.find((pack) => pack.id === (s.themePack || "classic"))?.label;
   const summary = isTriviaModeSwitch ? (s.teamMode ? "Team Blitz" : "Solo Sprint") :
     room.template === "mind-dial" ? (s.teamMode ? "2 teams" : "Free-for-All") :
+    room.template === "hidden-artist" ? hiddenArtistSettingsLabel(room) :
     theme || (s.roundCount ? `${s.roundCount} rounds` :
     s.targetScore ? `${s.targetScore} points to win` : "");
-  return [timer, summary].filter(Boolean).join(", ");
+  return room.template === "hidden-artist" ? summary : [timer, summary].filter(Boolean).join(", ");
 }
 
 function renderLobby(room) {
@@ -881,6 +891,9 @@ function bindRoomEvents(phase) {
       );
     });
     bindTeamLobbyEvents();
+    if (state.room?.template === "hidden-artist" && typeof bindHiddenArtistLobbyEvents === "function") {
+      bindHiddenArtistLobbyEvents();
+    }
     document.querySelectorAll("[data-target-score]").forEach((btn) => {
       btn.addEventListener("click", () => sendAction({ type: "update_settings", targetScore: Number(btn.dataset.targetScore) }));
     });

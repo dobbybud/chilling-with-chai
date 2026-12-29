@@ -4,6 +4,7 @@ Supports three real-time party-game templates on one shared room/QR/SSE engine:
   - 'blank-slate': Fill-in-the-blank word matching (1 point per other matching answer)
   - 'prompt-vote': Write a funny answer, then vote anonymously (+2 per vote)
   - 'mind-dial':   Turn a dial to a secret spot from one clue (rules in server/mind_dial.py)
+  - 'hidden-artist': Draw a secret word live while everyone guesses (rules in server/hidden_artist.py)
   - 'trivia':      4-choice quick-fire trivia (+2 per correct answer)
   - 'most-likely': Secretly pick a player for a prompt (rules in server/most_likely.py)
 """
@@ -13,6 +14,7 @@ import re
 import time
 from typing import Dict, List, Optional, Set, Tuple
 
+from server import hidden_artist
 from server import mind_dial
 from server import most_likely
 from server.live_validator import verified_cache
@@ -261,6 +263,10 @@ def _build_deck_for_game(game_config: Optional[Dict], custom_prompts: Optional[L
         items = list(content.get("questions") or [])
         random.shuffle(items)
         return items
+    if template == hidden_artist.TEMPLATE:
+        items = [dict(c) for c in (content.get("words") or []) if isinstance(c, dict) and c.get("word")]
+        random.shuffle(items)
+        return items
     if template in ("prompt-vote", most_likely.TEMPLATE, mind_dial.TEMPLATE):
         items = list(content.get("prompts") or [])
         random.shuffle(items)
@@ -383,6 +389,8 @@ def create_room(code: str, host_id: str, game_config: Optional[Dict] = None) -> 
             or bool(cfg_settings.get("lightningMode", False)),
             "teamCount": max(2, min(4, int(cfg_settings.get("teamCount", 2) or 2))),
             "roundsPerTeam": max(1, min(5, int(cfg_settings.get("roundsPerTeam", 2) or 2))),
+            "difficulty": str(cfg_settings.get("difficulty", "all") or "all"),
+            "turnsPerPlayer": 2 if int(cfg_settings.get("turnsPerPlayer", 1) or 1) == 2 else 1,
             "roundCount": int(cfg_settings.get("roundCount") or 0),
             "allowModeSwitch": bool(cfg_settings.get("allowModeSwitch", False)),
             "lightningMode": bool(cfg_settings.get("lightningMode", False)),
@@ -419,6 +427,7 @@ def create_room(code: str, host_id: str, game_config: Optional[Dict] = None) -> 
         "imposter": None,  # For imposter: { secretWord, imposterIds, subPhase, speakingOrder, ... }
         "imposterUsedWords": [],
         "mindDial": None,  # For mind-dial: { step, target, clue, clueGiverId, teamScores, result, ... }
+        "hiddenArtist": None,  # For hidden-artist: { step, artistId, wordChoices, secretWord, strokes, ... }
         "imposterLastIds": [],
         "mostLikely": None,  # For most-likely: { result, titles }, never who voted for whom
         "history": [],
@@ -543,6 +552,9 @@ def remove_player(room: Dict, player_id: str) -> None:
         _ensure_trivia_scribes(room)
     if mind_dial.is_mind_dial(room):
         mind_dial.forget_player(room, player_id, writing=room["phase"] == Phases.WRITING)
+    if hidden_artist.is_hidden_artist(room):
+        if hidden_artist.forget_player(room, player_id, writing=room["phase"] == Phases.WRITING):
+            enter_reveal(room)
     room["updatedAt"] = _now_ms()
 
 
@@ -726,6 +738,8 @@ def auto_play_bots_for_phase(room: Dict) -> None:
             for bot in bots:
                 if not bot.get("locked"):
                     submit_answer(room, bot["id"], str(random.randint(0, 100)))
+        elif template == hidden_artist.TEMPLATE:
+            hidden_artist.bot_step(room)
         elif template == "imposter":
             imp = room.get("imposter") or {}
             if imp.get("subPhase") == "clues":
@@ -854,6 +868,8 @@ def start_round(room: Dict) -> None:
     room["lastRoundEndsAt"] = None
     if template == mind_dial.TEMPLATE:
         mind_dial.begin_round(room)
+    if template == hidden_artist.TEMPLATE:
+        hidden_artist.begin_round(room)
     room["updatedAt"] = _now_ms()
 
 
@@ -936,6 +952,8 @@ def bubble_burst(room: Dict, player_id: str) -> bool:
 def skip_prompt(room: Dict) -> bool:
     if room["phase"] != Phases.WRITING:
         return False
+    if hidden_artist.is_hidden_artist(room):
+        return hidden_artist.skip_word(room)
     draw_next_prompt(room)
     for p in room["players"]:
         p["answer"] = ""
@@ -966,6 +984,9 @@ def submit_answer(room: Dict, player_id: str, raw_answer: str) -> bool:
             return False
         room["updatedAt"] = _now_ms()
         return True
+    if hidden_artist.is_hidden_artist(room):
+        ok, _outcome, _pub = hidden_artist.submit_guess(room, player, raw_answer)
+        return ok
     max_len = 90 if room.get("template") == "prompt-vote" else (48 if room.get("template") == "starshot" else 32)
     cleaned = sanitize_display_answer(raw_answer, max_len=max_len)
     if not cleaned:
@@ -1040,7 +1061,7 @@ def unlock_answer(room: Dict, player_id: str) -> bool:
     if room["phase"] != Phases.WRITING:
         return False
     player = next((p for p in room["players"] if p["id"] == player_id), None)
-    if not player or mind_dial.is_mind_dial(room):
+    if not player or mind_dial.is_mind_dial(room) or hidden_artist.is_hidden_artist(room):
         return False
     player["locked"] = False
     room["updatedAt"] = _now_ms()
@@ -1048,6 +1069,8 @@ def unlock_answer(room: Dict, player_id: str) -> bool:
 
 
 def all_active_players_locked(room: Dict) -> bool:
+    if room.get("template") == hidden_artist.TEMPLATE:
+        return hidden_artist.all_guessers_solved(room)
     if room.get("template") == "trivia" and room.get("settings", {}).get("lightningMode"):
         # Lightning turns end when the countdown timer expires (or host clicks End Turn).
         return False
@@ -1112,6 +1135,12 @@ def enter_reveal(room: Dict) -> None:
         # The points are already on this screen. Only the last round waits in REVEAL, so that
         # everybody sees it before the final scores.
         room["phase"] = Phases.REVEAL if mind_dial.is_last_round(room) else Phases.SCORED
+        room["updatedAt"] = _now_ms()
+        return
+    if template == hidden_artist.TEMPLATE:
+        if not hidden_artist.finish_round(room):
+            return
+        room["phase"] = Phases.REVEAL if hidden_artist.is_last_round(room) else Phases.SCORED
         room["updatedAt"] = _now_ms()
         return
     room["lastRoundEndsAt"] = room.get("roundEndsAt")
@@ -1473,6 +1502,11 @@ def finalize_round_scores(room: Dict) -> bool:
         room["phase"] = Phases.FINISHED
         room["updatedAt"] = _now_ms()
         return True
+    if template == hidden_artist.TEMPLATE:
+        room["winners"] = hidden_artist.pick_winners(room)
+        room["phase"] = Phases.FINISHED
+        room["updatedAt"] = _now_ms()
+        return True
     for p in room["players"]:
         p["lastDelta"] = 0
         p["lastSpeedBonus"] = False
@@ -1581,6 +1615,7 @@ def reset_game(room: Dict) -> None:
     room["imposter"] = None
     room["mostLikely"] = None
     room["mindDial"] = None
+    room["hiddenArtist"] = None
     room["winners"] = []
     room["history"] = []
     # Only reshuffle when near the end of the deck so Play Again won't repeat questions!
@@ -1636,6 +1671,7 @@ def switch_room_game(room: Dict, game_config: Dict) -> None:
         "codenames",
         "mostLikely",
         "mindDial",
+        "hiddenArtist",
         "history",
         "winners",
         "updatedAt",
@@ -1716,6 +1752,9 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
             "text": prompt_out.get("text", ""),
             "hint": prompt_out.get("hint", ""),
         }
+    elif template == hidden_artist.TEMPLATE:
+        # All Hidden Artist clues/words are strictly scoped inside `hiddenArtist`.
+        prompt_out = None
 
     players_out = [
         {
@@ -1908,6 +1947,11 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         "mindDial": (
             mind_dial.serialize_for_client(room, viewer_id, writing=is_writing)
             if template == mind_dial.TEMPLATE
+            else None
+        ),
+        "hiddenArtist": (
+            hidden_artist.serialize_for_client(room, viewer_id, writing=is_writing)
+            if template == hidden_artist.TEMPLATE
             else None
         ),
     }

@@ -1,0 +1,731 @@
+// Hidden Artist: live phone-to-TV draw & guess with delta SSE sync.
+
+const HA_CANVAS_W = 800;
+const HA_CANVAS_H = 600;
+const HA_FLUSH_MS = 90;
+const HA_MIN_MOVE_PX = 3;
+
+const HA_COLOR_NAMES = {
+  "#111827": "Black",
+  "#e11d48": "Red",
+  "#2563eb": "Blue",
+  "#059669": "Green",
+  "#d97706": "Orange",
+  "#7c3aed": "Purple",
+};
+
+let haMountKey = "";
+let haCardKey = "";
+let haBrushColor = "#111827";
+let haBrushSize = 5;
+let haStrokes = [];
+let haLastSeq = 0;
+let haActiveStrokeId = "";
+let haPendingPts = [];
+let haLastLocalPt = null;
+let haFlushTimer = null;
+let haStrokeCounter = 0;
+let haDraftGuess = "";
+let haLastFeedbackSeq = 0;
+let haUploadChain = Promise.resolve();
+
+function haQueueAction(payload, onDone) {
+  haUploadChain = haUploadChain
+    .then(() => sendAction(payload))
+    .then((res) => {
+      if (onDone) onDone(res);
+    })
+    .catch(() => {});
+  return haUploadChain;
+}
+
+function haRole(room) {
+  const me = getMe();
+  const ha = room.hiddenArtist || {};
+  if (!me) return "tv";
+  return ha.artistId === me.id ? "artist" : "guesser";
+}
+
+function haCloneStrokes(list) {
+  return (Array.isArray(list) ? list : []).map((s) => ({
+    id: String(s.id || ""),
+    color: String(s.color || "#111827"),
+    size: Number(s.size || 5),
+    pts: Array.isArray(s.pts) ? s.pts.slice() : [],
+  }));
+}
+
+function haDrawSegment(ctx, stroke, fromIndex = 0) {
+  const pts = stroke.pts || [];
+  if (pts.length < 2) return;
+  ctx.save();
+  ctx.strokeStyle = stroke.color || "#111827";
+  ctx.fillStyle = stroke.color || "#111827";
+  ctx.lineWidth = stroke.size || 5;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  if (pts.length === 2) {
+    ctx.beginPath();
+    ctx.arc(pts[0], pts[1], (stroke.size || 5) / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  const start = Math.max(0, fromIndex - (fromIndex % 2));
+  ctx.beginPath();
+  ctx.moveTo(pts[start], pts[start + 1]);
+  for (let i = start + 2; i < pts.length; i += 2) {
+    ctx.lineTo(pts[i], pts[i + 1]);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function haRepaintCanvas() {
+  const canvas = document.getElementById("ha-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, HA_CANVAS_W, HA_CANVAS_H);
+  for (let i = 0; i < haStrokes.length; i += 1) {
+    haDrawSegment(ctx, haStrokes[i], 0);
+  }
+}
+
+function haAppendDeltaSegment(stroke, newPts) {
+  if (!Array.isArray(newPts) || newPts.length < 2) return;
+  const canvas = document.getElementById("ha-canvas");
+  const ctx = canvas ? canvas.getContext("2d") : null;
+  const last = haStrokes.length ? haStrokes[haStrokes.length - 1] : null;
+  if (last && last.id === stroke.id) {
+    const prevLen = last.pts.length;
+    for (let i = 0; i < newPts.length; i += 1) last.pts.push(newPts[i]);
+    if (ctx) {
+      haDrawSegment(ctx, last, Math.max(0, prevLen - 2));
+    }
+  } else {
+    const added = {
+      id: String(stroke.id || ""),
+      color: String(stroke.color || "#111827"),
+      size: Number(stroke.size || 5),
+      pts: newPts.slice(),
+    };
+    haStrokes.push(added);
+    if (ctx) haDrawSegment(ctx, added, 0);
+  }
+}
+
+function haUpdateToolbarState() {
+  document.querySelectorAll("[data-ha-color]").forEach((btn) => {
+    const active = btn.dataset.haColor === haBrushColor;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  document.querySelectorAll("[data-ha-size]").forEach((btn) => {
+    const active = Number(btn.dataset.haSize) === haBrushSize;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  const undoBtn = document.getElementById("btn-ha-undo");
+  if (undoBtn) undoBtn.disabled = haStrokes.length === 0;
+}
+
+// Called directly from connection.js on lightweight `ha_draw` SSE messages.
+function handleHiddenArtistDrawEvent(msg) {
+  if (!state.room || state.room.template !== "hidden-artist") return;
+  if (Number(msg.round) !== Number(state.room.round)) return;
+  const seq = Number(msg.seq || 0);
+  if (haLastSeq > 0 && seq > haLastSeq + 1) {
+    // A delta was dropped on a slow connection; resync full room state to replay cleanly.
+    resyncRoom();
+    return;
+  }
+  if (seq <= haLastSeq) return;
+  haLastSeq = seq;
+
+  if (msg.op === "clear") {
+    haStrokes = [];
+    haRepaintCanvas();
+    haUpdateToolbarState();
+    return;
+  }
+  if (msg.op === "undo") {
+    const targetId = msg.strokeId;
+    if (targetId && haStrokes.length && haStrokes[haStrokes.length - 1].id === targetId) {
+      haStrokes.pop();
+    } else if (targetId) {
+      haStrokes = haStrokes.filter((s) => s.id !== targetId);
+    } else {
+      haStrokes.pop();
+    }
+    haRepaintCanvas();
+    haUpdateToolbarState();
+    return;
+  }
+  if (msg.op === "stroke" && msg.stroke) {
+    // Skip re-drawing strokes the artist is already painting locally at 60fps.
+    if (haActiveStrokeId && msg.stroke.id === haActiveStrokeId) return;
+    const isMeArtist = haRole(state.room) === "artist";
+    if (isMeArtist && haStrokes.some((s) => s.id === msg.stroke.id)) return;
+    haAppendDeltaSegment(msg.stroke, msg.stroke.pts);
+    haUpdateToolbarState();
+  }
+}
+
+// --- Lobby ---
+function renderHiddenArtistSettings(room) {
+  const s = room.settings || {};
+  const turns = Number(s.turnsPerPlayer || 1);
+  const fixed = Number(s.roundCount || 0);
+  const diff = s.difficulty || "all";
+  return `
+    <div class="seg-group">
+      <span class="field-label">Rounds</span>
+      <div class="seg-buttons seg-buttons-wrap">
+        <button class="seg-btn ${fixed === 0 && turns === 1 ? "active" : ""}" data-ha-turns="1">1× each</button>
+        <button class="seg-btn ${fixed === 0 && turns === 2 ? "active" : ""}" data-ha-turns="2">2× each</button>
+        ${[6, 10, 14]
+          .map((val) => `<button class="seg-btn ${fixed === val ? "active" : ""}" data-round-count="${val}">${val}</button>`)
+          .join("")}
+      </div>
+    </div>
+    <div class="seg-group">
+      <span class="field-label">Words</span>
+      <div class="seg-buttons seg-buttons-wrap">
+        <button class="seg-btn ${diff === "all" ? "active" : ""}" data-ha-difficulty="all">Easy + Harder</button>
+        <button class="seg-btn ${diff === "easy" ? "active" : ""}" data-ha-difficulty="easy">Easy</button>
+        <button class="seg-btn ${diff === "hard" ? "active" : ""}" data-ha-difficulty="hard">Harder</button>
+      </div>
+    </div>`;
+}
+
+function hiddenArtistSettingsLabel(room) {
+  const s = room.settings || {};
+  const timer = s.timerSeconds ? `${s.timerSeconds}s` : "timer off";
+  const rounds = Number(s.roundCount || 0) > 0 ? `${s.roundCount} rounds` : `${s.turnsPerPlayer === 2 ? "2×" : "1×"} each`;
+  const diff = s.difficulty === "easy" ? "Easy" : s.difficulty === "hard" ? "Harder" : "Mixed";
+  const theme = room.themePacks?.find((pack) => pack.id === (s.themePack || "classic"))?.label;
+  return [rounds, timer, diff, theme].filter(Boolean).join(" · ");
+}
+
+function bindHiddenArtistLobbyEvents() {
+  document.querySelectorAll("[data-ha-turns]").forEach((btn) => {
+    btn.addEventListener("click", () =>
+      sendAction({ type: "update_settings", turnsPerPlayer: Number(btn.dataset.haTurns) })
+    );
+  });
+  document.querySelectorAll("[data-ha-difficulty]").forEach((btn) => {
+    btn.addEventListener("click", () =>
+      sendAction({ type: "update_settings", difficulty: btn.dataset.haDifficulty })
+    );
+  });
+}
+
+// --- Play Views ---
+function renderHiddenArtistTopRow(room, role) {
+  const ha = room.hiddenArtist || {};
+  const isDraw = ha.step === "draw" && room.phase === "writing";
+  const total = Math.max(room.round, ha.totalRounds || room.round || 1);
+  let clueHtml = `<span class="ha-clue-wait">Picking a word…</span>`;
+  if (isDraw) {
+    if (role === "artist") {
+      clueHtml = `<span class="ha-clue-word" aria-label="Draw ${esc(ha.secretWord)}">Draw: <strong>${esc(ha.secretWord)}</strong></span>`;
+    } else {
+      const pattern = ha.wordPattern ? `<span class="ha-pattern">(${esc(ha.wordPattern)})</span>` : "";
+      clueHtml = `<span class="ha-clue-mask" aria-label="Hidden word">${esc(ha.maskedWord || "")} ${pattern}</span>`;
+    }
+  } else if (room.phase !== "writing") {
+    clueHtml = `<span class="ha-clue-word">The word was <strong>${esc(ha.result?.word || ha.secretWord || "")}</strong></span>`;
+  }
+  const timerHtml =
+    room.roundEndsAt && isDraw
+      ? `<span id="timer-num" class="ha-timer-num">${room.settings.timerSeconds}s</span>`
+      : "";
+  return `
+    <div class="ha-top-row">
+      <span class="ha-round-tag">R${room.round}/${total}</span>
+      <div class="ha-clue-slot">${clueHtml}</div>
+      ${timerHtml}
+    </div>
+    ${
+      room.roundEndsAt && isDraw
+        ? `<div class="timer-bar ha-timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div>`
+        : ""
+    }`;
+}
+
+function renderHiddenArtistCanvas(interactive) {
+  return `
+    <div class="ha-canvas-frame">
+      <canvas
+        id="ha-canvas"
+        class="ha-canvas ${interactive ? "ha-canvas-artist" : ""}"
+        width="${HA_CANVAS_W}"
+        height="${HA_CANVAS_H}"
+        aria-label="${interactive ? "Drawing canvas. Use your finger or mouse to draw." : "Live drawing canvas"}"
+      ></canvas>
+    </div>`;
+}
+
+function renderHiddenArtistToolbar(room) {
+  const ha = room.hiddenArtist || {};
+  const colors = Array.isArray(ha.colors) && ha.colors.length ? ha.colors : Object.keys(HA_COLOR_NAMES);
+  const sizes = Array.isArray(ha.brushSizes) && ha.brushSizes.length ? ha.brushSizes : [5, 14];
+  return `
+    <div class="ha-toolbar" role="toolbar" aria-label="Drawing tools">
+      <div class="ha-palette">
+        ${colors
+          .map((hex) => {
+            const active = hex === haBrushColor;
+            const label = HA_COLOR_NAMES[hex] || hex;
+            return `<button type="button" class="ha-swatch ${active ? "active" : ""}" data-ha-color="${esc(hex)}" aria-label="${esc(label)} brush" aria-pressed="${active ? "true" : "false"}" style="background:${esc(hex)}"><span class="ha-swatch-check" aria-hidden="true">✓</span></button>`;
+          })
+          .join("")}
+      </div>
+      <div class="ha-tools-row">
+        <div class="ha-size-group">
+          <button type="button" class="btn btn-ghost ha-tool-btn ha-size-btn ${haBrushSize === sizes[0] ? "active" : ""}" data-ha-size="${sizes[0]}" aria-label="Thin brush" aria-pressed="${haBrushSize === sizes[0] ? "true" : "false"}">
+            <span class="ha-dot ha-dot-sm" aria-hidden="true"></span> Thin
+          </button>
+          <button type="button" class="btn btn-ghost ha-tool-btn ha-size-btn ${haBrushSize === sizes[1] ? "active" : ""}" data-ha-size="${sizes[1]}" aria-label="Thick brush" aria-pressed="${haBrushSize === sizes[1] ? "true" : "false"}">
+            <span class="ha-dot ha-dot-lg" aria-hidden="true"></span> Thick
+          </button>
+        </div>
+        <div class="ha-action-group">
+          <button type="button" id="btn-ha-undo" class="btn btn-ghost ha-tool-btn" ${haStrokes.length ? "" : "disabled"}>Undo</button>
+          <button type="button" id="btn-ha-clear" class="btn btn-coral ha-tool-btn">Clear</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderHiddenArtistPick(room, role) {
+  const ha = room.hiddenArtist || {};
+  if (role === "artist") {
+    const choices = ha.wordChoices || [];
+    return `
+      ${renderHiddenArtistTopRow(room, role)}
+      <div class="cue-card ha-pick-card">
+        <div class="cue-card-eyebrow">Your turn to draw</div>
+        <h2>Pick Word</h2>
+        <p class="ha-note">Choose one secret word. Only you will see it.</p>
+        <div class="ha-choice-grid">
+          ${choices
+            .map(
+              (c, idx) => `
+            <button type="button" class="btn ${idx === 0 ? "btn-gold" : "btn-ghost"} ha-choice-btn" data-ha-pick="${idx}">
+              <span>${esc(c.word)}</span>
+              <span class="ha-diff-tag">${c.difficulty === "hard" ? "Harder" : "Easy"}</span>
+            </button>`
+            )
+            .join("")}
+        </div>
+      </div>`;
+  }
+  return `
+    ${renderHiddenArtistTopRow(room, role)}
+    <div class="cue-card ha-wait-card">
+      <div class="cue-card-eyebrow">Round ${room.round}</div>
+      <h2>Waiting for ${esc(ha.artistName || "the artist")} to pick a word…</h2>
+      <p class="ha-note">Get ready to shout out your guesses!</p>
+    </div>`;
+}
+
+function renderHiddenArtistFeedbackHtml(ha) {
+  const fb = ha.myFeedback;
+  if (!fb) return "";
+  if (fb.status === "correct") {
+    return `<div class="ha-feedback ha-feedback-win" role="status">🎉 You got it! +${fb.points} pts</div>`;
+  }
+  if (fb.status === "almost") {
+    return `<div class="ha-feedback ha-feedback-almost" role="status">🔥 Almost! “${esc(fb.guess)}” is super close.</div>`;
+  }
+  if (fb.status === "wrong" && fb.guess) {
+    return `<div class="ha-feedback ha-feedback-wrong" role="status">Not “${esc(fb.guess)}” — keep trying!</div>`;
+  }
+  return "";
+}
+
+function renderHiddenArtistFeedHtml(ha) {
+  const feed = Array.isArray(ha.guessFeed) ? ha.guessFeed : [];
+  if (!feed.length) {
+    return `<p class="ha-feed-empty">Guesses will appear here.</p>`;
+  }
+  return feed
+    .slice()
+    .reverse()
+    .map((entry) =>
+      entry.kind === "solved"
+        ? `<div class="ha-feed-item ha-feed-solved"><span>✓ <strong>${esc(entry.name)}</strong> got it!</span><span class="delta-pill plus3">+${entry.points}</span></div>`
+        : `<div class="ha-feed-item"><span class="ha-feed-name" style="color:${esc(entry.color)}">${esc(entry.name)}:</span> <span>${esc(entry.text)}</span></div>`
+    )
+    .join("");
+}
+
+function renderHiddenArtistDrawMain(room, role) {
+  const ha = room.hiddenArtist || {};
+  if (role === "artist") {
+    return `
+      ${renderHiddenArtistTopRow(room, role)}
+      <div class="ha-stage-draw">
+        <div class="ha-canvas-col">
+          ${renderHiddenArtistCanvas(true)}
+          ${renderHiddenArtistToolbar(room)}
+        </div>
+        <aside class="ha-feed-panel ha-desktop-only">
+          <div class="status-header"><span>LIVE GUESSES</span><span>${(ha.solvedIds || []).length} solved</span></div>
+          <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
+        </aside>
+      </div>`;
+  }
+  if (role === "guesser") {
+    const solvedHtml = ha.mySolved
+      ? `<div id="ha-feedback" class="ha-feedback ha-feedback-win" role="status">🎉 You got it! Waiting for the round to finish…</div>`
+      : `
+        <div id="ha-feedback">${renderHiddenArtistFeedbackHtml(ha)}</div>
+        <form id="ha-guess-form" class="ha-guess-form">
+          <input id="ha-guess-input" class="text-input ha-guess-input" type="text" maxlength="36" placeholder="Type your guess…" aria-label="Type your guess" autocomplete="off" autocapitalize="none" enterkeyhint="send" />
+          <button type="submit" class="btn btn-gold ha-send-btn">Send Guess</button>
+        </form>`;
+    return `
+      ${renderHiddenArtistTopRow(room, role)}
+      <div class="ha-stage-draw">
+        <div class="ha-canvas-col">
+          ${renderHiddenArtistCanvas(false)}
+          ${solvedHtml}
+        </div>
+        <aside class="ha-feed-panel ha-desktop-only">
+          <div class="status-header"><span>LIVE GUESSES</span><span>${(ha.solvedIds || []).length} solved</span></div>
+          <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
+        </aside>
+      </div>`;
+  }
+  // TV / Host display
+  return `
+    ${renderHiddenArtistTopRow(room, role)}
+    <div class="ha-stage-draw ha-stage-tv">
+      <div class="ha-canvas-col">
+        ${renderHiddenArtistCanvas(false)}
+      </div>
+      <aside class="ha-feed-panel">
+        <div class="status-header"><span>LIVE GUESSES</span><span>${(ha.solvedIds || []).length} / ${Math.max(1, room.players.length - 1)} solved</span></div>
+        <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
+      </aside>
+    </div>`;
+}
+
+function renderHiddenArtistRevealMain(room) {
+  const ha = room.hiddenArtist || {};
+  const res = ha.result || {};
+  const solved = Array.isArray(res.solved) ? res.solved : [];
+  const summary = solved.length
+    ? `${solved.length} player${solved.length === 1 ? "" : "s"} guessed it! ${esc(res.artistName || "The artist")} earned <strong>+${res.artistPoints || 0}</strong>.`
+    : `Nobody guessed it this time. Nice try, ${esc(res.artistName || "artist")}!`;
+  return `
+    ${renderHiddenArtistTopRow(room, haRole(room))}
+    <div class="ha-reveal-grid">
+      <div class="ha-canvas-col">
+        ${renderHiddenArtistCanvas(false)}
+      </div>
+      <div class="ha-reveal-card">
+        <div class="cue-card-eyebrow">Round ${room.round} Complete</div>
+        <h2 class="ha-reveal-word">The word was ${esc(res.word || "")}</h2>
+        <p class="ha-summary">${summary}</p>
+        ${
+          solved.length
+            ? `<div class="ha-solved-list">${solved
+                .map(
+                  (s) =>
+                    `<div class="ha-feed-item ha-feed-solved"><span>✓ <strong>${esc(s.name)}</strong></span><span class="delta-pill plus3">+${s.points}</span></div>`
+                )
+                .join("")}</div>`
+            : ""
+        }
+      </div>
+    </div>`;
+}
+
+function renderHiddenArtistSide(room) {
+  const ha = room.hiddenArtist || {};
+  const writing = room.phase === "writing";
+  const isDraw = writing && ha.step === "draw";
+  if (!writing) {
+    const isLast = room.phase === "reveal";
+    return `
+      ${renderLeaderboard(room)}
+      <div class="host-controls">
+        ${
+          room.isHost
+            ? `<button id="btn-ha-next" class="btn btn-gold btn-lg">${isLast ? "Show Final Scores" : "Next Round"}</button>`
+            : `<span class="pill pill-round">Waiting for host…</span>`
+        }
+      </div>`;
+  }
+  const guessers = room.players.filter((p) => p.id !== ha.artistId);
+  const solvedCount = (ha.solvedIds || []).length;
+  const hostBar = room.isHost
+    ? `<div class="host-controls">
+        <button type="button" id="btn-ha-skip" class="btn btn-ghost">Skip Word</button>
+        ${isDraw ? `<button type="button" id="btn-ha-host-clear" class="btn btn-ghost">Clear Drawing</button>` : ""}
+        ${
+          ha.step === "pick"
+            ? `<button type="button" id="btn-ha-pass" class="btn btn-ghost">Next Artist</button>`
+            : `<button type="button" id="btn-ha-reveal" class="btn btn-gold">Reveal Word</button>`
+        }
+      </div>`
+    : "";
+  const statusHtml = isDraw
+    ? `<div class="status-strip">
+        <div class="status-header"><span>GUESSING</span><span>${solvedCount} / ${guessers.length} solved</span></div>
+        <div class="player-grid">
+          ${room.players
+            .map((p) => {
+              const isArt = p.id === ha.artistId;
+              const solved = (ha.solvedIds || []).includes(p.id);
+              return `
+                <div class="player-chip ${solved ? "locked" : ""} ${p.connected ? "" : "disconnected"}">
+                  <div class="avatar-dot" style="background:${esc(p.color)}">${esc(initials(p.name))}</div>
+                  <div class="player-meta">
+                    <div class="player-name">${esc(p.name)}</div>
+                    <div class="player-sub">${isArt ? "Drawing 🎨" : solved ? "Got it! ✓" : "Guessing…"}</div>
+                  </div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+      </div>`
+    : "";
+  return `${hostBar}${statusHtml}`;
+}
+
+// --- Stroke upload batching ---
+function haFlushPendingPoints(forceStrokeId) {
+  if (haFlushTimer) {
+    clearTimeout(haFlushTimer);
+    haFlushTimer = null;
+  }
+  const sid = forceStrokeId || haActiveStrokeId;
+  if (!sid || haPendingPts.length < 2) return;
+  const pts = haPendingPts.splice(0, haPendingPts.length);
+  haQueueAction(
+    {
+      type: "ha_stroke",
+      strokeId: sid,
+      color: haBrushColor,
+      size: haBrushSize,
+      pts,
+    },
+    (res) => {
+      if (res?.strokeSeq && Number(res.strokeSeq) > haLastSeq) {
+        haLastSeq = Number(res.strokeSeq);
+      }
+    }
+  );
+}
+
+function haScheduleFlush() {
+  if (haFlushTimer) return;
+  haFlushTimer = setTimeout(() => {
+    haFlushTimer = null;
+    haFlushPendingPoints();
+  }, HA_FLUSH_MS);
+}
+
+function haPointerToCanvas(canvas, evt) {
+  const rect = canvas.getBoundingClientRect();
+  const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+  const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+  const x = Math.round(((clientX - rect.left) / Math.max(1, rect.width)) * HA_CANVAS_W);
+  const y = Math.round(((clientY - rect.top) / Math.max(1, rect.height)) * HA_CANVAS_H);
+  return [Math.max(0, Math.min(HA_CANVAS_W, x)), Math.max(0, Math.min(HA_CANVAS_H, y))];
+}
+
+function bindHiddenArtistCanvas(canvas) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const stopTouchScroll = (e) => e.preventDefault();
+  canvas.addEventListener("touchstart", stopTouchScroll, { passive: false });
+  canvas.addEventListener("touchmove", stopTouchScroll, { passive: false });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {}
+    const [x, y] = haPointerToCanvas(canvas, e);
+    haStrokeCounter += 1;
+    haActiveStrokeId = `s-${Date.now().toString(36)}-${haStrokeCounter}`;
+    haLastLocalPt = [x, y];
+    const stroke = { id: haActiveStrokeId, color: haBrushColor, size: haBrushSize, pts: [x, y] };
+    haStrokes.push(stroke);
+    haPendingPts = [x, y];
+    haDrawSegment(ctx, stroke, 0);
+    haUpdateToolbarState();
+    haScheduleFlush();
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!haActiveStrokeId) return;
+    e.preventDefault();
+    const [x, y] = haPointerToCanvas(canvas, e);
+    if (haLastLocalPt) {
+      const dx = x - haLastLocalPt[0];
+      const dy = y - haLastLocalPt[1];
+      if (dx * dx + dy * dy < HA_MIN_MOVE_PX * HA_MIN_MOVE_PX) return;
+    }
+    haLastLocalPt = [x, y];
+    const stroke = haStrokes[haStrokes.length - 1];
+    if (!stroke || stroke.id !== haActiveStrokeId) return;
+    const prevLen = stroke.pts.length;
+    stroke.pts.push(x, y);
+    haPendingPts.push(x, y);
+    haDrawSegment(ctx, stroke, Math.max(0, prevLen - 2));
+    haScheduleFlush();
+  });
+
+  const endStroke = () => {
+    if (!haActiveStrokeId) return;
+    const finishedId = haActiveStrokeId;
+    haFlushPendingPoints(finishedId);
+    haActiveStrokeId = "";
+    haLastLocalPt = null;
+  };
+  canvas.addEventListener("pointerup", endStroke);
+  canvas.addEventListener("pointercancel", endStroke);
+}
+
+function bindHiddenArtistMain(room) {
+  const on = (id, fn) => document.getElementById(id)?.addEventListener("click", fn);
+  document.querySelectorAll("[data-ha-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sendAction({ type: "ha_pick_word", index: Number(btn.dataset.haPick) });
+    });
+  });
+
+  const role = haRole(room);
+  const canvas = document.getElementById("ha-canvas");
+  if (canvas && room.phase === "writing" && room.hiddenArtist?.step === "draw" && role === "artist") {
+    bindHiddenArtistCanvas(canvas);
+  }
+
+  document.querySelectorAll("[data-ha-color]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haBrushColor = btn.dataset.haColor;
+      haUpdateToolbarState();
+    });
+  });
+  document.querySelectorAll("[data-ha-size]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haBrushSize = Number(btn.dataset.haSize);
+      haUpdateToolbarState();
+    });
+  });
+  on("btn-ha-undo", () => {
+    if (haActiveStrokeId) haFlushPendingPoints(haActiveStrokeId);
+    haActiveStrokeId = "";
+    haQueueAction({ type: "ha_undo" });
+  });
+  on("btn-ha-clear", () => {
+    if (haActiveStrokeId) {
+      clearTimeout(haFlushTimer);
+      haFlushTimer = null;
+      haPendingPts = [];
+      haActiveStrokeId = "";
+    }
+    haQueueAction({ type: "ha_clear" });
+  });
+
+  const input = document.getElementById("ha-guess-input");
+  if (input) {
+    input.addEventListener("input", () => {
+      haDraftGuess = input.value;
+    });
+  }
+  document.getElementById("ha-guess-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const field = document.getElementById("ha-guess-input");
+    const val = (field?.value || "").trim();
+    if (!val) return showToast("Type a guess first.", true);
+    haDraftGuess = "";
+    if (field) field.value = "";
+    sendAction({ type: "submit_answer", answer: val });
+  });
+}
+
+function bindHiddenArtistSide(room) {
+  const on = (id, action) => document.getElementById(id)?.addEventListener("click", () => sendAction(action));
+  on("btn-ha-skip", { type: "skip_prompt" });
+  on("btn-ha-host-clear", { type: "ha_clear" });
+  on("btn-ha-pass", { type: "ha_pass_artist" });
+  on("btn-ha-reveal", { type: "reveal_now" });
+  on("btn-ha-next", { type: room.phase === "reveal" ? "lock_scores" : "next_round" });
+}
+
+// Mounts once per structural view change so live SSE updates never interrupt typing or drawing.
+function mountHiddenArtist(root, room) {
+  const ha = room.hiddenArtist || {};
+  const role = haRole(room);
+  const writing = room.phase === "writing";
+  const cardKey = [room.code, room.round, ha.artistId, ha.step].join(":");
+  const mountKey = [cardKey, room.phase, role, Boolean(ha.mySolved), room.isHost, ha.artistName].join(":");
+
+  const isNewRound = haCardKey !== cardKey;
+  if (isNewRound) {
+    haCardKey = cardKey;
+    haDraftGuess = "";
+    haLastFeedbackSeq = 0;
+    haActiveStrokeId = "";
+    haPendingPts = [];
+    if (haFlushTimer) {
+      clearTimeout(haFlushTimer);
+      haFlushTimer = null;
+    }
+    haStrokes = haCloneStrokes(ha.strokes);
+    haLastSeq = Number(ha.strokeSeq || 0);
+  } else if (!haActiveStrokeId && Number(ha.strokeSeq || 0) !== haLastSeq) {
+    haStrokes = haCloneStrokes(ha.strokes);
+    haLastSeq = Number(ha.strokeSeq || 0);
+  }
+
+  if (haMountKey !== mountKey || !document.getElementById("ha-main")) {
+    const savedGuess = document.getElementById("ha-guess-input")?.value ?? haDraftGuess;
+    const sameRound = haMountKey.startsWith(`${cardKey}:`);
+    haMountKey = mountKey;
+    const mainHtml = writing
+      ? ha.step === "pick"
+        ? renderHiddenArtistPick(room, role)
+        : renderHiddenArtistDrawMain(room, role)
+      : renderHiddenArtistRevealMain(room);
+    root.innerHTML = `
+      <section class="stage-stack ha-stage">
+        <div id="ha-main" class="stage-stack">${mainHtml}</div>
+        <div id="ha-side" class="stage-stack"></div>
+      </section>`;
+    const input = document.getElementById("ha-guess-input");
+    if (input && sameRound) input.value = savedGuess;
+    bindHiddenArtistMain(room);
+    haRepaintCanvas();
+    haUpdateToolbarState();
+  } else {
+    // Update live feed, feedback, and canvas cleanly without disturbing input or active strokes.
+    const feedEl = document.getElementById("ha-feed");
+    if (feedEl) feedEl.innerHTML = renderHiddenArtistFeedHtml(ha);
+    const fbEl = document.getElementById("ha-feedback");
+    if (fbEl && !ha.mySolved) {
+      const fbSeq = Number(ha.myFeedback?.seq || 0);
+      if (fbSeq !== haLastFeedbackSeq) {
+        haLastFeedbackSeq = fbSeq;
+        fbEl.innerHTML = renderHiddenArtistFeedbackHtml(ha);
+      }
+    }
+    if (!haActiveStrokeId && document.getElementById("ha-canvas")) {
+      haRepaintCanvas();
+      haUpdateToolbarState();
+    }
+  }
+
+  document.getElementById("ha-side").innerHTML = renderHiddenArtistSide(room);
+  bindHiddenArtistSide(room);
+}

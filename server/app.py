@@ -28,7 +28,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from server import daily, geo, insights as insights_mod, mind_dial, most_likely
+from server import daily, geo, hidden_artist, insights as insights_mod, mind_dial, most_likely
 from server.identity import hide_keys, keys_from_ids
 from server.auth import (
     ADMIN_INVITE_CODE,
@@ -938,6 +938,31 @@ def broadcast_room(room: Dict, event: Optional[str] = None, payload: Optional[Di
         push_message(q, message)
 
 
+def send_room_to_client(room: Dict, target_id: str, event: Optional[str] = None, payload: Optional[Dict] = None) -> None:
+    """Push a private viewer-scoped room state update to one client only."""
+    code = room["code"]
+    if not room.get("isPreview"):
+        room_snapshots.mark_dirty(code)
+    message = {
+        "type": "state",
+        "room": room_view(room, target_id),
+        "event": event,
+        "payload": payload,
+    }
+    for client_id, q in list(subscribers.get(code, [])):
+        if client_id == target_id:
+            push_message(q, message)
+
+
+def broadcast_drawing_delta(room: Dict, delta: Dict) -> None:
+    """Broadcast a lightweight stroke/undo/clear delta without re-serializing the whole room."""
+    code = room["code"]
+    if not room.get("isPreview"):
+        room_snapshots.mark_dirty(code)
+    for _client_id, q in list(subscribers.get(code, [])):
+        push_message(q, delta)
+
+
 def ensure_room_host(room: Dict, leaving: str = "") -> None:
     # A player who leaves still has an open stream for a while, so it must not count.
     connected_ids = {cid for cid, _ in subscribers.get(room["code"], []) if cid != leaving}
@@ -1315,6 +1340,14 @@ def handle_action(
                 mind_dial_set_mode(room, str(play_mode or ""))
                 if data.get("roundCount") in mind_dial.ROUND_CHOICES:
                     room["settings"]["roundCount"] = int(data["roundCount"])
+            if hidden_artist.is_hidden_artist(room) and room["phase"] == Phases.LOBBY:
+                if data.get("turnsPerPlayer") in hidden_artist.TURNS_CHOICES and not isinstance(data.get("turnsPerPlayer"), bool):
+                    room["settings"]["turnsPerPlayer"] = int(data["turnsPerPlayer"])
+                    room["settings"]["roundCount"] = 0
+                elif data.get("roundCount") in hidden_artist.ROUND_CHOICES and not isinstance(data.get("roundCount"), bool):
+                    room["settings"]["roundCount"] = int(data["roundCount"])
+                if data.get("difficulty") in hidden_artist.DIFFICULTY_CHOICES:
+                    room["settings"]["difficulty"] = str(data["difficulty"])
             theme_pack = data.get("themePack")
             if isinstance(theme_pack, str):
                 set_theme_pack(room, theme_pack)
@@ -1449,6 +1482,68 @@ def handle_action(
             if client_id != room["hostId"] and not (action_type == "skip_prompt" and mind_dial.may_change_card(room, client_id)):
                 return 403, {"type": "error", "message": "Only the host can do that."}
 
+        if hidden_artist.is_hidden_artist(room) and action_type in ("skip_prompt", "reveal_now", "ha_pass_artist"):
+            if client_id != room["hostId"]:
+                return 403, {"type": "error", "message": "Only the host can do that."}
+
+        if action_type == "ha_pass_artist":
+            if hidden_artist.is_hidden_artist(room) and room["phase"] == Phases.WRITING and hidden_artist.pass_artist(room):
+                auto_play_bots_for_phase(room)
+                broadcast_room(room, event="prompt_skipped")
+            return 200, {"ok": True}
+
+        if action_type == "ha_pick_word":
+            if not hidden_artist.is_hidden_artist(room) or not hidden_artist.is_artist(room, client_id):
+                return 403, {"type": "error", "message": "Only the artist can pick the word."}
+            try:
+                raw_idx = data.get("index")
+                idx = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else int(raw_idx)
+            except (TypeError, ValueError):
+                return 400, {"type": "error", "message": "Choose one of the three words."}
+            if not hidden_artist.pick_word(room, client_id, idx):
+                return 400, {"type": "error", "message": "Choose one of the three words."}
+            auto_play_bots_for_phase(room)
+            if all_active_players_locked(room):
+                enter_reveal(room)
+                broadcast_room(room, event="reveal")
+            else:
+                broadcast_room(room, event="ha_word_picked")
+            return 200, {"ok": True}
+
+        if action_type == "ha_stroke":
+            if not hidden_artist.is_hidden_artist(room) or not hidden_artist.is_artist(room, client_id):
+                return 403, {"type": "error", "message": "Only the artist can draw."}
+            delta = hidden_artist.add_stroke(
+                room,
+                client_id,
+                data.get("strokeId"),
+                data.get("color"),
+                data.get("size"),
+                data.get("pts"),
+            )
+            if delta:
+                broadcast_drawing_delta(room, delta)
+                return 200, {"ok": True, "strokeSeq": delta["seq"]}
+            return 200, {"ok": False}
+
+        if action_type == "ha_undo":
+            if not hidden_artist.is_hidden_artist(room) or not hidden_artist.is_artist(room, client_id):
+                return 403, {"type": "error", "message": "Only the artist can undo."}
+            delta = hidden_artist.undo_stroke(room, client_id)
+            if delta:
+                broadcast_drawing_delta(room, delta)
+            return 200, {"ok": True}
+
+        if action_type == "ha_clear":
+            if not hidden_artist.is_hidden_artist(room) or (
+                not hidden_artist.is_artist(room, client_id) and client_id != room["hostId"]
+            ):
+                return 403, {"type": "error", "message": "Only the artist or host can clear the drawing."}
+            delta = hidden_artist.clear_drawing(room, client_id)
+            if delta:
+                broadcast_drawing_delta(room, delta)
+            return 200, {"ok": True}
+
         if action_type == "md_pass_clue":
             if mind_dial.is_mind_dial(room) and room["phase"] == Phases.WRITING and mind_dial.pass_clue(room):
                 room["updatedAt"] = int(time.time() * 1000)
@@ -1488,6 +1583,21 @@ def handle_action(
             return 200, {"ok": True}
 
         if action_type == "submit_answer":
+            if hidden_artist.is_hidden_artist(room):
+                player = next((p for p in room["players"] if p["id"] == client_id), None)
+                if player:
+                    ok, outcome, is_public = hidden_artist.submit_guess(room, player, data.get("answer", ""))
+                    if ok:
+                        if all_active_players_locked(room):
+                            enter_reveal(room)
+                            broadcast_room(room, event="reveal")
+                        elif is_public:
+                            broadcast_room(room, event="ha_solved" if outcome == "correct" else "ha_guess")
+                        else:
+                            # Keep "almost" (and unsafe guesses) strictly private to this guesser.
+                            send_room_to_client(room, client_id, event="ha_feedback")
+                        return 200, {"ok": True, "outcome": outcome, "room": room_view(room, client_id)}
+                return 200, {"ok": False}
             if submit_answer(room, client_id, data.get("answer", "")):
                 if all_active_players_locked(room):
                     enter_reveal(room)

@@ -158,6 +158,7 @@ function templateLabel(t) {
   if (t === "starshot") return "Space Launch";
   if (t === "imposter") return "Social Deduction";
   if (t === "mind-dial") return "Guess the Spot";
+  if (t === "hidden-artist") return "Draw & Guess";
   if (t === "custom-code") return "AI Built Game";
   return "Word Match";
 }
@@ -412,8 +413,14 @@ function updateTopbar() {
         const turn = `Turn ${round}/${totalTurns}`;
         label = `Round ${cycle} · ${turn}`;
         compact = `R${cycle} ${turn}`;
-      } else if (template === "most-likely" || template === "mind-dial") {
-        const count = Math.max(round, settings.roundCount || (template === "most-likely" ? 10 : 8));
+      } else if (template === "most-likely" || template === "mind-dial" || template === "hidden-artist") {
+        const defaultCount =
+          template === "hidden-artist"
+            ? state.room.hiddenArtist?.totalRounds || Math.max(1, state.room.players.length)
+            : template === "most-likely"
+            ? 10
+            : 8;
+        const count = Math.max(round, settings.roundCount || defaultCount);
         label += ` of ${count}`;
         compact += `/${count}`;
       } else if (settings.targetScore) {

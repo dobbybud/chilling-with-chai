@@ -430,6 +430,53 @@ GAME_LANDING_PAGES: Dict[str, Dict[str, Any]] = {
         ],
         "occasions": ["holiday-party-games", "family-game-night"],
     },
+    "hidden-artist": {
+        "slug": "hidden-artist",
+        "gameId": "hidden-artist",
+        "icon": "🎨",
+        "title": "Hidden Artist",
+        "seoTitle": "Play Hidden Artist Online Free — Draw & Guess Party Game | Chilling with Chai",
+        "description": (
+            "Play Hidden Artist free online! One player draws a secret word live on their phone "
+            "while everyone guesses on theirs — with private Almost hints and up to 40 players."
+        ),
+        "tagline": "Brings the artist out in everyone.",
+        "players": "3–40 players",
+        "duration": "10–20 min",
+        "genre": "Draw and guess party game",
+        "badge": "All Ages",
+        "accent": "#4f46e5",
+        "highlights": [
+            "Live finger drawing from phone to TV and every player's phone with zero lag.",
+            "620+ original kid-safe words in easy and harder groups plus 5 theme packs.",
+            "Private Almost hints when a guess is close, without spoiling it for the room.",
+        ],
+        "rules": [
+            "Launch a free room and have 3 to 40 friends join on their own phones.",
+            "Each round one Artist picks 1 of 3 secret words and draws it with simple colors and brushes.",
+            "Everyone else types guesses on their phone. Close guesses get a private Almost hint.",
+            "Faster guesses earn more points, and the Artist earns points as players solve it.",
+        ],
+        "faqs": [
+            {
+                "q": "How do you play Hidden Artist?",
+                "a": "One player picks a secret word and draws it on their phone while everyone else races to guess. Close guesses show a private Almost hint, and faster right guesses earn more points.",
+            },
+            {
+                "q": "Do we need a TV screen for Hidden Artist?",
+                "a": "No. Hidden Artist shines on a shared TV, and every player also sees the live drawing on their own phone when no TV is used.",
+            },
+            {
+                "q": "How many players can play Hidden Artist?",
+                "a": "Hidden Artist works for 3 to 40 players, each on their own phone or tablet, with zero downloads or accounts.",
+            },
+            {
+                "q": "Is Hidden Artist kid-friendly?",
+                "a": "Yes. All 620+ classic words and themed packs are family-friendly, with Easy and Harder difficulty options in the lobby.",
+            },
+        ],
+        "occasions": ["holiday-party-games", "family-game-night"],
+    },
     "imposter-word": {
         "slug": "imposter-word",
         "gameId": "imposter-word",
@@ -590,6 +637,7 @@ OCCASION_PAGES: Dict[str, Dict[str, Any]] = {
             "melody-maestro",
             "trivia-showdown",
             "mind-dial",
+            "hidden-artist",
             "quick-bluff",
             "most-likely-to",
             "imposter-word",
@@ -639,6 +687,7 @@ OCCASION_PAGES: Dict[str, Dict[str, Any]] = {
             "trivia-showdown",
             "melody-maestro",
             "mind-dial",
+            "hidden-artist",
             "quick-bluff",
             "most-likely-to",
         ],

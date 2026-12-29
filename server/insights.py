@@ -43,6 +43,7 @@ KNOWN_GAME_SLUGS: Set[str] = {
     "imposter-word",
     "most-likely-to",
     "mind-dial",
+    "hidden-artist",
     "bubble-hop",
 }
 

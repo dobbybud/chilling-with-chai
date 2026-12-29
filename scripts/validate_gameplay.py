@@ -67,6 +67,7 @@ PUBLISHED_EXPECTED_GAMES = [
     "imposter-word",
     "most-likely-to",
     "mind-dial",
+    "hidden-artist",
 ]
 
 DEFAULT_GAME_RETRIES = 2
@@ -1692,6 +1693,200 @@ def validate_imposter_word(client: ArcadeClient, report: ValidationReport, timeo
         sess.cleanup()
 
 
+def validate_hidden_artist(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
+    gid = "hidden-artist"
+    sess = RoomSession(client, report, gid, timeout)
+    ids: List[str] = []
+    tv = ""
+
+    def _string_values(obj: Any) -> List[str]:
+        if isinstance(obj, str):
+            return [obj]
+        if isinstance(obj, dict):
+            vals: List[str] = []
+            for v in obj.values():
+                vals.extend(_string_values(v))
+            return vals
+        if isinstance(obj, list):
+            vals = []
+            for item in obj:
+                vals.extend(_string_values(item))
+            return vals
+        return []
+
+    def assert_secret(viewers: List[str], artist: str, secret_word: str, label: str) -> None:
+        for viewer in viewers:
+            room = sess.state(viewer)
+            ha = room["hiddenArtist"]
+            require(room["currentPrompt"] is None, f"currentPrompt leaked in hidden-artist ({label})")
+            require(ha["result"] is None, f"Result leaked to {viewer} ({label})")
+            if viewer == artist:
+                if ha["step"] == "pick":
+                    require(len(ha["wordChoices"]) == 3, f"Artist missing 3 word choices ({label})")
+                else:
+                    require(ha["secretWord"] == secret_word, f"Artist missing secret word ({label})")
+            else:
+                require(ha["wordChoices"] == [], f"LEAKED wordChoices to {viewer} ({label})")
+                require(ha["secretWord"] == "", f"LEAKED secretWord to {viewer} ({label})")
+                if secret_word:
+                    str_vals = _string_values(room)
+                    pat = re.compile(rf"\b{re.escape(secret_word)}\b", re.IGNORECASE)
+                    require(
+                        not any(pat.search(s) for s in str_vals),
+                        f"LEAKED word text '{secret_word}' to {viewer} ({label})",
+                    )
+            for p in room["players"]:
+                require(not p["answer"], f"LEAKED player.answer to {viewer} ({label}): {p}")
+
+    def close_guess_for(word: str) -> str:
+        # Produce a 1-edit typo guaranteed to trigger private "almost".
+        if len(word) >= 4:
+            return word[:-1] + ("z" if word[-1].lower() != "z" else "x")
+        return word + "s"
+
+    def play_round(number: int, test_strokes: bool = False) -> Dict[str, Any]:
+        opened = sess.sse[tv].wait_for(
+            lambda rm, _e: rm["phase"] == "writing" and rm["round"] == number and rm["hiddenArtist"]["step"] == "pick",
+            desc=f"round {number} pick step",
+        )
+        artist = opened["hiddenArtist"]["artistId"]
+        guessers = [c for c in ids if c != artist]
+        assert_secret(ids + [tv], artist, "", f"round {number} pick")
+
+        choices = sess.state(artist)["hiddenArtist"]["wordChoices"]
+        require(len(choices) == 3, f"Expected 3 word choices, got {choices}")
+        secret_word = choices[0]["word"]
+
+        st, _ = sess.act(guessers[0], "ha_pick_word", index=0)
+        require(st == 403, f"Non-artist ha_pick_word should return 403, got {st}")
+        st, _ = sess.act(artist, "ha_pick_word", index=0)
+        require(st == 200, f"Artist ha_pick_word failed: {st}")
+
+        sess.sse[tv].wait_for(
+            lambda rm, _e: rm["hiddenArtist"]["step"] == "draw" and rm["round"] == number,
+            desc=f"round {number} draw step",
+        )
+        assert_secret(ids + [tv], artist, secret_word, f"round {number} draw")
+
+        if test_strokes:
+            st, _ = sess.act(guessers[0], "ha_stroke", strokeId="bad", color="#111827", size=5, pts=[10, 10, 40, 40])
+            require(st == 403, f"Non-artist ha_stroke should return 403, got {st}")
+            st, _ = sess.act(guessers[0], "ha_clear")
+            require(st == 403, f"Non-artist ha_clear should return 403, got {st}")
+            st, _ = sess.act(guessers[0], "ha_undo")
+            require(st == 403, f"Non-artist ha_undo should return 403, got {st}")
+
+            st, body = sess.act(artist, "ha_stroke", strokeId="s1", color="#2563eb", size=5, pts=[20, 20, 120, 80])
+            require(st == 200 and body.get("ok"), f"Artist ha_stroke failed: {st} {body}")
+            seq = int(body["strokeSeq"])
+            sess.sse[tv].wait_for(
+                lambda _rm, _e: any(
+                    isinstance(ev, dict) and ev.get("type") == "ha_draw" and ev.get("op") == "stroke" and ev.get("seq") == seq
+                    for ev in sess.sse[tv]._events
+                ),
+                desc="live ha_draw stroke on TV",
+            )
+            # Mid-round reconnect/join receives full stroke replay.
+            st, rej = sess.act(tv, "rejoin")
+            require(st == 200 and len(rej["room"]["hiddenArtist"]["strokes"]) == 1, "Reconnect lost strokes")
+
+            # Artist undo & host clear work cleanly.
+            st, _ = sess.act(artist, "ha_stroke", strokeId="s2", color="#e11d48", size=14, pts=[200, 100, 300, 200])
+            require(st == 200, f"Second stroke failed: {st}")
+            st, _ = sess.act(artist, "ha_undo")
+            require(st == 200, f"Undo failed: {st}")
+            st, rej = sess.act(tv, "rejoin")
+            require(len(rej["room"]["hiddenArtist"]["strokes"]) == 1, "Undo did not pop stroke")
+            st, _ = sess.act(tv, "ha_clear")
+            require(st == 403, f"Non-host display ha_clear should return 403, got {st}")
+            st, _ = sess.act(ids[0], "ha_clear")
+            require(st == 200, f"Host clear failed: {st}")
+            sess.sse[tv].wait_for(
+                lambda _rm, _e: any(
+                    isinstance(ev, dict) and ev.get("type") == "ha_draw" and ev.get("op") == "clear"
+                    for ev in sess.sse[tv]._events
+                ),
+                desc="live ha_draw clear on TV",
+            )
+            st, rej = sess.act(tv, "rejoin")
+            require(len(rej["room"]["hiddenArtist"]["strokes"]) == 0, "Clear did not empty strokes")
+
+        # Private "almost" check
+        almost_word = close_guess_for(secret_word)
+        if almost_word.lower() != secret_word.lower():
+            st, body = sess.act(guessers[0], "submit_answer", answer=almost_word)
+            require(st == 200 and body.get("outcome") == "almost", f"Expected almost for '{almost_word}' vs '{secret_word}', got {body}")
+            require(sess.state(guessers[0])["hiddenArtist"]["myFeedback"]["status"] == "almost", "Guesser missing private almost")
+            for other in [c for c in ids + [tv] if c != guessers[0]]:
+                o_ha = sess.state(other)["hiddenArtist"]
+                require(not o_ha["myFeedback"] or o_ha["myFeedback"]["status"] != "almost", f"LEAKED almost to {other}")
+                require(all(almost_word.lower() not in (f.get("text") or "").lower() for f in o_ha["guessFeed"]), f"LEAKED almost guess text to {other}")
+
+        # Solve with all guessers; last solve ends the round immediately.
+        for g in guessers:
+            st, body = sess.act(g, "submit_answer", answer=secret_word)
+            require(st == 200 and body.get("outcome") == "correct", f"Correct guess failed: {st} {body}")
+        out = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] != "writing" and rm["round"] == number, desc="round reveal")
+        require(out["hiddenArtist"]["result"]["word"] == secret_word, "Reveal word mismatch")
+        require(out["hiddenArtist"]["result"]["solvedCount"] == len(guessers), "Solved count mismatch")
+        return out
+
+    try:
+        def step_setup_and_guards() -> str:
+            nonlocal tv
+            h, code = sess.create("h1", "QA-Draw1")
+            ids.append(h)
+            for n in (2, 3):
+                ids.append(sess.join(f"p{n}", f"QA-Draw{n}"))
+            tv = sess.join_display()
+            sess.connect_sse(ids + [tv])
+            for action in ("start_game", "update_settings", "reset_game"):
+                st, _ = sess.act(ids[1], action, turnsPerPlayer=1)
+                require(st == 403, f"non-host {action} should return 403, got {st}")
+            st, _ = sess.act(h, "update_settings", turnsPerPlayer=1, difficulty="all", timerSeconds=60)
+            require(st == 200, f"update_settings failed: {st}")
+            return f"room={code}, 3 players + TV & host guards OK"
+
+        def step_play_full_game() -> str:
+            h = ids[0]
+            sess.act(h, "start_game")
+            # Host skip_prompt guard & reset to pick step
+            first = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing", desc="round 1")
+            for action in ("skip_prompt", "reveal_now", "ha_pass_artist"):
+                st, _ = sess.act(ids[1], action)
+                require(st == 403, f"non-host {action} should return 403, got {st}")
+            artists = set()
+            for number in (1, 2, 3):
+                out = play_round(number, test_strokes=(number == 1))
+                artists.add(out["hiddenArtist"]["artistId"])
+                require(out["phase"] == ("reveal" if number == 3 else "scored"), f"Unexpected phase {out['phase']}")
+                if number < 3:
+                    st, _ = sess.act(ids[1], "next_round")
+                    require(st == 403, f"non-host next_round should return 403, got {st}")
+                    sess.act(h, "next_round")
+            require(artists == set(ids), f"Not everyone drew: {artists}")
+            st, _ = sess.act(ids[1], "lock_scores")
+            require(st == 403, f"non-host lock_scores should return 403, got {st}")
+            sess.act(h, "lock_scores")
+            fin = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "finished", desc="finish")
+            require(len(fin["winners"]) >= 1, "No winners computed")
+            sess.act(h, "reset_game")
+            reset = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "lobby", desc="reset")
+            require(
+                reset["round"] == 0
+                and reset["hiddenArtist"]["artistId"] == ""
+                and reset["hiddenArtist"]["strokes"] == []
+                and reset["hiddenArtist"]["result"] is None,
+                "Reset did not clear hiddenArtist",
+            )
+            return "privacy, live strokes, undo/clear, reconnect replay, private almost, rotation, scoring & reset OK"
+
+        run_check(report, gid, "room setup & host guards", step_setup_and_guards, verbose)
+        run_check(report, gid, "full game: secrecy, live drawing, almost & finish", step_play_full_game, verbose)
+    finally:
+        sess.cleanup()
+
+
 def validate_mind_dial(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
     gid = "mind-dial"
     sess = RoomSession(client, report, gid, timeout)
@@ -2223,6 +2418,7 @@ GAME_VALIDATORS: Dict[str, Tuple[str, Callable[[ArcadeClient, ValidationReport, 
     "imposter-word": ("imposter", validate_imposter_word),
     "most-likely-to": ("most-likely", validate_most_likely),
     "mind-dial": ("mind-dial", validate_mind_dial),
+    "hidden-artist": ("hidden-artist", validate_hidden_artist),
     "bubble-hop": ("bubble-pop", validate_bubble_hop),
 }
 
