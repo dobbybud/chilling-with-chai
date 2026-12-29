@@ -336,15 +336,7 @@ function renderArcadeHub() {
   const saved = loadSession();
   const defaultName = saved.lastName || "";
   const starterGameId = "great-minds";
-  const rankedGames = state.arcadeGames.map((game, index) => ({
-    game,
-    rank: Number(game.rank || index + 1),
-  }));
-  const starterIndex = rankedGames.findIndex(({ game }) => game.id === starterGameId);
-  if (starterIndex > 0) {
-    const [starter] = rankedGames.splice(starterIndex, 1);
-    rankedGames.unshift(starter);
-  }
+  const starterIndex = state.arcadeGames.findIndex(game => game.id === starterGameId);
 
   return `
     <section class="arcade-hub">
@@ -386,8 +378,9 @@ function renderArcadeHub() {
       </div>
 
       <div id="arcade-games-grid" class="games-grid">
-        ${rankedGames
-          .map(({ game: g, rank }) => {
+        ${state.arcadeGames
+          .map((g, idx) => {
+            const rank = Number(g.rank || idx + 1);
             const accent = g.themeColors?.accent || "#4F46E5";
             return `
               <article class="game-card" style="--card-accent:${esc(accent)}">
@@ -417,6 +410,11 @@ function renderArcadeHub() {
               </article>
             `;
           })
+          .reduce((orderedCards, card, index) => {
+            if (index === starterIndex) orderedCards.unshift(card);
+            else orderedCards.push(card);
+            return orderedCards;
+          }, [])
           .join("")}
         <article id="card-feedback-hub" class="game-card create-game-card" role="button" tabindex="0" aria-label="Help me improve Chilling with Chai">
           <div class="game-card-top">
