@@ -9,6 +9,7 @@ A round has two steps inside the WRITING phase: "pick" (no timer) and "draw".
 """
 
 import difflib
+import math
 import random
 import re
 import time
@@ -53,6 +54,7 @@ DRAW_CHOICES_FALLBACK = (
 )
 
 _NON_WORD_RE = re.compile(r"[^\w\s]+")
+_NON_ALNUM_SPACE_RE = re.compile(r"[\W_]+")
 _LEADING_ARTICLE_RE = re.compile(r"^(?:a|an|the)\s+")
 _VALID_STROKE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 
@@ -187,6 +189,24 @@ def classify_guess(guess: str, secret_word: str) -> str:
     return "wrong"
 
 
+def _contains_secret_word(guess: str, secret_word: str) -> bool:
+    """Return True if a guess contains the secret word so it must stay off the public feed."""
+    g = " ".join(_NON_ALNUM_SPACE_RE.sub(" ", str(guess or "").lower()).split())
+    t = " ".join(_NON_ALNUM_SPACE_RE.sub(" ", str(secret_word or "").lower()).split())
+    if not g or not t:
+        return False
+    t_core = _normalize_guess(secret_word)
+    targets = {t, t_core} if t_core else {t}
+    g_compact = g.replace(" ", "")
+    for tgt in targets:
+        if re.search(rf"(?<![a-z]){re.escape(tgt)}(?![a-z])", g):
+            return True
+        t_compact = tgt.replace(" ", "")
+        if len(t_compact) >= 3 and t_compact in g_compact:
+            return True
+    return False
+
+
 def _filtered_deck(room: Dict) -> List[Dict]:
     deck = [c for c in (room.get("deck") or []) if isinstance(c, dict) and c.get("word")]
     diff = difficulty_setting(room)
@@ -201,25 +221,52 @@ def _draw_word_choices(room: Dict, state: Dict) -> List[Dict]:
     pool = _filtered_deck(room)
     if len(pool) < WORD_CHOICE_COUNT:
         return [dict(item) for item in DRAW_CHOICES_FALLBACK]
-    cursor = int(state.get("choiceCursor") or 0)
+    # Advance the room-level deckIndex so Play Again (which clears room["hiddenArtist"]) offers fresh words.
+    raw_cursor = int(room.get("deckIndex") or state.get("choiceCursor") or 0)
+    cursor = raw_cursor % len(pool)
+    game_id = room.get("gameId", "")
+    seen_list = room.setdefault("seenCards", {}).setdefault(game_id, [])
+    seen_set = set(seen_list)
+    pool_keys = {str(c.get("id") or str(c.get("word") or "").strip()) for c in pool}
+    unseen_count = sum(
+        1 for c in pool
+        if str(c.get("id") or str(c.get("word") or "").strip()) not in seen_set
+    )
+    if unseen_count < WORD_CHOICE_COUNT and seen_set:
+        seen_list[:] = [k for k in seen_list if k not in pool_keys]
+        seen_set = set(seen_list)
     chosen: List[Dict] = []
     seen_words = set()
     # Walk from cursor first so themed packs appear first in the lobby-selected order.
-    for step in range(len(pool)):
-        card = pool[(cursor + step) % len(pool)]
-        word = str(card.get("word") or "").strip()
-        key = word.lower()
-        if not word or key in seen_words:
-            continue
-        seen_words.add(key)
-        chosen.append({
-            "id": str(card.get("id") or f"w-{step}"),
-            "word": word,
-            "difficulty": str(card.get("difficulty") or "easy"),
-        })
+    next_cursor = cursor
+    for pass_unseen_only in (True, False):
+        for step in range(len(pool)):
+            card = pool[(cursor + step) % len(pool)]
+            word = str(card.get("word") or "").strip()
+            key = word.lower()
+            if not word or key in seen_words:
+                continue
+            card_key = str(card.get("id") or word)
+            if pass_unseen_only and card_key in seen_set:
+                continue
+            seen_words.add(key)
+            chosen.append({
+                "id": str(card.get("id") or f"w-{step}"),
+                "word": word,
+                "difficulty": str(card.get("difficulty") or "easy"),
+            })
+            if card_key not in seen_set:
+                seen_list.append(card_key)
+                seen_set.add(card_key)
+            if len(chosen) >= WORD_CHOICE_COUNT:
+                next_cursor = (cursor + step + 1) % len(pool)
+                if next_cursor == cursor and len(pool) >= WORD_CHOICE_COUNT:
+                    next_cursor = (cursor + 1) % len(pool)
+                break
         if len(chosen) >= WORD_CHOICE_COUNT:
-            state["choiceCursor"] = (cursor + step + 1) % len(pool)
             break
+    state["choiceCursor"] = next_cursor
+    room["deckIndex"] = next_cursor
     if len(chosen) < WORD_CHOICE_COUNT:
         for fb in DRAW_CHOICES_FALLBACK:
             if fb["word"].lower() not in seen_words:
@@ -343,16 +390,65 @@ def pick_word(room: Dict, player_id: str, index: int) -> bool:
     return True
 
 
+def _parse_coord(raw: object) -> Optional[int]:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw
+    try:
+        parsed = float(raw)
+        if not math.isfinite(parsed):
+            return None
+        return int(round(parsed))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _parse_brush_size(size: object) -> int:
+    if isinstance(size, bool) or size is None:
+        return BRUSH_SIZES[0]
+    if isinstance(size, int):
+        raw_size = size
+    else:
+        try:
+            parsed = float(size)
+            if not math.isfinite(parsed):
+                return BRUSH_SIZES[0]
+            raw_size = int(round(parsed))
+        except (TypeError, ValueError, OverflowError):
+            return BRUSH_SIZES[0]
+    return BRUSH_SIZES[1] if raw_size >= 10 else BRUSH_SIZES[0]
+
+
+def drawing_limit_status(state: Dict) -> Dict:
+    """Return current stroke/point usage and whether the artist hit a per-round cap."""
+    strokes_used = len(state.get("strokes") or [])
+    points_used = int(state.get("pointCount") or 0)
+    if strokes_used >= MAX_STROKES:
+        reason = "strokes"
+    elif points_used >= MAX_POINTS_PER_ROUND:
+        reason = "points"
+    else:
+        reason = ""
+    return {
+        "strokeCount": strokes_used,
+        "maxStrokes": MAX_STROKES,
+        "pointCount": points_used,
+        "maxPoints": MAX_POINTS_PER_ROUND,
+        "limitReached": bool(reason),
+        "limitReason": reason,
+    }
+
+
 def _sanitize_points(raw_pts: object) -> List[int]:
     if not isinstance(raw_pts, list) or len(raw_pts) < 2:
         return []
     out: List[int] = []
     limit = min(len(raw_pts) - (len(raw_pts) % 2), MAX_POINTS_PER_CHUNK * 2)
     for i in range(0, limit, 2):
-        try:
-            x = int(round(float(raw_pts[i])))
-            y = int(round(float(raw_pts[i + 1])))
-        except (TypeError, ValueError, OverflowError):
+        x = _parse_coord(raw_pts[i])
+        y = _parse_coord(raw_pts[i + 1])
+        if x is None or y is None:
             continue
         x = max(0, min(CANVAS_WIDTH, x))
         y = max(0, min(CANVAS_HEIGHT, y))
@@ -383,11 +479,7 @@ def add_stroke(
     clean_color = str(color or BRUSH_COLORS[0]).strip().lower()
     if clean_color not in BRUSH_COLORS:
         clean_color = BRUSH_COLORS[0]
-    try:
-        raw_size = int(round(float(size)))
-    except (TypeError, ValueError):
-        raw_size = BRUSH_SIZES[0]
-    clean_size = BRUSH_SIZES[1] if raw_size >= 10 else BRUSH_SIZES[0]
+    clean_size = _parse_brush_size(size)
 
     remaining_pts = MAX_POINTS_PER_ROUND - int(state.get("pointCount") or 0)
     if remaining_pts <= 0:
@@ -540,7 +632,7 @@ def submit_guess(room: Dict, player: Dict, raw_guess: str) -> Tuple[bool, str, b
         room["updatedAt"] = now
         return True, "almost", False
 
-    # Wrong guess: keep kid-safe entries in public feed, drop unsafe text privately.
+    # Wrong guess: keep kid-safe entries that don't contain the secret word in public feed.
     state["lastFeedback"][player["id"]] = {
         "status": "wrong",
         "points": 0,
@@ -548,7 +640,8 @@ def submit_guess(room: Dict, player: Dict, raw_guess: str) -> Tuple[bool, str, b
         "seq": seq,
     }
     safe, _reason = check_kids_friendly(clean)
-    if safe:
+    is_public = safe and not _contains_secret_word(clean, state["secretWord"])
+    if is_public:
         feed = state.setdefault("guessFeed", [])
         feed.append({
             "kind": "guess",
@@ -561,7 +654,7 @@ def submit_guess(room: Dict, player: Dict, raw_guess: str) -> Tuple[bool, str, b
         if len(feed) > MAX_FEED_ITEMS:
             del feed[:-MAX_FEED_ITEMS]
     room["updatedAt"] = now
-    return True, "wrong", safe
+    return True, "wrong", is_public
 
 
 def all_guessers_solved(room: Dict) -> bool:
@@ -693,6 +786,7 @@ def serialize_for_client(room: Dict, viewer_id: str, writing: bool) -> Dict:
         "wordPattern": word_pattern(word) if (writing and is_draw) else "",
         "strokes": list(state.get("strokes") or []) if (is_draw or not writing) else [],
         "strokeSeq": int(state.get("strokeSeq") or 0),
+        **drawing_limit_status(state),
         "guessFeed": list(state.get("guessFeed") or []),
         "solvedIds": list(state.get("solvedIds") or []),
         "mySolved": bool(viewer_id and viewer_id in (state.get("solvedIds") or [])),

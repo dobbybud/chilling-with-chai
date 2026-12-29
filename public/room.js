@@ -21,7 +21,7 @@ function renderCueCard(prompt, previewWord = "") {
 function renderLeaderboard(room) {
   const topScore = room.players.length ? room.players[0].score : 0;
   const isLightning = room.template === "trivia" && Boolean(room.settings?.lightningMode);
-  const target = room.template === "most-likely" ? room.round || 1 : room.template === "mind-dial" || room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
+  const target = room.template === "most-likely" ? room.round || 1 : room.template === "mind-dial" ? Math.max(8, topScore) : room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
   return `
     ${renderTeamScoreBanner(room)}
     <div class="leaderboard">
@@ -201,6 +201,7 @@ function renderHostLobby(room, { startId, startProblem, settingsLabel, settings,
           <summary id="host-lobby-settings-summary">Settings<span>: ${esc(settingsLabel)}</span></summary>
           <div class="host-lobby-details-body">${settings}</div>
         </details>` : ""}
+      ${typeof renderLobbyHowto === "function" ? renderLobbyHowto(room) : ""}
       <div class="host-lobby-start">
         <button type="button" id="${startId}" class="btn btn-gold btn-lg" ${startProblem ? 'disabled aria-describedby="host-lobby-start-reason"' : ""}>Start Game →</button>
         ${startProblem ? `<p id="host-lobby-start-reason">${esc(startProblem)}</p>` : ""}
@@ -470,6 +471,7 @@ function renderLobby(room) {
                 </div>`).join("")}
             </div>` : `<p>Waiting for players to scan the QR code or enter <strong>${esc(room.code)}</strong>...</p>`}
         </div>
+        ${typeof renderLobbyHowto === "function" ? renderLobbyHowto(room) : ""}
         <div class="panel-card lobby-waiting-card">
           <div class="lobby-waiting-head">
             <span class="lobby-waiting-icon" aria-hidden="true">${esc(room.gameIcon || "🎮")}</span>

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import unittest
 
-from server import hidden_artist, store as store_mod
+from server import app as app_mod, hidden_artist, store as store_mod
 from server.game_logic import (
     Phases,
     add_or_reconnect_player,
@@ -252,6 +252,173 @@ class TestHiddenArtist(unittest.TestCase):
         self.assertEqual(artist_player["score"], 0)
         self.assertEqual(room["hiddenArtist"]["roundPoints"], {})
 
+    def test_wrong_guess_containing_secret_word_stays_private(self):
+        room = new_room(players=4, timer=60)
+        artist = room["hiddenArtist"]["artistId"]
+        guessers = [p for p in room["players"] if p["id"] != artist]
+        room["hiddenArtist"]["secretWord"] = "Cat"
+        room["hiddenArtist"]["wordChoices"] = []
+        room["hiddenArtist"]["step"] = hidden_artist.STEP_DRAW
+
+        for secret_leak in ("its a cat", "It's a cat!", "my_cat", "cat123", "itsacat", "catfish"):
+            ok, outcome, is_pub = hidden_artist.submit_guess(room, guessers[0], secret_leak)
+            self.assertTrue(ok)
+            self.assertIn(outcome, ("wrong", "almost"))
+            self.assertFalse(is_pub, secret_leak)
+            self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"], [])
+            self.assertEqual(serialize_room_for_client(room, artist)["hiddenArtist"]["guessFeed"], [])
+            self.assertNotIn("cat", json.dumps(serialize_room_for_client(room, guessers[1]["id"])).lower())
+
+        # Normal wrong guess that does not contain the secret word still appears in the feed.
+        ok, outcome, is_pub = hidden_artist.submit_guess(room, guessers[0], "dog")
+        self.assertTrue(ok)
+        self.assertEqual(outcome, "wrong")
+        self.assertTrue(is_pub)
+        self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"][0]["text"], "dog")
+
+        # Multi-word secret word with hyphen/concatenation stays private too.
+        room["hiddenArtist"]["secretWord"] = "Ice Cream"
+        room["hiddenArtist"]["guessFeed"] = []
+        for phrase in ("maybe ice-cream shop", "is that icecreamtruck"):
+            ok, _outcome, is_pub = hidden_artist.submit_guess(room, guessers[1], phrase)
+            self.assertTrue(ok)
+            self.assertFalse(is_pub, phrase)
+            self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"], [])
+
+    def test_play_again_offers_fresh_word_choices(self):
+        room = new_room(players=4, rounds=2)
+        first_choices = [c["word"] for c in room["hiddenArtist"]["wordChoices"]]
+        self.assertEqual(len(first_choices), 3)
+
+        # Play Again immediately after round 1 should not repeat the same 3 words in the same order.
+        reset_game(room)
+        start_round(room)
+        second_choices = [c["word"] for c in room["hiddenArtist"]["wordChoices"]]
+        self.assertEqual(len(second_choices), 3)
+        self.assertNotEqual(second_choices, first_choices)
+        self.assertEqual(set(first_choices).intersection(second_choices), set())
+
+        # Difficulty-filtered Play Again also advances cleanly.
+        easy_room = new_room(players=4, rounds=2, difficulty="easy")
+        easy_first = [c["word"] for c in easy_room["hiddenArtist"]["wordChoices"]]
+        reset_game(easy_room)
+        start_round(easy_room)
+        easy_second = [c["word"] for c in easy_room["hiddenArtist"]["wordChoices"]]
+        self.assertEqual(set(easy_first).intersection(easy_second), set())
+
+        # Even a tiny 3-word pool rotates order on Play Again instead of repeating identically.
+        tiny_room = new_room(players=3, rounds=1)
+        tiny_room["deck"] = [
+            {"id": "t1", "word": "Sun", "difficulty": "easy"},
+            {"id": "t2", "word": "Moon", "difficulty": "easy"},
+            {"id": "t3", "word": "Star", "difficulty": "easy"},
+        ]
+        tiny_room["deckIndex"] = 0
+        tiny_room["seenCards"] = {}
+        start_round(tiny_room)
+        tiny_first = [c["word"] for c in tiny_room["hiddenArtist"]["wordChoices"]]
+        reset_game(tiny_room)
+        start_round(tiny_room)
+        tiny_second = [c["word"] for c in tiny_room["hiddenArtist"]["wordChoices"]]
+        self.assertNotEqual(tiny_second, tiny_first)
+
+    def test_large_or_invalid_size_points_and_index_handled_cleanly(self):
+        room = new_room(players=3)
+        artist = room["hiddenArtist"]["artistId"]
+        hidden_artist.pick_word(room, artist, 0)
+
+        for bad_size in (float("inf"), float("-inf"), float("nan"), 1e999, "inf", True, None, "abc", {}):
+            delta = hidden_artist.add_stroke(room, artist, f"sz-{id(bad_size)}", "#111827", bad_size, [10, 10])
+            self.assertIsNotNone(delta, repr(bad_size))
+            self.assertEqual(delta["stroke"]["size"], hidden_artist.BRUSH_SIZES[0], repr(bad_size))
+        # Huge finite positive integer clamps cleanly to thick brush.
+        delta_huge = hidden_artist.add_stroke(room, artist, "sz-huge", "#111827", 10**500, [10, 10])
+        self.assertEqual(delta_huge["stroke"]["size"], hidden_artist.BRUSH_SIZES[1])
+        # Actually verify non-finite/huge coordinates don't crash.
+        delta_pts = hidden_artist.add_stroke(
+            room, artist, "pt-huge", "#111827", 5, [float("inf"), 10, 10**500, -10**500, 20, 30]
+        )
+        self.assertEqual(delta_pts["stroke"]["pts"], [800, 0, 20, 30])
+
+        # Via handle_action, huge/invalid ha_pick_word index returns 400 (never unhandled error).
+        st, created = app_mod.handle_action({"type": "create_room", "gameId": "hidden-artist", "clientId": "ha-h", "testRoom": True})
+        self.assertEqual(st, 200)
+        code = created["code"]
+        self.addCleanup(app_mod.rooms.pop, code, None)
+        for pid in ("ha-p1", "ha-p2", "ha-p3"):
+            app_mod.handle_action({"type": "join_room", "code": code, "clientId": pid, "name": pid})
+        app_mod.handle_action({"type": "start_game", "code": code, "clientId": "ha-h"})
+        live_artist = app_mod.rooms[code]["hiddenArtist"]["artistId"]
+
+        for bad_idx in (float("inf"), float("nan"), 1e999, "1e999", 10**500, True, None, 1.5, -1, 3, "1" * 5000):
+            status, body = app_mod.handle_action(
+                {"type": "ha_pick_word", "code": code, "clientId": live_artist, "index": bad_idx}
+            )
+            self.assertEqual(status, 400, (repr(bad_idx), body))
+
+    def test_stroke_limit_status_reported_by_server_and_cleared_on_undo(self):
+        st, created = app_mod.handle_action({"type": "create_room", "gameId": "hidden-artist", "clientId": "hl-h", "testRoom": True})
+        self.assertEqual(st, 200)
+        code = created["code"]
+        self.addCleanup(app_mod.rooms.pop, code, None)
+        for pid in ("hl-p1", "hl-p2", "hl-p3"):
+            app_mod.handle_action({"type": "join_room", "code": code, "clientId": pid, "name": pid})
+        app_mod.handle_action({"type": "start_game", "code": code, "clientId": "hl-h"})
+        live_room = app_mod.rooms[code]
+        live_artist = live_room["hiddenArtist"]["artistId"]
+        app_mod.handle_action({"type": "ha_pick_word", "code": code, "clientId": live_artist, "index": 0})
+
+        last_resp = None
+        for i in range(hidden_artist.MAX_STROKES):
+            status, last_resp = app_mod.handle_action({
+                "type": "ha_stroke",
+                "code": code,
+                "clientId": live_artist,
+                "strokeId": f"s-{i}",
+                "color": "#111827",
+                "size": 5,
+                "pts": [10, 10],
+            })
+            self.assertEqual(status, 200)
+            self.assertTrue(last_resp["ok"])
+        self.assertTrue(last_resp["limitReached"])
+        self.assertEqual(last_resp["limitReason"], "strokes")
+        self.assertIn("limit", last_resp["message"].lower())
+
+        # Extra stroke is rejected with explicit limit info and message.
+        status, blocked = app_mod.handle_action({
+            "type": "ha_stroke",
+            "code": code,
+            "clientId": live_artist,
+            "strokeId": "s-over",
+            "color": "#111827",
+            "size": 5,
+            "pts": [20, 20],
+        })
+        self.assertEqual(status, 200)
+        self.assertFalse(blocked["ok"])
+        self.assertTrue(blocked["limitReached"])
+        self.assertEqual(blocked["limitReason"], "strokes")
+        self.assertIn("Undo or Clear", blocked["message"])
+
+        # Serialized client view exposes limit status.
+        ha_view = serialize_room_for_client(live_room, live_artist)["hiddenArtist"]
+        self.assertTrue(ha_view["limitReached"])
+        self.assertEqual(ha_view["strokeCount"], hidden_artist.MAX_STROKES)
+        self.assertEqual(ha_view["maxStrokes"], hidden_artist.MAX_STROKES)
+        self.assertEqual(ha_view["maxPoints"], hidden_artist.MAX_POINTS_PER_ROUND)
+
+        # Undo frees capacity immediately.
+        status, undone = app_mod.handle_action({"type": "ha_undo", "code": code, "clientId": live_artist})
+        self.assertEqual(status, 200)
+        self.assertFalse(undone["limitReached"])
+        self.assertEqual(undone["strokeCount"], hidden_artist.MAX_STROKES - 1)
+
+    def test_mind_dial_leaderboard_scale_unchanged(self):
+        room_js = (PUBLIC / "room.js").read_text(encoding="utf-8")
+        self.assertIn('room.template === "mind-dial" ? Math.max(8, topScore)', room_js)
+        self.assertIn('room.template === "hidden-artist" ? Math.max(10, topScore)', room_js)
+
     def test_mobile_touch_action_canvas_fit_and_feed_contrast(self):
         self.assertIn("touch-action: none;", CSS)
         self.assertIn("handleHiddenArtistDrawEvent", JS)
@@ -274,49 +441,180 @@ class TestHiddenArtist(unittest.TestCase):
                 const fs = require("node:fs");
                 const vm = require("node:vm");
                 const src = fs.readFileSync("public/hidden-artist.js", "utf8");
-                const sandbox = {
-                  document: { getElementById: () => null, querySelectorAll: () => [] },
-                  window: {},
-                  getMe: () => null,
-                  esc: (s) => String(s),
-                  initials: () => "AB",
-                  sendAction: async () => ({}),
-                  renderLeaderboard: () => "",
-                  showToast: () => {},
-                  resyncRoom: () => {},
-                  state: { room: null },
+
+                const makeHarness = () => {
+                  const elements = {};
+                  const listeners = {};
+                  const sent = [];
+                  const toasts = [];
+                  let resyncs = 0;
+                  let resolvers = [];
+                  let timerCb = null;
+                  const canvas = {
+                    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+                    getContext: () => ({
+                      save() {}, restore() {}, clearRect() {}, beginPath() {},
+                      arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+                    }),
+                    setPointerCapture() {},
+                    addEventListener(type, fn) {
+                      (listeners[type] = listeners[type] || []).push(fn);
+                    },
+                  };
+                  const noticeEl = {
+                    textContent: "",
+                    classList: {
+                      hidden: true,
+                      add(c) { if (c === "hidden") this.hidden = true; },
+                      remove(c) { if (c === "hidden") this.hidden = false; },
+                    },
+                  };
+                  elements["ha-canvas"] = canvas;
+                  elements["ha-limit-notice"] = noticeEl;
+                  const sandbox = {
+                    document: {
+                      getElementById: (id) => elements[id] || null,
+                      querySelectorAll: () => [],
+                    },
+                    window: {},
+                    getMe: () => ({ id: "p0" }),
+                    esc: (s) => String(s),
+                    initials: () => "AB",
+                    sendAction: (payload) => new Promise((resolve) => {
+                      sent.push(payload);
+                      resolvers.push(resolve);
+                    }),
+                    renderLeaderboard: () => "",
+                    showToast: (msg, isErr) => toasts.push({ msg, isErr }),
+                    resyncRoom: () => { resyncs += 1; },
+                    setTimeout: (fn) => { timerCb = fn; return 1; },
+                    clearTimeout: () => { timerCb = null; },
+                    state: { room: { code: "DRAW", round: 1, phase: "writing", template: "hidden-artist", players: [{ id: "p0", name: "A" }], hiddenArtist: { step: "draw", artistId: "p0", strokes: [], strokeSeq: 0, maxStrokes: 120, maxPoints: 3600 } } },
+                  };
+                  vm.runInNewContext(src, sandbox);
+                  const fire = (type, evt) => {
+                    for (const fn of listeners[type] || []) fn({ preventDefault() {}, ...evt });
+                  };
+                  const flushMicrotasks = () => new Promise((r) => setImmediate(r));
+                  return { sandbox, canvas, noticeEl, sent, toasts, fire, resolvers, flushMicrotasks, getTimer: () => timerCb, clearTimer: () => { timerCb = null; }, getResyncs: () => resyncs, elements };
                 };
-                vm.runInNewContext(src, sandbox);
-                const makeCanvas = (left, top, width, height) => ({
-                  getBoundingClientRect: () => ({ left, top, width, height }),
+
+                (async () => {
+                  // 1. Coordinate letterbox mapping
+                  const h0 = makeHarness();
+                  const makeCanvas = (left, top, width, height) => ({
+                    getBoundingClientRect: () => ({ left, top, width, height }),
+                  });
+                  assert.deepEqual(
+                    Array.from(h0.sandbox.haPointerToCanvas(makeCanvas(10, 20, 400, 300), { clientX: 210, clientY: 170 })),
+                    [400, 300]
+                  );
+                  assert.deepEqual(
+                    Array.from(h0.sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 100, clientY: 0 })),
+                    [0, 0]
+                  );
+                  assert.deepEqual(
+                    Array.from(h0.sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 500, clientY: 300 })),
+                    [800, 600]
+                  );
+                  assert.deepEqual(
+                    Array.from(h0.sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 300, clientY: 150 })),
+                    [400, 300]
+                  );
+                  assert.deepEqual(
+                    Array.from(h0.sandbox.haPointerToCanvas(makeCanvas(0, 0, 400, 500), { clientX: 0, clientY: 100 })),
+                    [0, 0]
+                  );
+                  assert.deepEqual(
+                    Array.from(h0.sandbox.haPointerToCanvas(makeCanvas(0, 0, 400, 500), { clientX: 400, clientY: 400 })),
+                    [800, 600]
+                  );
+
+                  // 2. Single in-flight request coalesces all waiting points into the next request
+                  const h1 = makeHarness();
+                  h1.sandbox.bindHiddenArtistCanvas(h1.canvas);
+                  h1.fire("pointerdown", { pointerId: 1, clientX: 10, clientY: 10 });
+                  h1.fire("pointermove", { pointerId: 1, clientX: 20, clientY: 20 });
+                  const firstTimer = h1.getTimer();
+                  assert.ok(firstTimer, "initial flush timer scheduled");
+                  h1.clearTimer();
+                  firstTimer();
+                  await h1.flushMicrotasks();
+                  assert.equal(h1.sent.length, 1);
+                  assert.deepEqual(Array.from(h1.sent[0].pts), [10, 10, 20, 20]);
+
+                  // While request #1 is still in flight, multiple moves arrive; zero extra requests queued.
+                  h1.fire("pointermove", { pointerId: 1, clientX: 30, clientY: 30 });
+                  h1.fire("pointermove", { pointerId: 1, clientX: 40, clientY: 40 });
+                  h1.fire("pointermove", { pointerId: 1, clientX: 50, clientY: 50 });
+                  assert.equal(h1.getTimer(), null, "must not queue another timer while request is in flight");
+                  assert.equal(h1.sent.length, 1);
+
+                  h1.resolvers.shift()({ ok: true, strokeSeq: 1, limitReached: false, maxStrokes: 120, maxPoints: 3600 });
+                  await h1.flushMicrotasks();
+                  await h1.flushMicrotasks();
+                  assert.equal(h1.sent.length, 2);
+                  assert.deepEqual(Array.from(h1.sent[1].pts), [30, 30, 40, 40, 50, 50]);
+
+                  // 3. Multi-touch: secondary finger is ignored and cannot jump stroke or end it early
+                  const h2 = makeHarness();
+                  h2.sandbox.bindHiddenArtistCanvas(h2.canvas);
+                  h2.fire("pointerdown", { pointerId: 1, clientX: 10, clientY: 10 });
+                  h2.fire("pointerdown", { pointerId: 2, clientX: 700, clientY: 500 });
+                  h2.fire("pointermove", { pointerId: 2, clientX: 750, clientY: 550 });
+                  h2.fire("pointermove", { pointerId: 1, clientX: 40, clientY: 40 });
+                  h2.fire("pointerup", { pointerId: 2, clientX: 750, clientY: 550 });
+                  h2.fire("pointermove", { pointerId: 1, clientX: 80, clientY: 80 });
+                  h2.fire("pointerup", { pointerId: 1, clientX: 80, clientY: 80 });
+                  await h2.flushMicrotasks();
+                  assert.equal(h2.sent.length, 1);
+                  assert.deepEqual(Array.from(h2.sent[0].pts), [10, 10, 40, 40, 80, 80]);
+
+                  // 4. Stroke limit stops local drawing, notifies artist, and resyncs on server rejection
+                  const h3 = makeHarness();
+                  h3.elements["ha-main"] = { innerHTML: "" };
+                  h3.elements["ha-side"] = { innerHTML: "" };
+                  h3.sandbox.mountHiddenArtist({ innerHTML: "" }, {
+                    code: "DRAW", round: 1, phase: "writing", template: "hidden-artist", isHost: false,
+                    players: [{ id: "p0", name: "A" }],
+                    hiddenArtist: { step: "draw", artistId: "p0", strokes: [{ id: "s0", color: "#111827", size: 5, pts: [5, 5] }], strokeSeq: 1, maxStrokes: 1, maxPoints: 3600, limitReached: true, limitReason: "strokes" },
+                  });
+                  h3.sandbox.bindHiddenArtistCanvas(h3.canvas);
+                  h3.fire("pointerdown", { pointerId: 1, clientX: 100, clientY: 100 });
+                  assert.equal(h3.sent.length, 0, "must not send or draw local stroke once limit is reached");
+                  assert.equal(h3.noticeEl.classList.hidden, false);
+                  assert.equal(h3.toasts.length, 1);
+
+                  // Server limit rejection triggers resync even if strokeSeq matches.
+                  const h4 = makeHarness();
+                  h4.elements["ha-main"] = { innerHTML: "" };
+                  h4.elements["ha-side"] = { innerHTML: "" };
+                  const root4 = { innerHTML: "" };
+                  h4.sandbox.mountHiddenArtist(root4, {
+                    code: "DRAW", round: 1, phase: "writing", template: "hidden-artist", isHost: false,
+                    players: [{ id: "p0", name: "A" }],
+                    hiddenArtist: { step: "draw", artistId: "p0", strokes: [], strokeSeq: 1, maxStrokes: 120, maxPoints: 3600, limitReached: false },
+                  });
+                  h4.sandbox.bindHiddenArtistCanvas(h4.canvas);
+                  h4.fire("pointerdown", { pointerId: 1, clientX: 10, clientY: 10 });
+                  h4.fire("pointerup", { pointerId: 1, clientX: 10, clientY: 10 });
+                  await h4.flushMicrotasks();
+                  assert.equal(h4.sent.length, 1);
+                  h4.resolvers.shift()({ ok: false, limitReached: true, limitReason: "points", strokeCount: 0, maxStrokes: 120, pointCount: 0, maxPoints: 3600, message: "Drawing limit reached" });
+                  await h4.flushMicrotasks();
+                  await h4.flushMicrotasks();
+                  assert.equal(h4.getResyncs(), 1);
+                  assert.equal(h4.noticeEl.classList.hidden, false);
+                  h4.sandbox.mountHiddenArtist(root4, {
+                    code: "DRAW", round: 1, phase: "writing", template: "hidden-artist", isHost: false,
+                    players: [{ id: "p0", name: "A" }],
+                    hiddenArtist: { step: "draw", artistId: "p0", strokes: [], strokeSeq: 1, maxStrokes: 120, maxPoints: 3600, limitReached: true, limitReason: "points" },
+                  });
+                  assert.equal(vm.runInNewContext("haStrokes.length", h4.sandbox), 0);
+                })().catch((err) => {
+                  console.error(err);
+                  process.exit(1);
                 });
-                // Exact 4:3 box (400x300)
-                assert.deepEqual(
-                  Array.from(sandbox.haPointerToCanvas(makeCanvas(10, 20, 400, 300), { clientX: 210, clientY: 170 })),
-                  [400, 300]
-                );
-                // Wider than 4:3 box (600x300 -> 400x300 centered, 100px letterbox each side)
-                assert.deepEqual(
-                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 100, clientY: 0 })),
-                  [0, 0]
-                );
-                assert.deepEqual(
-                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 500, clientY: 300 })),
-                  [800, 600]
-                );
-                assert.deepEqual(
-                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 600, 300), { clientX: 300, clientY: 150 })),
-                  [400, 300]
-                );
-                // Taller than 4:3 box (400x500 -> 400x300 centered, 100px letterbox top/bottom)
-                assert.deepEqual(
-                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 400, 500), { clientX: 0, clientY: 100 })),
-                  [0, 0]
-                );
-                assert.deepEqual(
-                  Array.from(sandbox.haPointerToCanvas(makeCanvas(0, 0, 400, 500), { clientX: 400, clientY: 400 })),
-                  [800, 600]
-                );
             """
             res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr or res.stdout)

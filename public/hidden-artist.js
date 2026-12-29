@@ -4,6 +4,9 @@ const HA_CANVAS_W = 800;
 const HA_CANVAS_H = 600;
 const HA_FLUSH_MS = 90;
 const HA_MIN_MOVE_PX = 3;
+const HA_MAX_CHUNK_COORDS = 600; // Matches server MAX_POINTS_PER_CHUNK (300 points).
+const HA_DEFAULT_MAX_STROKES = 120;
+const HA_DEFAULT_MAX_POINTS = 3600;
 
 const HA_COLOR_NAMES = {
   "#111827": "Black",
@@ -21,22 +24,195 @@ let haBrushSize = 5;
 let haStrokes = [];
 let haLastSeq = 0;
 let haActiveStrokeId = "";
-let haPendingPts = [];
+let haActivePointerId = null;
+let haPendingStroke = null; // { strokeId, color, size, pts }
+let haQueuedOps = [];
+let haUploadInFlight = false;
 let haLastLocalPt = null;
 let haFlushTimer = null;
 let haStrokeCounter = 0;
 let haDraftGuess = "";
 let haLastFeedbackSeq = 0;
-let haUploadChain = Promise.resolve();
+let haMaxStrokes = HA_DEFAULT_MAX_STROKES;
+let haMaxPoints = HA_DEFAULT_MAX_POINTS;
+let haLimitReached = false;
+let haLimitReason = "";
+let haLimitNotified = false;
+let haNeedsCanvasResync = false;
 
-function haQueueAction(payload, onDone) {
-  haUploadChain = haUploadChain
-    .then(() => sendAction(payload))
+function haTotalPoints() {
+  let total = 0;
+  for (let i = 0; i < haStrokes.length; i += 1) {
+    total += Math.floor(((haStrokes[i].pts || []).length) / 2);
+  }
+  return total;
+}
+
+function haLimitMessage(reason) {
+  return reason === "strokes"
+    ? "Stroke limit reached — tap Undo or Clear to keep drawing."
+    : "Drawing limit reached — tap Undo or Clear to keep drawing.";
+}
+
+function haClearUnsentStrokes() {
+  if (haFlushTimer) {
+    clearTimeout(haFlushTimer);
+    haFlushTimer = null;
+  }
+  haPendingStroke = null;
+  haQueuedOps = haQueuedOps.filter((op) => op.type !== "ha_stroke");
+}
+
+function haPushStrokeOp(strokeId, color, size, pts) {
+  if (!strokeId || !Array.isArray(pts) || pts.length < 2) return;
+  let offset = 0;
+  while (offset < pts.length) {
+    const tail = haQueuedOps.length ? haQueuedOps[haQueuedOps.length - 1] : null;
+    if (
+      tail &&
+      tail.type === "ha_stroke" &&
+      tail.strokeId === strokeId &&
+      tail.color === color &&
+      tail.size === size &&
+      tail.pts.length < HA_MAX_CHUNK_COORDS
+    ) {
+      const space = HA_MAX_CHUNK_COORDS - tail.pts.length;
+      const take = Math.min(space, pts.length - offset);
+      for (let i = 0; i < take; i += 1) tail.pts.push(pts[offset + i]);
+      offset += take;
+    } else {
+      const take = Math.min(HA_MAX_CHUNK_COORDS, pts.length - offset);
+      haQueuedOps.push({
+        type: "ha_stroke",
+        strokeId,
+        color,
+        size,
+        pts: pts.slice(offset, offset + take),
+      });
+      offset += take;
+    }
+  }
+}
+
+function haCommitPendingStroke() {
+  if (!haPendingStroke) return;
+  const pending = haPendingStroke;
+  haPendingStroke = null;
+  haPushStrokeOp(pending.strokeId, pending.color, pending.size, pending.pts);
+}
+
+function haNextUploadOp() {
+  if (haQueuedOps.length) {
+    const next = haQueuedOps.shift();
+    if (
+      next.type === "ha_stroke" &&
+      haPendingStroke &&
+      haPendingStroke.strokeId === next.strokeId &&
+      haPendingStroke.color === next.color &&
+      haPendingStroke.size === next.size &&
+      next.pts.length < HA_MAX_CHUNK_COORDS
+    ) {
+      const space = HA_MAX_CHUNK_COORDS - next.pts.length;
+      const take = Math.min(space, haPendingStroke.pts.length);
+      if (take > 0) {
+        next.pts.push(...haPendingStroke.pts.splice(0, take));
+        if (haPendingStroke.pts.length < 2) haPendingStroke = null;
+      }
+    }
+    return next;
+  }
+  if (haPendingStroke && haPendingStroke.pts.length >= 2) {
+    const take = Math.min(HA_MAX_CHUNK_COORDS, haPendingStroke.pts.length);
+    const pts = haPendingStroke.pts.splice(0, take);
+    const op = {
+      type: "ha_stroke",
+      strokeId: haPendingStroke.strokeId,
+      color: haPendingStroke.color,
+      size: haPendingStroke.size,
+      pts,
+    };
+    if (haPendingStroke.pts.length < 2) haPendingStroke = null;
+    return op;
+  }
+  return null;
+}
+
+function haNotifyLimit(reason, explicitMessage) {
+  const cleanReason = reason || (haStrokes.length >= haMaxStrokes ? "strokes" : "points");
+  haLimitReached = true;
+  haLimitReason = cleanReason;
+  haUpdateToolbarState();
+  if (!haLimitNotified) {
+    haLimitNotified = true;
+    showToast(explicitMessage || haLimitMessage(cleanReason), true);
+  }
+}
+
+function haResetLimitIfBelow() {
+  if (haStrokes.length < haMaxStrokes && haTotalPoints() < haMaxPoints) {
+    haLimitReached = false;
+    haLimitReason = "";
+    haLimitNotified = false;
+  }
+}
+
+function haApplyLimitStatus(res, fromStroke) {
+  if (!res) return;
+  if (Number(res.maxStrokes) > 0) haMaxStrokes = Number(res.maxStrokes);
+  if (Number(res.maxPoints) > 0) haMaxPoints = Number(res.maxPoints);
+  if (res.limitReached) {
+    const serverPts = Number(res.pointCount);
+    const serverStrokes = Number(res.strokeCount);
+    const localAhead =
+      !res.ok ||
+      (Number.isFinite(serverPts) && haTotalPoints() > serverPts) ||
+      (Number.isFinite(serverStrokes) && haStrokes.length > serverStrokes);
+    haClearUnsentStrokes();
+    haActiveStrokeId = "";
+    haActivePointerId = null;
+    haLastLocalPt = null;
+    haNotifyLimit(res.limitReason || "", res.message || "");
+    if (fromStroke && localAhead) {
+      haNeedsCanvasResync = true;
+      resyncRoom();
+    }
+  } else if (res.limitReached === false) {
+    haLimitReached = false;
+    haLimitReason = "";
+    haLimitNotified = false;
+    haUpdateToolbarState();
+  }
+}
+
+function haPumpUploads() {
+  if (haUploadInFlight) return;
+  if (haFlushTimer) {
+    clearTimeout(haFlushTimer);
+    haFlushTimer = null;
+  }
+  const op = haNextUploadOp();
+  if (!op) return;
+  haUploadInFlight = true;
+  Promise.resolve()
+    .then(() => sendAction(op))
     .then((res) => {
-      if (onDone) onDone(res);
+      if (op.type === "ha_stroke" && res?.strokeSeq && Number(res.strokeSeq) > haLastSeq) {
+        haLastSeq = Number(res.strokeSeq);
+      }
+      haApplyLimitStatus(res, op.type === "ha_stroke");
+      return res;
     })
-    .catch(() => {});
-  return haUploadChain;
+    .catch(() => null)
+    .then((res) => {
+      haUploadInFlight = false;
+      if (haQueuedOps.length > 0 || (haPendingStroke && haPendingStroke.pts.length >= 2)) {
+        if (res) {
+          haPumpUploads();
+        } else {
+          haScheduleFlush();
+        }
+      }
+    });
 }
 
 function haRole(room) {
@@ -128,6 +304,16 @@ function haUpdateToolbarState() {
   });
   const undoBtn = document.getElementById("btn-ha-undo");
   if (undoBtn) undoBtn.disabled = haStrokes.length === 0;
+  const notice = document.getElementById("ha-limit-notice");
+  if (notice) {
+    if (haLimitReached) {
+      notice.textContent = haLimitMessage(haLimitReason);
+      notice.classList.remove("hidden");
+    } else {
+      notice.textContent = "";
+      notice.classList.add("hidden");
+    }
+  }
 }
 
 // Called directly from connection.js on lightweight `ha_draw` SSE messages.
@@ -145,6 +331,7 @@ function handleHiddenArtistDrawEvent(msg) {
 
   if (msg.op === "clear") {
     haStrokes = [];
+    haResetLimitIfBelow();
     haRepaintCanvas();
     haUpdateToolbarState();
     return;
@@ -158,6 +345,7 @@ function handleHiddenArtistDrawEvent(msg) {
     } else {
       haStrokes.pop();
     }
+    haResetLimitIfBelow();
     haRepaintCanvas();
     haUpdateToolbarState();
     return;
@@ -296,6 +484,7 @@ function renderHiddenArtistToolbar(room) {
           <button type="button" id="btn-ha-clear" class="btn btn-coral ha-tool-btn">Clear</button>
         </div>
       </div>
+      <div id="ha-limit-notice" class="ha-limit-notice ${haLimitReached ? "" : "hidden"}" role="status" aria-live="polite">${haLimitReached ? esc(haLimitMessage(haLimitReason)) : ""}</div>
     </div>`;
 }
 
@@ -498,36 +687,20 @@ function renderHiddenArtistSide(room) {
   return `${hostBar}${statusHtml}`;
 }
 
-// --- Stroke upload batching ---
-function haFlushPendingPoints(forceStrokeId) {
-  if (haFlushTimer) {
-    clearTimeout(haFlushTimer);
-    haFlushTimer = null;
+// --- Stroke upload batching (single request in flight, coalesces pending points) ---
+function haFlushPendingPoints(forceCommit) {
+  if (forceCommit) {
+    haCommitPendingStroke();
   }
-  const sid = forceStrokeId || haActiveStrokeId;
-  if (!sid || haPendingPts.length < 2) return;
-  const pts = haPendingPts.splice(0, haPendingPts.length);
-  haQueueAction(
-    {
-      type: "ha_stroke",
-      strokeId: sid,
-      color: haBrushColor,
-      size: haBrushSize,
-      pts,
-    },
-    (res) => {
-      if (res?.strokeSeq && Number(res.strokeSeq) > haLastSeq) {
-        haLastSeq = Number(res.strokeSeq);
-      }
-    }
-  );
+  if (haUploadInFlight) return;
+  haPumpUploads();
 }
 
 function haScheduleFlush() {
-  if (haFlushTimer) return;
+  if (haUploadInFlight || haFlushTimer) return;
   haFlushTimer = setTimeout(() => {
     haFlushTimer = null;
-    haFlushPendingPoints();
+    haPumpUploads();
   }, HA_FLUSH_MS);
 }
 
@@ -564,25 +737,45 @@ function bindHiddenArtistCanvas(canvas) {
 
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+    if (haActivePointerId !== null || e.isPrimary === false) return;
     e.preventDefault();
+    if (haStrokes.length >= haMaxStrokes) {
+      haNotifyLimit("strokes");
+      return;
+    }
+    if (haTotalPoints() >= haMaxPoints) {
+      haNotifyLimit("points");
+      return;
+    }
+    haActivePointerId = e.pointerId !== undefined ? e.pointerId : 0;
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {}
     const [x, y] = haPointerToCanvas(canvas, e);
+    haCommitPendingStroke();
     haStrokeCounter += 1;
     haActiveStrokeId = `s-${Date.now().toString(36)}-${haStrokeCounter}`;
     haLastLocalPt = [x, y];
     const stroke = { id: haActiveStrokeId, color: haBrushColor, size: haBrushSize, pts: [x, y] };
     haStrokes.push(stroke);
-    haPendingPts = [x, y];
+    haPendingStroke = { strokeId: haActiveStrokeId, color: haBrushColor, size: haBrushSize, pts: [x, y] };
     haDrawSegment(ctx, stroke, 0);
     haUpdateToolbarState();
     haScheduleFlush();
   });
 
   canvas.addEventListener("pointermove", (e) => {
-    if (!haActiveStrokeId) return;
+    const pid = e.pointerId !== undefined ? e.pointerId : 0;
+    if (!haActiveStrokeId || pid !== haActivePointerId) return;
     e.preventDefault();
+    if (haTotalPoints() >= haMaxPoints) {
+      haNotifyLimit("points");
+      haFlushPendingPoints(true);
+      haActiveStrokeId = "";
+      haActivePointerId = null;
+      haLastLocalPt = null;
+      return;
+    }
     const [x, y] = haPointerToCanvas(canvas, e);
     if (haLastLocalPt) {
       const dx = x - haLastLocalPt[0];
@@ -594,20 +787,34 @@ function bindHiddenArtistCanvas(canvas) {
     if (!stroke || stroke.id !== haActiveStrokeId) return;
     const prevLen = stroke.pts.length;
     stroke.pts.push(x, y);
-    haPendingPts.push(x, y);
+    if (haPendingStroke && haPendingStroke.strokeId === haActiveStrokeId) {
+      haPendingStroke.pts.push(x, y);
+    } else {
+      haPushStrokeOp(haActiveStrokeId, stroke.color, stroke.size, [x, y]);
+    }
     haDrawSegment(ctx, stroke, Math.max(0, prevLen - 2));
+    if (haTotalPoints() >= haMaxPoints) {
+      haNotifyLimit("points");
+      haFlushPendingPoints(true);
+      haActiveStrokeId = "";
+      haActivePointerId = null;
+      haLastLocalPt = null;
+      return;
+    }
     haScheduleFlush();
   });
 
-  const endStroke = () => {
-    if (!haActiveStrokeId) return;
-    const finishedId = haActiveStrokeId;
-    haFlushPendingPoints(finishedId);
+  const endStroke = (e) => {
+    const pid = e && e.pointerId !== undefined ? e.pointerId : 0;
+    if (!haActiveStrokeId || pid !== haActivePointerId) return;
+    haFlushPendingPoints(true);
     haActiveStrokeId = "";
+    haActivePointerId = null;
     haLastLocalPt = null;
   };
   canvas.addEventListener("pointerup", endStroke);
   canvas.addEventListener("pointercancel", endStroke);
+  canvas.addEventListener("lostpointercapture", endStroke);
 }
 
 function bindHiddenArtistMain(room) {
@@ -637,18 +844,24 @@ function bindHiddenArtistMain(room) {
     });
   });
   on("btn-ha-undo", () => {
-    if (haActiveStrokeId) haFlushPendingPoints(haActiveStrokeId);
+    if (haActiveStrokeId) haCommitPendingStroke();
     haActiveStrokeId = "";
-    haQueueAction({ type: "ha_undo" });
+    haActivePointerId = null;
+    haLastLocalPt = null;
+    haQueuedOps.push({ type: "ha_undo" });
+    haPumpUploads();
   });
   on("btn-ha-clear", () => {
-    if (haActiveStrokeId) {
+    if (haFlushTimer) {
       clearTimeout(haFlushTimer);
       haFlushTimer = null;
-      haPendingPts = [];
-      haActiveStrokeId = "";
     }
-    haQueueAction({ type: "ha_clear" });
+    haPendingStroke = null;
+    haActiveStrokeId = "";
+    haActivePointerId = null;
+    haLastLocalPt = null;
+    haQueuedOps = [{ type: "ha_clear" }];
+    haPumpUploads();
   });
 
   const input = document.getElementById("ha-guess-input");
@@ -686,22 +899,39 @@ function mountHiddenArtist(root, room) {
   const choicesKey = ha.step === "pick" ? (ha.wordChoices || []).map((c) => c.word).join("|") : "";
   const mountKey = [cardKey, room.phase, role, Boolean(ha.mySolved), room.isHost, ha.artistName, choicesKey].join(":");
 
+  if (Number(ha.maxStrokes) > 0) haMaxStrokes = Number(ha.maxStrokes);
+  if (Number(ha.maxPoints) > 0) haMaxPoints = Number(ha.maxPoints);
+
   const isNewRound = haCardKey !== cardKey;
   if (isNewRound) {
     haCardKey = cardKey;
     haDraftGuess = "";
     haLastFeedbackSeq = 0;
     haActiveStrokeId = "";
-    haPendingPts = [];
+    haActivePointerId = null;
+    haLastLocalPt = null;
+    haPendingStroke = null;
+    haQueuedOps = [];
+    haNeedsCanvasResync = false;
+    haLimitReached = Boolean(ha.limitReached);
+    haLimitReason = ha.limitReason || "";
+    haLimitNotified = false;
     if (haFlushTimer) {
       clearTimeout(haFlushTimer);
       haFlushTimer = null;
     }
     haStrokes = haCloneStrokes(ha.strokes);
     haLastSeq = Number(ha.strokeSeq || 0);
-  } else if (!haActiveStrokeId && Number(ha.strokeSeq || 0) !== haLastSeq) {
+  } else if (haNeedsCanvasResync || (!haActiveStrokeId && Number(ha.strokeSeq || 0) !== haLastSeq)) {
+    haNeedsCanvasResync = false;
     haStrokes = haCloneStrokes(ha.strokes);
     haLastSeq = Number(ha.strokeSeq || 0);
+    if (ha.limitReached) {
+      haLimitReached = true;
+      haLimitReason = ha.limitReason || "";
+    } else {
+      haResetLimitIfBelow();
+    }
   }
 
   if (haMountKey !== mountKey || !document.getElementById("ha-main")) {

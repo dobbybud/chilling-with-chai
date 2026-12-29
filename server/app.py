@@ -1497,8 +1497,15 @@ def handle_action(
                 return 403, {"type": "error", "message": "Only the artist can pick the word."}
             try:
                 raw_idx = data.get("index")
-                idx = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else int(raw_idx)
-            except (TypeError, ValueError):
+                if isinstance(raw_idx, bool) or raw_idx is None:
+                    raise ValueError("invalid index")
+                if isinstance(raw_idx, int):
+                    idx = raw_idx
+                elif isinstance(raw_idx, str):
+                    idx = int(raw_idx.strip())
+                else:
+                    raise ValueError("invalid index")
+            except (TypeError, ValueError, OverflowError):
                 return 400, {"type": "error", "message": "Choose one of the three words."}
             if not hidden_artist.pick_word(room, client_id, idx):
                 return 400, {"type": "error", "message": "Choose one of the three words."}
@@ -1521,10 +1528,25 @@ def handle_action(
                 data.get("size"),
                 data.get("pts"),
             )
+            limit_status = hidden_artist.drawing_limit_status(room.get("hiddenArtist") or {})
             if delta:
                 broadcast_drawing_delta(room, delta)
-                return 200, {"ok": True, "strokeSeq": delta["seq"]}
-            return 200, {"ok": False}
+                resp = {"ok": True, "strokeSeq": delta["seq"], **limit_status}
+                if limit_status["limitReached"]:
+                    resp["message"] = (
+                        "Stroke limit reached — tap Undo or Clear to keep drawing."
+                        if limit_status["limitReason"] == "strokes"
+                        else "Drawing limit reached — tap Undo or Clear to keep drawing."
+                    )
+                return 200, resp
+            resp = {"ok": False, **limit_status}
+            if limit_status["limitReached"]:
+                resp["message"] = (
+                    "Stroke limit reached — tap Undo or Clear to keep drawing."
+                    if limit_status["limitReason"] == "strokes"
+                    else "Drawing limit reached — tap Undo or Clear to keep drawing."
+                )
+            return 200, resp
 
         if action_type == "ha_undo":
             if not hidden_artist.is_hidden_artist(room) or not hidden_artist.is_artist(room, client_id):
@@ -1532,7 +1554,7 @@ def handle_action(
             delta = hidden_artist.undo_stroke(room, client_id)
             if delta:
                 broadcast_drawing_delta(room, delta)
-            return 200, {"ok": True}
+            return 200, {"ok": True, **hidden_artist.drawing_limit_status(room.get("hiddenArtist") or {})}
 
         if action_type == "ha_clear":
             if not hidden_artist.is_hidden_artist(room) or (
@@ -1542,7 +1564,7 @@ def handle_action(
             delta = hidden_artist.clear_drawing(room, client_id)
             if delta:
                 broadcast_drawing_delta(room, delta)
-            return 200, {"ok": True}
+            return 200, {"ok": True, **hidden_artist.drawing_limit_status(room.get("hiddenArtist") or {})}
 
         if action_type == "md_pass_clue":
             if mind_dial.is_mind_dial(room) and room["phase"] == Phases.WRITING and mind_dial.pass_clue(room):
