@@ -925,6 +925,18 @@ class ArcadeStore:
             admin_granted_by=clean_granter,
         )
 
+    def set_release_approver(self, email: str, github_login: str) -> Optional[Dict]:
+        """Record that the owner wants this admin to approve releases. GitHub decides whether they can."""
+        target = (email or "").strip().lower()
+        with self.lock:
+            user = next((u for u in self.data["users"] if u["email"] == target), None)
+            if not user or user.get("role") != "admin":
+                return None
+            user["githubLogin"] = github_login
+            user["releaseApprover"] = True
+            self._save_locked()
+            return copy.deepcopy(user)
+
     def remove_admin(self, email: str) -> Optional[Dict]:
         target = (email or "").strip().lower()
         if not target or target == ADMIN_EMAIL:
@@ -939,6 +951,8 @@ class ArcadeStore:
                 return None
             user["role"] = "author"
             user["adminGrantedBy"] = ""
+            # githubLogin stays, so the owner is reminded while GitHub still lets them approve.
+            user.pop("releaseApprover", None)
             user.pop("adminGrantedAt", None)
             for inv in self.data["invites"]:
                 inv_email = str(inv.get("email") or "").strip().lower()
@@ -1022,7 +1036,9 @@ class ArcadeStore:
             self._save_locked()
             return copy.deepcopy(invite)
 
-    def create_admin_invite(self, email: str, created_by: str, ttl_ms: int = ADMIN_INVITE_TTL_MS) -> Dict:
+    def create_admin_invite(
+        self, email: str, created_by: str, ttl_ms: int = ADMIN_INVITE_TTL_MS, github_login: str = ""
+    ) -> Dict:
         clean_email = (email or "").strip().lower()
         clean_creator = (created_by or ADMIN_EMAIL).strip().lower()
         now_ms = _now_ms()
@@ -1044,6 +1060,7 @@ class ArcadeStore:
                 "email": clean_email,
                 "role": "admin",
                 "createdBy": clean_creator,
+                "githubLogin": github_login,
                 "createdAt": now_ms,
                 "expiresAt": now_ms + max(1000, int(ttl_ms)),
                 "usedBy": None,
