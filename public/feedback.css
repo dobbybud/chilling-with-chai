@@ -867,6 +867,25 @@
   align-items: center;
 }
 
+/* phone.css makes every .text-input full width. In this row only the search box stretches (issue #226). */
+.fb-board-search-row .fb-sort-select {
+  width: auto;
+}
+
+@media (max-width: 440px) {
+  .fb-board-search-row {
+    flex-wrap: wrap;
+  }
+
+  .fb-board-search-row .fb-search-input {
+    flex-basis: 100%;
+  }
+
+  .fb-board-search-row .fb-sort-select {
+    flex: 1 1 auto;
+  }
+}
+
 .fb-search-input {
   flex: 1 1 auto;
   min-width: 0;
