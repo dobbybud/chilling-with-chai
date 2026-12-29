@@ -360,6 +360,8 @@ function renderArcadeHub() {
   }
   const saved = loadSession();
   const defaultName = saved.lastName || "";
+  const starterGameId = "great-minds";
+  const starterIndex = state.arcadeGames.findIndex(game => game.id === starterGameId);
 
   return `
     <section class="arcade-hub">
@@ -398,7 +400,7 @@ function renderArcadeHub() {
 
       <div class="arcade-ranking-bar">
         <div class="arcade-ranking-title">🔥 Popular Party Games</div>
-        <span class="arcade-ranking-meta">Ranked by popularity • Updates daily</span>
+        <span class="arcade-ranking-meta">Popularity ranks update daily</span>
       </div>
 
       <div id="arcade-games-grid" class="games-grid">
@@ -411,6 +413,7 @@ function renderArcadeHub() {
                 <div class="game-card-top">
                   <div class="game-card-top-left">
                     <span class="game-icon">${esc(g.icon)}</span>
+                    ${g.id === starterGameId ? '<span class="game-start-badge">Start here</span>' : ""}
                   </div>
                 </div>
                 <h3>${esc(g.title)}</h3>
@@ -430,6 +433,11 @@ function renderArcadeHub() {
               </article>
             `;
           })
+          .reduce((orderedCards, card, index) => {
+            if (index === starterIndex) orderedCards.unshift(card);
+            else orderedCards.push(card);
+            return orderedCards;
+          }, [])
           .join("")}
         <article id="card-feedback-hub" class="game-card create-game-card" role="button" tabindex="0" aria-label="Help me improve Chilling with Chai">
           <div class="game-card-top">
@@ -465,7 +473,13 @@ function bindArcadeEvents() {
     }
   });
   document.getElementById("btn-hero-host")?.addEventListener("click", () => {
-    document.getElementById("arcade-games-grid")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const grid = document.getElementById("arcade-games-grid");
+    if (!grid) return;
+    const headerHeight = document.getElementById("topbar")?.offsetHeight || 0;
+    window.scrollBy({
+      top: grid.getBoundingClientRect().top - headerHeight,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
   });
 
   const codeInput = document.getElementById("join-code");
