@@ -917,9 +917,11 @@ class ArcadeStore:
             user["adminGrantedBy"] = ""
             user.pop("adminGrantedAt", None)
             for inv in self.data["invites"]:
+                inv_email = str(inv.get("email") or "").strip().lower()
+                inv_creator = str(inv.get("createdBy") or "").strip().lower()
                 if (
                     inv.get("role") == "admin"
-                    and inv.get("email") == target
+                    and (inv_email == target or inv_creator == target)
                     and not inv.get("revoked")
                     and not inv.get("usedBy")
                 ):
@@ -942,6 +944,23 @@ class ArcadeStore:
         except (TypeError, ValueError):
             return True
 
+    @classmethod
+    def _is_valid_admin_invite(cls, inv: Dict, now_ms: Optional[int] = None) -> bool:
+        if inv.get("role") != "admin":
+            return False
+        clean_email = str(inv.get("email") or "").strip().lower()
+        if not clean_email or "@" not in clean_email:
+            return False
+        expires_at = inv.get("expiresAt")
+        if expires_at is None or isinstance(expires_at, bool):
+            return False
+        try:
+            if int(expires_at) <= 0:
+                return False
+        except (TypeError, ValueError):
+            return False
+        return not cls._is_invite_expired(inv, now_ms)
+
     def list_invites(self) -> List[Dict]:
         with self.lock:
             return copy.deepcopy(sorted(self.data["invites"], key=lambda i: -i["createdAt"]))
@@ -955,7 +974,7 @@ class ArcadeStore:
                 if inv.get("role") == "admin"
                 and not inv.get("revoked")
                 and not inv.get("usedBy")
-                and not self._is_invite_expired(inv, now_ms)
+                and self._is_valid_admin_invite(inv, now_ms)
             ]
             pending.sort(key=lambda i: -int(i.get("createdAt") or 0))
             return copy.deepcopy(pending)
@@ -1047,7 +1066,10 @@ class ArcadeStore:
                     continue
                 if role and inv.get("role") != role:
                     continue
-                if self._is_invite_expired(inv, now_ms):
+                if role == "admin" or inv.get("role") == "admin":
+                    if not self._is_valid_admin_invite(inv, now_ms):
+                        continue
+                elif self._is_invite_expired(inv, now_ms):
                     continue
                 if clean_code:
                     if hmac.compare_digest(
@@ -1078,7 +1100,10 @@ class ArcadeStore:
                 return None
             if role and inv.get("role") != role:
                 return None
-            if self._is_invite_expired(inv, now_ms):
+            if role == "admin" or inv.get("role") == "admin":
+                if not self._is_valid_admin_invite(inv, now_ms):
+                    return None
+            elif self._is_invite_expired(inv, now_ms):
                 return None
             inv["usedBy"] = (used_by_email or "").strip().lower()
             inv["usedAt"] = now_ms

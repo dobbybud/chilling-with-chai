@@ -420,12 +420,12 @@
     return `
       <section class="admin-auth-wrap">
         <div class="admin-auth-card">
-          <div class="admin-auth-badge">${hasInviteBanner ? "🔒 Admin Invite" : "🔒 Owner Only"}</div>
+          <div class="admin-auth-badge">${hasInviteBanner ? "🔒 Admin Invite" : "🔒 Admins Only"}</div>
           <h1>Arcade Admin</h1>
           ${
             hasInviteBanner
               ? `<div class="admin-invite-banner" role="status">You are invited as an admin. Sign in to accept.</div>`
-              : `<p class="admin-auth-sub">This view is restricted to the authenticated arcade owner.</p>`
+              : `<p class="admin-auth-sub">This view is restricted to the owner and invited admins.</p>`
           }
           ${adminState.error ? `<div class="admin-alert-err">${esc(adminState.error)}</div>` : ""}
 
@@ -469,7 +469,7 @@
 
           ${
             !cfg.googleEnabled && !cfg.passcodeEnabled
-              ? `<div class="admin-alert-err">Owner authentication is not configured on this server (set <code>GOOGLE_CLIENT_ID</code> or <code>ADMIN_INVITE_CODE</code>).</div>`
+              ? `<div class="admin-alert-err">Admin authentication is not configured on this server (set <code>GOOGLE_CLIENT_ID</code> or <code>ADMIN_INVITE_CODE</code>).</div>`
               : ""
           }
         </div>
@@ -2535,7 +2535,7 @@
                                     </div>
                                     <div class="admin-access-actions">
                                       <button type="button" class="btn btn-ghost btn-xs" data-copy-invite="${esc(code)}" data-copy-path="${esc(inv.invitePath || `/admin?invite=${code}`)}">Copy Link</button>
-                                      <button type="button" class="btn btn-ghost btn-xs" data-revoke-invite="${esc(code)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Revoking..." : "Revoke"}</button>
+                                      <button type="button" class="btn btn-ghost btn-xs" data-revoke-invite="${esc(code)}" data-revoke-email="${esc(inv.email)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Revoking..." : "Revoke"}</button>
                                     </div>
                                   </div>
                                 `;
@@ -2715,6 +2715,11 @@
       btn.addEventListener("click", async () => {
         const code = String(btn.dataset.revokeInvite || "").trim().toUpperCase();
         if (!code) return;
+        const email = String(btn.dataset.revokeEmail || "").trim().toLowerCase();
+        const label = email || code;
+        if (typeof window.confirm === "function" && !window.confirm(`Revoke the pending admin invite for ${label}?`)) {
+          return;
+        }
         adminState.busyKey = `admin-revoke-${code}`;
         adminState.error = "";
         repaint();
@@ -2739,6 +2744,14 @@
       btn.addEventListener("click", async () => {
         const email = String(btn.dataset.removeAdmin || "").trim().toLowerCase();
         if (!email) return;
+        if (
+          typeof window.confirm === "function" &&
+          !window.confirm(
+            `Remove admin access for ${email}? They will be signed out and any pending admin invites they created will be revoked.`
+          )
+        ) {
+          return;
+        }
         adminState.busyKey = `admin-remove-${email}`;
         adminState.error = "";
         repaint();

@@ -1019,6 +1019,164 @@ class TestAdminAnalytics(unittest.TestCase):
         finally:
             app_mod.verify_google_id_token = orig_verify
 
+    def test_remove_admin_revokes_pending_invites_created_by_removed_admin(self):
+        # Login as owner and invite Alice
+        _, login_raw, _ = self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})
+        owner_hdr = {"Authorization": f"Bearer {json.loads(login_raw)['token']}"}
+
+        _, alice_inv_raw, _ = self._invoke(
+            "POST", "/api/analytics/admin-invites", body={"email": "alice@example.com"}, headers=owner_hdr
+        )
+        alice_inv = json.loads(alice_inv_raw)["invite"]
+        st_alice, alice_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": alice_inv["code"], "email": "alice@example.com"},
+        )
+        self.assertEqual(st_alice, 200)
+        alice_hdr = {"Authorization": f"Bearer {json.loads(alice_raw)['token']}"}
+
+        # Alice creates a pending admin invite for Bob, a used admin invite for Carol, and a pending editor invite
+        _, bob_inv_raw, _ = self._invoke(
+            "POST", "/api/analytics/admin-invites", body={"email": "bob@example.com"}, headers=alice_hdr
+        )
+        bob_inv = json.loads(bob_inv_raw)["invite"]
+        # Verify creator matching is case-insensitive / trimmed
+        with self.test_store.lock:
+            for item in self.test_store.data["invites"]:
+                if item["code"] == bob_inv["code"]:
+                    item["createdBy"] = "  ALICE@EXAMPLE.COM  "
+
+        _, carol_inv_raw, _ = self._invoke(
+            "POST", "/api/analytics/admin-invites", body={"email": "carol@example.com"}, headers=alice_hdr
+        )
+        carol_inv = json.loads(carol_inv_raw)["invite"]
+        st_carol, carol_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": carol_inv["code"], "email": "carol@example.com"},
+        )
+        self.assertEqual(st_carol, 200)
+        carol_tok = json.loads(carol_raw)["token"]
+
+        editor_inv = self.test_store.create_invite("editor-by-alice@example.com", "alice@example.com", role="editor")
+
+        # Owner creates a pending admin invite for Dave (must stay active when Alice is removed)
+        _, dave_inv_raw, _ = self._invoke(
+            "POST", "/api/analytics/admin-invites", body={"email": "dave@example.com"}, headers=owner_hdr
+        )
+        dave_inv = json.loads(dave_inv_raw)["invite"]
+
+        # Remove Alice -> Bob's pending admin invite created by Alice must be revoked
+        st_rm, rm_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/admins/remove",
+            body={"email": "alice@example.com"},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_rm, 200)
+        pending_codes = [i["code"] for i in json.loads(rm_raw)["overview"]["adminAccess"]["pendingInvites"]]
+        self.assertNotIn(bob_inv["code"], pending_codes)
+        self.assertIn(dave_inv["code"], pending_codes)
+        self.assertIsNone(self.test_store.find_active_invite(code=bob_inv["code"], role="admin"))
+        self.assertIsNotNone(self.test_store.find_active_invite(code=dave_inv["code"], role="admin"))
+
+        st_bob_claim, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": bob_inv["code"], "email": "bob@example.com"},
+        )
+        self.assertEqual(st_bob_claim, 401)
+
+        # Already-used admin invite created by Alice is untouched and Carol stays admin
+        stored_carol_inv = next(i for i in self.test_store.list_invites() if i["code"] == carol_inv["code"])
+        self.assertFalse(stored_carol_inv["revoked"])
+        st_carol_ov, _, _ = self._invoke(
+            "GET", "/api/analytics/overview", headers={"Authorization": f"Bearer {carol_tok}"}
+        )
+        self.assertEqual(st_carol_ov, 200)
+
+        # Non-admin pending invite created by Alice is untouched
+        self.assertIsNotNone(self.test_store.find_active_invite(code=editor_inv["code"]))
+
+    def test_legacy_admin_invites_without_email_and_expiry_rejected(self):
+        import time
+
+        future_ms = int(time.time() * 1000) + 3_600_000
+        legacy_create = self.test_store.create_invite("legacy@example.com", ADMIN_EMAIL, role="admin")
+        editor_legacy = self.test_store.create_invite("ed-legacy@example.com", ADMIN_EMAIL, role="editor")
+        bad_records = [
+            {"code": "LEGACYNOEXP1", "email": "noexp@example.com", "role": "admin", "createdBy": ADMIN_EMAIL, "createdAt": 1, "usedBy": None, "usedAt": None, "revoked": False},
+            {"code": "LEGACYZERO01", "email": "zeroexp@example.com", "role": "admin", "createdBy": ADMIN_EMAIL, "createdAt": 1, "expiresAt": 0, "usedBy": None, "usedAt": None, "revoked": False},
+            {"code": "LEGACYBADEX1", "email": "badexp@example.com", "role": "admin", "createdBy": ADMIN_EMAIL, "createdAt": 1, "expiresAt": "never", "usedBy": None, "usedAt": None, "revoked": False},
+            {"code": "LEGACYBOOL01", "email": "boolexp@example.com", "role": "admin", "createdBy": ADMIN_EMAIL, "createdAt": 1, "expiresAt": True, "usedBy": None, "usedAt": None, "revoked": False},
+            {"code": "LEGACYNOEML1", "email": "", "role": "admin", "createdBy": ADMIN_EMAIL, "createdAt": 1, "expiresAt": future_ms, "usedBy": None, "usedAt": None, "revoked": False},
+            {"code": "LEGACYSPCE01", "email": "   ", "role": "admin", "createdBy": ADMIN_EMAIL, "createdAt": 1, "expiresAt": future_ms, "usedBy": None, "usedAt": None, "revoked": False},
+            legacy_create,
+        ]
+        with self.test_store.lock:
+            self.test_store.data["invites"].extend(r for r in bad_records if r is not legacy_create)
+
+        # None appear as pending or match store lookups / mark_invite_used
+        self.assertEqual(self.test_store.list_pending_admin_invites(), [])
+        for rec in bad_records:
+            code = rec["code"]
+            email = (rec.get("email") or "").strip().lower() or "anyone@example.com"
+            self.assertIsNone(self.test_store.find_active_invite(code=code, role="admin"))
+            self.assertIsNone(self.test_store.find_active_invite(code=code))
+            if (rec.get("email") or "").strip():
+                self.assertIsNone(self.test_store.find_active_invite(email=email, role="admin"))
+            self.assertIsNone(self.test_store.mark_invite_used(code, email, role="admin"))
+            st_pass, _, _ = self._invoke(
+                "POST", "/api/analytics/login", body={"inviteCode": code, "email": email}
+            )
+            self.assertEqual(st_pass, 401)
+
+        # Non-admin invite without expiresAt remains unaffected
+        self.assertIsNotNone(self.test_store.find_active_invite(code=editor_legacy["code"]))
+
+        # Sign-in path in server/app.py also rejects incomplete/expired records even if returned by store
+        orig_verify = app_mod.verify_google_id_token
+        try:
+            app_mod.GOOGLE_CLIENT_ID = "prod-client.apps.googleusercontent.com"
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "someone@example.com",
+                "name": "Someone",
+                "picture": "",
+            }
+            app_mod.rate_limiter = type(self._orig_limiter)()
+            for rec in bad_records:
+                code = rec["code"]
+                st_g, _, _ = self._invoke(
+                    "POST", "/api/analytics/login", body={"idToken": "tok", "inviteCode": code}
+                )
+                self.assertEqual(st_g, 403)
+            st_g_email, _, _ = self._invoke("POST", "/api/analytics/login", body={"idToken": "tok"})
+            self.assertEqual(st_g_email, 403)
+
+            app_mod.rate_limiter = type(self._orig_limiter)()
+            for forged in (
+                {"code": "FORGED1", "email": "", "role": "admin", "expiresAt": future_ms},
+                {"code": "FORGED2", "email": "someone@example.com", "role": "admin"},
+                {"code": "FORGED3", "email": "someone@example.com", "role": "admin", "expiresAt": 1},
+            ):
+                with mock.patch.object(self.test_store, "find_active_invite", return_value=forged):
+                    st_gc, _, _ = self._invoke(
+                        "POST", "/api/analytics/login", body={"idToken": "tok", "inviteCode": forged["code"]}
+                    )
+                    self.assertEqual(st_gc, 403)
+                    st_ge, _, _ = self._invoke("POST", "/api/analytics/login", body={"idToken": "tok"})
+                    self.assertEqual(st_ge, 403)
+                    with mock.patch.object(app_mod, "GOOGLE_CLIENT_ID", ""):
+                        st_pc, _, _ = self._invoke(
+                            "POST",
+                            "/api/analytics/login",
+                            body={"inviteCode": forged["code"], "email": "someone@example.com"},
+                        )
+                        self.assertEqual(st_pc, 401)
+        finally:
+            app_mod.verify_google_id_token = orig_verify
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_admin_access_ui_and_invite_auth_gate(self):
         js = Path(app_mod.__file__).parent.parent / "public" / "admin.js"
@@ -1082,8 +1240,8 @@ class TestAdminAnalytics(unittest.TestCase):
                 querySelectorAll: (sel) => {
                   if (sel === "[data-admin-invite-email]" && container.innerHTML.includes("data-admin-invite-email")) return [emailInput];
                   if (sel === "[data-revoke-invite]") {
-                    revokeButtons = [...container.innerHTML.matchAll(/data-revoke-invite="([^"]+)"/g)].map((m) => {
-                      const b = { dataset: { revokeInvite: m[1] }, addEventListener: (ev, fn) => { b[ev] = fn; } };
+                    revokeButtons = [...container.innerHTML.matchAll(/data-revoke-invite="([^"]+)"(?:\s+data-revoke-email="([^"]*)")?/g)].map((m) => {
+                      const b = { dataset: { revokeInvite: m[1], revokeEmail: m[2] || "" }, addEventListener: (ev, fn) => { b[ev] = fn; } };
                       return b;
                     });
                     return revokeButtons;
@@ -1111,8 +1269,11 @@ class TestAdminAnalytics(unittest.TestCase):
               };
               const googleCalls = [];
               let googleCallback = null;
+              const confirmCalls = [];
+              let nextConfirm = true;
               const win = {
                 location: { origin: "https://chillinwithchai.fun", search: search || "", reload: () => {} },
+                confirm: (msg) => { confirmCalls.push(msg); return nextConfirm; },
                 google: {
                   accounts: {
                     id: {
@@ -1155,6 +1316,8 @@ class TestAdminAnalytics(unittest.TestCase):
                 getRemoveButtons: () => removeButtons,
                 getCopyButtons: () => copyButtons,
                 getGoogleCallback: () => googleCallback,
+                confirmCalls,
+                setNextConfirm: (val) => { nextConfirm = val; },
               };
             }
 
@@ -1184,6 +1347,20 @@ class TestAdminAnalytics(unittest.TestCase):
               await prod.getGoogleCallback()({ credential: "gid-123" });
               await flush();
               assert.deepEqual(prodLogins, [{ idToken: "gid-123", inviteCode: "TESTCODE" }]);
+
+              // 1b. Default (non-invite) auth gate uses updated admin wording (not "Owner Only")
+              const defGate = makeHarness({
+                search: "",
+                config: { googleEnabled: false, passcodeEnabled: false, authenticated: false },
+                overview: {},
+                onFetch: async () => response(404, {}),
+              });
+              defGate.admin.mountFullView();
+              await flush();
+              assert.match(defGate.container.innerHTML, /Admins Only/);
+              assert.ok(!/Owner Only/i.test(defGate.container.innerHTML));
+              assert.match(defGate.container.innerHTML, /owner and invited admins/i);
+              assert.match(defGate.container.innerHTML, /Admin authentication is not configured/);
 
               // 2. Passcode mode auth gate with ?invite=CODE submits inviteCode + email
               const passLogins = [];
@@ -1298,15 +1475,37 @@ class TestAdminAnalytics(unittest.TestCase):
               await flush();
               assert.deepEqual(dash.copied, ["https://chillinwithchai.fun/admin?invite=INV123456789"]);
 
-              // Revoke clears created invite box and pending row
+              // Revoke asks for confirmation; cancelling leaves invite active
+              dash.setNextConfirm(false);
               await dash.getRevokeButtons()[0].click();
               await flush();
+              assert.equal(dash.confirmCalls.length, 1);
+              assert.match(dash.confirmCalls[0], /friend@example\.com/);
+              assert.ok(dash.container.innerHTML.includes("Invite ready for friend@example.com"));
+              assert.match(dash.container.innerHTML, /2 admins · 1 pending/);
+
+              // Confirming Revoke clears created invite box and pending row
+              dash.setNextConfirm(true);
+              await dash.getRevokeButtons()[0].click();
+              await flush();
+              assert.equal(dash.confirmCalls.length, 2);
               assert.match(dash.container.innerHTML, /No pending invites\./);
               assert.ok(!dash.container.innerHTML.includes("Invite ready for friend@example.com"));
 
-              // Remove invited admin
+              // Remove asks for confirmation; cancelling leaves admin active
+              dash.setNextConfirm(false);
               await dash.getRemoveButtons()[0].click();
               await flush();
+              assert.equal(dash.confirmCalls.length, 3);
+              assert.match(dash.confirmCalls[2], /helper@example\.com/);
+              assert.match(dash.confirmCalls[2], /pending admin invites/i);
+              assert.ok(dash.container.innerHTML.includes('data-remove-admin="helper@example.com"'));
+
+              // Confirming Remove removes invited admin
+              dash.setNextConfirm(true);
+              await dash.getRemoveButtons()[0].click();
+              await flush();
+              assert.equal(dash.confirmCalls.length, 4);
               assert.match(dash.container.innerHTML, /1 admin · 0 pending/);
               assert.ok(!dash.container.innerHTML.includes('data-remove-admin="helper@example.com"'));
             })().catch((err) => { console.error(err); process.exit(1); });

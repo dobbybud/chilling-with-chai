@@ -342,6 +342,21 @@ def _is_approved_admin(user: Optional[Dict]) -> bool:
     return email == ADMIN_EMAIL or bool(str(user.get("adminGrantedBy") or "").strip())
 
 
+def _has_admin_invite_email_and_expiry(invite: Optional[Dict]) -> bool:
+    if not invite:
+        return False
+    clean_email = str(invite.get("email") or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        return False
+    expires_at = invite.get("expiresAt")
+    if expires_at is None or isinstance(expires_at, bool):
+        return False
+    try:
+        return int(expires_at) > int(time.time() * 1000)
+    except (TypeError, ValueError):
+        return False
+
+
 def build_admin_access_payload() -> Dict:
     admins: List[Dict] = []
     seen = set()
@@ -2714,7 +2729,7 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Invalid JSON body."})
             return
 
-        # --- Admin Analytics Auth & Controls (strictly owner-only, Production only) ---
+        # --- Admin Analytics Auth & Controls (owner and invited admins, Production only) ---
         if pathname.startswith("/api/analytics/") and is_staging_env():
             self._send_json(
                 404,
@@ -2766,13 +2781,13 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                     else:
                         if invite_code:
                             invite = store.find_active_invite(code=invite_code, role="admin")
-                            if not invite:
+                            if not invite or not _has_admin_invite_email_and_expiry(invite):
                                 self._send_json(
                                     403,
                                     {"error": "This admin invite is invalid, expired, revoked, or already used."},
                                 )
                                 return
-                            if invite.get("email") and str(invite["email"]).strip().lower() != verified_email:
+                            if str(invite["email"]).strip().lower() != verified_email:
                                 self._send_json(
                                     403,
                                     {"error": "This invite was issued for a different email address."},
@@ -2780,7 +2795,7 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                                 return
                         else:
                             invite = store.find_active_invite(email=verified_email, role="admin")
-                            if not invite:
+                            if not invite or not _has_admin_invite_email_and_expiry(invite):
                                 self._send_json(
                                     403,
                                     {"error": "Access restricted to the arcade owner and invited admins."},
@@ -2807,13 +2822,13 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "Please enter the email address that was invited."})
                     return
                 invite = store.find_active_invite(code=invite_code, role="admin")
-                if not invite:
+                if not invite or not _has_admin_invite_email_and_expiry(invite):
                     self._send_json(
                         401,
                         {"error": "Invalid, expired, revoked, or already-used admin invite code."},
                     )
                     return
-                if not invite.get("email") or str(invite["email"]).strip().lower() != email_val:
+                if str(invite["email"]).strip().lower() != email_val:
                     self._send_json(403, {"error": "This invite was issued for a different email address."})
                     return
                 used = store.mark_invite_used(invite["code"], email_val, role="admin")
@@ -2830,7 +2845,7 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 )
             elif code_val:
                 if not passcode_allowed:
-                    self._send_json(403, {"error": "Please sign in with the owner Google account."})
+                    self._send_json(403, {"error": "Please sign in with an approved Google account."})
                     return
 
                 if not ADMIN_INVITE_CODE or not hmac.compare_digest(
@@ -2840,7 +2855,7 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                     return
                 admin_user = store.upsert_user(ADMIN_EMAIL, "Arcade Admin", "admin")
             else:
-                self._send_json(400, {"error": "Owner authentication required."})
+                self._send_json(400, {"error": "Admin authentication required."})
                 return
 
             tok = create_session_token(admin_user)
