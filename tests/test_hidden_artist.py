@@ -264,6 +264,9 @@ class TestHiddenArtist(unittest.TestCase):
         self.assertIn("calc(68dvh * 4 / 3)", ha_css)
         self.assertNotIn('class="ha-feed-name" style="color:', ha_js)
         self.assertIn("color: var(--ink);", ha_css)
+        self.assertIn('ha.step === "pick" ? (ha.wordChoices || []).map((c) => c.word).join("|") : ""', ha_js)
+        self.assertIn('document.getElementById("ha-feed-count")', ha_js)
+        self.assertEqual(ha_js.count('id="ha-feed-count"'), 3)
 
         if shutil.which("node"):
             harness = r"""

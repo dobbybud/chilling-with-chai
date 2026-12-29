@@ -373,7 +373,7 @@ function renderHiddenArtistDrawMain(room, role) {
           ${renderHiddenArtistToolbar(room)}
         </div>
         <aside class="ha-feed-panel ha-desktop-only">
-          <div class="status-header"><span>LIVE GUESSES</span><span>${(ha.solvedIds || []).length} solved</span></div>
+          <div class="status-header"><span>LIVE GUESSES</span><span id="ha-feed-count">${(ha.solvedIds || []).length} solved</span></div>
           <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
         </aside>
       </div>`;
@@ -395,7 +395,7 @@ function renderHiddenArtistDrawMain(room, role) {
           ${solvedHtml}
         </div>
         <aside class="ha-feed-panel ha-desktop-only">
-          <div class="status-header"><span>LIVE GUESSES</span><span>${(ha.solvedIds || []).length} solved</span></div>
+          <div class="status-header"><span>LIVE GUESSES</span><span id="ha-feed-count">${(ha.solvedIds || []).length} solved</span></div>
           <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
         </aside>
       </div>`;
@@ -408,7 +408,7 @@ function renderHiddenArtistDrawMain(room, role) {
         ${renderHiddenArtistCanvas(false)}
       </div>
       <aside class="ha-feed-panel">
-        <div class="status-header"><span>LIVE GUESSES</span><span>${(ha.solvedIds || []).length} / ${Math.max(1, room.players.length - 1)} solved</span></div>
+        <div class="status-header"><span>LIVE GUESSES</span><span id="ha-feed-count">${(ha.solvedIds || []).length} / ${Math.max(1, room.players.length - 1)} solved</span></div>
         <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
       </aside>
     </div>`;
@@ -683,7 +683,8 @@ function mountHiddenArtist(root, room) {
   const role = haRole(room);
   const writing = room.phase === "writing";
   const cardKey = [room.code, room.round, ha.artistId, ha.step].join(":");
-  const mountKey = [cardKey, room.phase, role, Boolean(ha.mySolved), room.isHost, ha.artistName].join(":");
+  const choicesKey = ha.step === "pick" ? (ha.wordChoices || []).map((c) => c.word).join("|") : "";
+  const mountKey = [cardKey, room.phase, role, Boolean(ha.mySolved), room.isHost, ha.artistName, choicesKey].join(":");
 
   const isNewRound = haCardKey !== cardKey;
   if (isNewRound) {
@@ -723,9 +724,15 @@ function mountHiddenArtist(root, room) {
     haRepaintCanvas();
     haUpdateToolbarState();
   } else {
-    // Update live feed, feedback, and canvas cleanly without disturbing input or active strokes.
+    // Update live feed, counter, feedback, and canvas cleanly without disturbing input or active strokes.
     const feedEl = document.getElementById("ha-feed");
     if (feedEl) feedEl.innerHTML = renderHiddenArtistFeedHtml(ha);
+    const feedCountEl = document.getElementById("ha-feed-count");
+    if (feedCountEl) {
+      const solvedCount = (ha.solvedIds || []).length;
+      feedCountEl.textContent =
+        role === "tv" ? `${solvedCount} / ${Math.max(1, room.players.length - 1)} solved` : `${solvedCount} solved`;
+    }
     const fbEl = document.getElementById("ha-feedback");
     if (fbEl && !ha.mySolved) {
       const fbSeq = Number(ha.myFeedback?.seq || 0);
