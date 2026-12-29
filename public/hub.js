@@ -335,6 +335,16 @@ function renderArcadeHub() {
   }
   const saved = loadSession();
   const defaultName = saved.lastName || "";
+  const starterGameId = "great-minds";
+  const rankedGames = state.arcadeGames.map((game, index) => ({
+    game,
+    rank: Number(game.rank || index + 1),
+  }));
+  const starterIndex = rankedGames.findIndex(({ game }) => game.id === starterGameId);
+  if (starterIndex > 0) {
+    const [starter] = rankedGames.splice(starterIndex, 1);
+    rankedGames.unshift(starter);
+  }
 
   return `
     <section class="arcade-hub">
@@ -372,13 +382,12 @@ function renderArcadeHub() {
 
       <div class="arcade-ranking-bar">
         <div class="arcade-ranking-title">🔥 Popular Party Games</div>
-        <span class="arcade-ranking-meta">Ranked by popularity • Updates daily</span>
+        <span class="arcade-ranking-meta">Popularity ranks update daily</span>
       </div>
 
       <div id="arcade-games-grid" class="games-grid">
-        ${state.arcadeGames
-          .map((g, idx) => {
-            const rank = Number(g.rank || idx + 1);
+        ${rankedGames
+          .map(({ game: g, rank }) => {
             const accent = g.themeColors?.accent || "#4F46E5";
             return `
               <article class="game-card" style="--card-accent:${esc(accent)}">
@@ -386,6 +395,7 @@ function renderArcadeHub() {
                   <div class="game-card-top-left">
                     <span class="game-rank-pill ${rank <= 3 ? `is-top-${rank}` : ""}" title="Daily popularity rank #${rank}">#${rank}</span>
                     <span class="game-icon">${esc(g.icon)}</span>
+                    ${g.id === starterGameId ? '<span class="game-start-badge">Start here</span>' : ""}
                   </div>
                   <span class="template-badge">${esc(templateLabel(g.template))}</span>
                 </div>
@@ -442,7 +452,13 @@ function bindArcadeEvents() {
     }
   });
   document.getElementById("btn-hero-host")?.addEventListener("click", () => {
-    document.getElementById("arcade-games-grid")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const grid = document.getElementById("arcade-games-grid");
+    if (!grid) return;
+    const headerHeight = document.getElementById("topbar")?.offsetHeight || 0;
+    window.scrollBy({
+      top: grid.getBoundingClientRect().top - headerHeight,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
   });
 
   const codeInput = document.getElementById("join-code");
