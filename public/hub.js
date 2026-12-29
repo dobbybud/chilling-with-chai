@@ -12,7 +12,7 @@ const HUB_GAME_CARD_DETAILS = {
   "telugu-codenames": { description: "Use Telugu clues to find your team's words.", minutes: 15 },
   "imposter-word": { description: "Give a clue and spot the player who's bluffing.", minutes: 10 },
   "most-likely-to": { description: "Vote for the friend who fits each prompt.", minutes: 5 },
-  "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 5 },
+  "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 10 },
 };
 
 function extractRoomCodeFromInput(raw) {
@@ -392,15 +392,13 @@ function renderArcadeHub() {
 
       <div id="arcade-games-grid" class="games-grid">
         ${state.arcadeGames
-          .map((g, idx) => {
-            const rank = Number(g.rank || idx + 1);
+          .map((g) => {
             const accent = g.themeColors?.accent || "#4F46E5";
             const card = HUB_GAME_CARD_DETAILS[g.id];
             return `
               <article class="game-card" style="--card-accent:${esc(accent)}">
                 <div class="game-card-top">
                   <div class="game-card-top-left">
-                    <span class="game-rank-pill ${rank <= 3 ? `is-top-${rank}` : ""}" title="Daily popularity rank #${rank}">#${rank}</span>
                     <span class="game-icon">${esc(g.icon)}</span>
                   </div>
                 </div>

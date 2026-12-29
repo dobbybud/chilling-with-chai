@@ -39,6 +39,11 @@ class TestArcadeHub(unittest.TestCase):
                 self.assertLess(len(description), 55)
                 self.assertGreater(minutes, 0)
 
+        self.assertEqual(cards["mind-dial"][1], 10)
+        game_card = hub_js.split('<article class="game-card"', 1)[1].split("</article>", 1)[0]
+        self.assertNotIn("game-rank-pill", game_card)
+        self.assertNotIn("template-badge", game_card)
+
         game_metadata = hub_js.split('<div class="game-meta-row">', 1)[1].split("</div>", 1)[0]
         self.assertIn('about ${card.minutes} min', game_metadata)
         self.assertNotIn("timerSeconds", game_metadata)
