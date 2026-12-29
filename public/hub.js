@@ -72,6 +72,12 @@ const HUB_GAME_PREVIEWS = {
     <path d="M5 27a15 15 0 0 1 30 0H5zm7-10 3 4m5-8v5m8-1-3 4"/>
     <path class="preview-motion preview-needle preview-accent" d="M20 27l-5-9"/>
     <circle cx="20" cy="27" r="2"/>`,
+  "hidden-artist": `
+    <rect x="5" y="7" width="30" height="26" rx="4"/>
+    <path d="m10 27 6-7 5 4"/>
+    <g class="preview-motion preview-lift">
+      <path class="preview-accent" d="m19 24 1-5L30 9l4 4-10 10zm9-13 4 4"/>
+    </g>`,
 };
 
 function renderHubGameIcon(game) {
@@ -100,6 +106,21 @@ function observeHubPreviews() {
   }, { threshold: 0.5 });
   previews.forEach(preview => hubPreviewObserver.observe(preview));
 }
+
+// Short card copy and rounded estimates for matches played with default settings.
+const HUB_GAME_CARD_DETAILS = {
+  "great-minds": { description: "Fill in the blank and match your friends.", minutes: 10 },
+  "starshot": { description: "Name the rarest answer to fly farthest.", minutes: 5 },
+  "melody-movie-maestro": { description: "Hear a song and guess the movie.", minutes: 10 },
+  "trivia-showdown": { description: "Race to answer trivia solo or in teams.", minutes: 5 },
+  "flag-quest": { description: "Match each flag to its country.", minutes: 5 },
+  "quick-bluff": { description: "Write funny answers and vote for a favorite.", minutes: 5 },
+  "english-codenames": { description: "Use one-word clues to find your team's words.", minutes: 15 },
+  "telugu-codenames": { description: "Use Telugu clues to find your team's words.", minutes: 15 },
+  "imposter-word": { description: "Give a clue and spot the player who's bluffing.", minutes: 10 },
+  "most-likely-to": { description: "Vote for the friend who fits each prompt.", minutes: 5 },
+  "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 10 },
+};
 
 function extractRoomCodeFromInput(raw) {
   const text = String(raw || "").trim();
@@ -430,12 +451,24 @@ function renderJoinByLinkView() {
   `;
 }
 
+const NEWS_DAYS = 14;
+
+function renderNewsLine(news = typeof CHAI_NEWS === "object" ? CHAI_NEWS : null, now = Date.now()) {
+  if (!news?.text || !news.href) return "";
+  const age = now - Date.parse(`${news.date}T00:00:00Z`);
+  // A day of slack so that hosts east of UTC see news on the day it ships.
+  if (!(age > -86400000 && age < NEWS_DAYS * 86400000)) return "";
+  return `<a class="news-line" href="${esc(news.href)}"><span>New this week: ${esc(news.text)}</span></a>`;
+}
+
 function renderArcadeHub() {
   if (state.pendingJoinCode) {
     return renderJoinByLinkView();
   }
   const saved = loadSession();
   const defaultName = saved.lastName || "";
+  const starterGameId = "great-minds";
+  const starterIndex = state.arcadeGames.findIndex(game => game.id === starterGameId);
 
   return `
     <section class="arcade-hub">
@@ -444,6 +477,7 @@ function renderArcadeHub() {
           <h1>CHILLING WITH <span>CHAI</span></h1>
           <p>Free party games on one shared screen. Everyone plays on their phone, with no app or sign-up.</p>
           <button id="btn-hero-host" type="button" class="btn btn-gold btn-lg hero-host-button">🎮 Host a Game</button>
+          ${renderNewsLine()}
         </div>
 
         <form id="join-form" class="quick-join-card">
@@ -473,29 +507,27 @@ function renderArcadeHub() {
 
       <div class="arcade-ranking-bar">
         <div class="arcade-ranking-title">🔥 Popular Party Games</div>
-        <span class="arcade-ranking-meta">Ranked by popularity • Updates daily</span>
+        <span class="arcade-ranking-meta">Popularity ranks update daily</span>
       </div>
 
       <div id="arcade-games-grid" class="games-grid">
         ${state.arcadeGames
-          .map((g, idx) => {
-            const rank = Number(g.rank || idx + 1);
+          .map((g) => {
             const accent = g.themeColors?.accent || "#4F46E5";
+            const card = HUB_GAME_CARD_DETAILS[g.id];
             return `
               <article class="game-card" style="--card-accent:${esc(accent)}">
                 <div class="game-card-top">
                   <div class="game-card-top-left">
-                    <span class="game-rank-pill ${rank <= 3 ? `is-top-${rank}` : ""}" title="Daily popularity rank #${rank}">#${rank}</span>
                     ${renderHubGameIcon(g)}
+                    ${g.id === starterGameId ? '<span class="game-start-badge">Start here</span>' : ""}
                   </div>
-                  <span class="template-badge">${esc(templateLabel(g.template))}</span>
                 </div>
                 <h3>${esc(g.title)}</h3>
-                <p>${esc(g.tagline)}</p>
+                <p class="game-card-description">${esc(card?.description || g.tagline)}</p>
                 <div class="game-meta-row">
-                  <span>👥 ${g.minPlayers}–${g.maxPlayers}</span>
-                  <span>⏱ ${g.settings?.timerSeconds ? g.settings.timerSeconds + "s" : "No timer"}</span>
-                  <span>v${g.version}</span>
+                  <span>${g.minPlayers}–${g.maxPlayers} players</span>
+                  ${card?.minutes ? `<span>about ${card.minutes} min</span>` : ""}
                 </div>
                 <div class="game-card-actions">
                   ${
@@ -508,6 +540,11 @@ function renderArcadeHub() {
               </article>
             `;
           })
+          .reduce((orderedCards, card, index) => {
+            if (index === starterIndex) orderedCards.unshift(card);
+            else orderedCards.push(card);
+            return orderedCards;
+          }, [])
           .join("")}
         <article id="card-feedback-hub" class="game-card create-game-card" role="button" tabindex="0" aria-label="Help me improve Chilling with Chai">
           <div class="game-card-top">
@@ -544,7 +581,13 @@ function bindArcadeEvents() {
     }
   });
   document.getElementById("btn-hero-host")?.addEventListener("click", () => {
-    document.getElementById("arcade-games-grid")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const grid = document.getElementById("arcade-games-grid");
+    if (!grid) return;
+    const headerHeight = document.getElementById("topbar")?.offsetHeight || 0;
+    window.scrollBy({
+      top: grid.getBoundingClientRect().top - headerHeight,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
   });
 
   const codeInput = document.getElementById("join-code");
