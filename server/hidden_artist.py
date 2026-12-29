@@ -189,21 +189,142 @@ def classify_guess(guess: str, secret_word: str) -> str:
     return "wrong"
 
 
+_PUBLIC_FEED_FILLER_WORDS = frozenset({
+    "about", "all", "also", "and", "are", "been", "big", "but", "can", "could",
+    "day", "did", "does", "for", "from", "get", "good", "had", "has", "have",
+    "her", "here", "hey", "him", "his", "hot", "how", "into", "its", "just",
+    "kind", "let", "like", "look", "looks", "made", "make", "may", "maybe",
+    "more", "nah", "new", "not", "now", "old", "one", "our", "out", "over",
+    "put", "red", "say", "see", "she", "should", "some", "sort", "stuff",
+    "than", "that", "the", "them", "then", "there", "they", "thing", "this",
+    "too", "two", "use", "very", "was", "way", "were", "what", "when", "who",
+    "with", "would", "yep", "yes", "you", "your",
+})
+
+
+def _damerau_levenshtein(a: str, b: str, limit: int = 2) -> int:
+    """Optimal string alignment distance (counts adjacent swaps as 1 edit)."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if abs(la - lb) > limit:
+        return limit + 1
+    prev_prev: Optional[List[int]] = None
+    prev = list(range(lb + 1))
+    for i in range(1, la + 1):
+        cur = [i]
+        row_min = i
+        ca = a[i - 1]
+        for j in range(1, lb + 1):
+            cb = b[j - 1]
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if i > 1 and j > 1 and prev_prev is not None and ca == b[j - 2] and a[i - 2] == cb:
+                val = min(val, prev_prev[j - 2] + 1)
+            cur.append(val)
+            if val < row_min:
+                row_min = val
+        if row_min > limit:
+            return limit + 1
+        prev_prev = prev
+        prev = cur
+    return prev[-1]
+
+
+def _word_bases(word: str) -> set:
+    """Return normalized base forms for simple English inflections."""
+    w = word.lower()
+    bases = {w}
+    if len(w) <= 3:
+        return bases
+    if w.endswith("ies") and len(w) > 4:
+        bases.add(w[:-3] + "y")
+    if w.endswith("ves") and len(w) > 4:
+        bases.add(w[:-3] + "f")
+        bases.add(w[:-3] + "fe")
+    if w.endswith("es") and len(w) > 4 and w[:-2].endswith(("s", "x", "z", "ch", "sh", "o")):
+        bases.add(w[:-2])
+    if w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        bases.add(w[:-1])
+    if w.endswith("ing") and len(w) > 5:
+        base = w[:-3]
+        if len(base) >= 3 and base[-1] == base[-2]:
+            bases.add(base[:-1])
+        bases.add(base)
+        bases.add(base + "e")
+    if w.endswith("ied") and len(w) > 4:
+        bases.add(w[:-3] + "y")
+    if w.endswith("ed") and len(w) > 4:
+        base = w[:-2]
+        if len(base) >= 3 and base[-1] == base[-2]:
+            bases.add(base[:-1])
+        bases.add(base)
+        bases.add(base + "e")
+    if w.endswith("ier") and len(w) > 4:
+        bases.add(w[:-3] + "y")
+    if w.endswith("er") and len(w) > 4:
+        base = w[:-2]
+        if len(base) >= 3 and base[-1] == base[-2]:
+            bases.add(base[:-1])
+        bases.add(base)
+        bases.add(base + "e")
+    return bases
+
+
+def _is_fuzzy_secret_match(cand: str, target: str) -> bool:
+    if cand in _PUBLIC_FEED_FILLER_WORDS:
+        return False
+    if len(target) < 4 or len(cand) < 3:
+        return False
+    dist_limit = 1 if len(target) <= 5 else 2
+    if abs(len(cand) - len(target)) > dist_limit:
+        return False
+    return _damerau_levenshtein(cand, target, limit=dist_limit) <= dist_limit
+
+
 def _contains_secret_word(guess: str, secret_word: str) -> bool:
-    """Return True if a guess contains the secret word so it must stay off the public feed."""
+    """Return True if a guess contains the secret word (including inflections or close typos)."""
     g = " ".join(_NON_ALNUM_SPACE_RE.sub(" ", str(guess or "").lower()).split())
     t = " ".join(_NON_ALNUM_SPACE_RE.sub(" ", str(secret_word or "").lower()).split())
     if not g or not t:
         return False
     t_core = _normalize_guess(secret_word)
     targets = {t, t_core} if t_core else {t}
-    g_compact = g.replace(" ", "")
+    g_tokens = g.split()
+    g_compact = "".join(g_tokens)
     for tgt in targets:
-        if re.search(rf"(?<![a-z]){re.escape(tgt)}(?![a-z])", g):
+        if re.search(rf"(?<![a-z]){re.escape(tgt)}(?:s|es)?(?![a-z])", g):
             return True
-        t_compact = tgt.replace(" ", "")
+        t_tokens = tgt.split()
+        t_compact = "".join(t_tokens)
         if len(t_compact) >= 3 and t_compact in g_compact:
             return True
+        if not t_tokens:
+            continue
+        k = len(t_tokens)
+        t_base_sets = [_word_bases(tok) for tok in t_tokens]
+        # Check sliding windows matching the secret word's token count.
+        if len(g_tokens) >= k:
+            for i in range(len(g_tokens) - k + 1):
+                win = g_tokens[i : i + k]
+                if k == 1:
+                    if _word_bases(win[0]) & t_base_sets[0]:
+                        return True
+                    if _is_fuzzy_secret_match(win[0], t_tokens[0]):
+                        return True
+                else:
+                    if all(_word_bases(win[j]) & t_base_sets[j] for j in range(k)):
+                        return True
+                    win_compact = "".join(win)
+                    if _is_fuzzy_secret_match(win_compact, t_compact):
+                        return True
+        # Also catch concatenated or slightly misspelled multi-word secret words in one token.
+        if k > 1:
+            for tok in g_tokens:
+                if _is_fuzzy_secret_match(tok, t_compact):
+                    return True
+                if len(t_compact) >= 4 and tok in _word_bases(t_compact):
+                    return True
     return False
 
 
@@ -424,10 +545,10 @@ def drawing_limit_status(state: Dict) -> Dict:
     """Return current stroke/point usage and whether the artist hit a per-round cap."""
     strokes_used = len(state.get("strokes") or [])
     points_used = int(state.get("pointCount") or 0)
-    if strokes_used >= MAX_STROKES:
-        reason = "strokes"
-    elif points_used >= MAX_POINTS_PER_ROUND:
+    if points_used >= MAX_POINTS_PER_ROUND:
         reason = "points"
+    elif strokes_used >= MAX_STROKES:
+        reason = "strokes"
     else:
         reason = ""
     return {

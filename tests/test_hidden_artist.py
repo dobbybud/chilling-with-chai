@@ -260,7 +260,15 @@ class TestHiddenArtist(unittest.TestCase):
         room["hiddenArtist"]["wordChoices"] = []
         room["hiddenArtist"]["step"] = hidden_artist.STEP_DRAW
 
-        for secret_leak in ("its a cat", "It's a cat!", "my_cat", "cat123", "itsacat", "catfish"):
+        for secret_leak in (
+            "its a cat",
+            "It's a cat!",
+            "its a cats",
+            "my_cat",
+            "cat123",
+            "itsacat",
+            "catfish",
+        ):
             ok, outcome, is_pub = hidden_artist.submit_guess(room, guessers[0], secret_leak)
             self.assertTrue(ok)
             self.assertIn(outcome, ("wrong", "almost"))
@@ -269,21 +277,49 @@ class TestHiddenArtist(unittest.TestCase):
             self.assertEqual(serialize_room_for_client(room, artist)["hiddenArtist"]["guessFeed"], [])
             self.assertNotIn("cat", json.dumps(serialize_room_for_client(room, guessers[1]["id"])).lower())
 
-        # Normal wrong guess that does not contain the secret word still appears in the feed.
-        ok, outcome, is_pub = hidden_artist.submit_guess(room, guessers[0], "dog")
-        self.assertTrue(ok)
-        self.assertEqual(outcome, "wrong")
-        self.assertTrue(is_pub)
-        self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"][0]["text"], "dog")
-
-        # Multi-word secret word with hyphen/concatenation stays private too.
-        room["hiddenArtist"]["secretWord"] = "Ice Cream"
-        room["hiddenArtist"]["guessFeed"] = []
-        for phrase in ("maybe ice-cream shop", "is that icecreamtruck"):
-            ok, _outcome, is_pub = hidden_artist.submit_guess(room, guessers[1], phrase)
+        # Short unrelated words must stay public when the secret word is short (3 letters).
+        for safe_guess in ("dog", "its a hat", "red car"):
+            ok, outcome, is_pub = hidden_artist.submit_guess(room, guessers[0], safe_guess)
             self.assertTrue(ok)
-            self.assertFalse(is_pub, phrase)
-            self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"], [])
+            self.assertEqual(outcome, "wrong")
+            self.assertTrue(is_pub, safe_guess)
+            self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"][-1]["text"], safe_guess)
+
+        # Misspelled and inflected secret words inside sentences stay private.
+        inflected_and_typo_cases = [
+            ("Rocket", ("it is a rockt", "maybe a rokect", "two rockets")),
+            ("Airplane", ("looks like airplanes", "it is an airplan", "tiny airplnae")),
+            ("Party", ("looks like parties", "its a partey")),
+            ("Dance", ("someone dancing", "they danced")),
+            ("Knife", ("two knives", "a sharp knif")),
+            ("Box", ("some boxes",)),
+            ("Ice Cream", ("maybe ice-cream shop", "is that icecreamtruck", "it is ice creem", "its ice creams")),
+            ("Hot Dog", ("looks like hot dogs", "is it hot dogz", "maybe hotdogz")),
+        ]
+        for secret, bad_guesses in inflected_and_typo_cases:
+            room["hiddenArtist"]["secretWord"] = secret
+            room["hiddenArtist"]["guessFeed"] = []
+            for phrase in bad_guesses:
+                ok, outcome, is_pub = hidden_artist.submit_guess(room, guessers[1], phrase)
+                self.assertTrue(ok)
+                self.assertIn(outcome, ("wrong", "almost"))
+                self.assertFalse(is_pub, (secret, phrase))
+                self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"], [], (secret, phrase))
+                self.assertEqual(serialize_room_for_client(room, artist)["hiddenArtist"]["guessFeed"], [], (secret, phrase))
+                self.assertEqual(
+                    serialize_room_for_client(room, guessers[1]["id"])["hiddenArtist"]["myFeedback"]["guess"],
+                    phrase,
+                )
+
+        # Common sentence filler words must not falsely hide unrelated guesses.
+        for secret, safe_phrase in (("Bike", "looks like a car"), ("Tree", "its the car"), ("Cat", "its a bat")):
+            room["hiddenArtist"]["secretWord"] = secret
+            room["hiddenArtist"]["guessFeed"] = []
+            ok, outcome, is_pub = hidden_artist.submit_guess(room, guessers[1], safe_phrase)
+            self.assertTrue(ok)
+            self.assertEqual(outcome, "wrong")
+            self.assertTrue(is_pub, (secret, safe_phrase))
+            self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"][0]["text"], safe_phrase)
 
     def test_play_again_offers_fresh_word_choices(self):
         room = new_room(players=4, rounds=2)
@@ -384,6 +420,23 @@ class TestHiddenArtist(unittest.TestCase):
         self.assertTrue(last_resp["limitReached"])
         self.assertEqual(last_resp["limitReason"], "strokes")
         self.assertIn("limit", last_resp["message"].lower())
+
+        # Continuation points belonging to the 120th stroke are still accepted.
+        status, cont_resp = app_mod.handle_action({
+            "type": "ha_stroke",
+            "code": code,
+            "clientId": live_artist,
+            "strokeId": f"s-{hidden_artist.MAX_STROKES - 1}",
+            "color": "#111827",
+            "size": 5,
+            "pts": [30, 30, 40, 40],
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(cont_resp["ok"])
+        self.assertEqual(len(live_room["hiddenArtist"]["strokes"]), hidden_artist.MAX_STROKES)
+        self.assertEqual(live_room["hiddenArtist"]["strokes"][-1]["pts"], [10, 10, 30, 30, 40, 40])
+        self.assertTrue(cont_resp["limitReached"])
+        self.assertEqual(cont_resp["limitReason"], "strokes")
 
         # Extra stroke is rejected with explicit limit info and message.
         status, blocked = app_mod.handle_action({
@@ -611,6 +664,162 @@ class TestHiddenArtist(unittest.TestCase):
                     hiddenArtist: { step: "draw", artistId: "p0", strokes: [], strokeSeq: 1, maxStrokes: 120, maxPoints: 3600, limitReached: true, limitReason: "points" },
                   });
                   assert.equal(vm.runInNewContext("haStrokes.length", h4.sandbox), 0);
+
+                  // 5. The 120th stroke keeps uploading continuation chunks instead of cutting off after chunk 1
+                  const h5 = makeHarness();
+                  const preStrokes = Array.from({ length: 119 }, (_, idx) => ({ id: `pre-${idx}`, color: "#111827", size: 5, pts: [idx, idx] }));
+                  h5.elements["ha-main"] = { innerHTML: "" };
+                  h5.elements["ha-side"] = { innerHTML: "" };
+                  h5.sandbox.mountHiddenArtist({ innerHTML: "" }, {
+                    code: "DRAW", round: 1, phase: "writing", template: "hidden-artist", isHost: false,
+                    players: [{ id: "p0", name: "A" }],
+                    hiddenArtist: { step: "draw", artistId: "p0", strokes: preStrokes, strokeSeq: 119, maxStrokes: 120, maxPoints: 3600, limitReached: false },
+                  });
+                  h5.fire("pointerdown", { pointerId: 1, clientX: 10, clientY: 10 });
+                  h5.fire("pointermove", { pointerId: 1, clientX: 20, clientY: 20 });
+                  const t5 = h5.getTimer();
+                  assert.ok(t5);
+                  h5.clearTimer();
+                  t5();
+                  await h5.flushMicrotasks();
+                  assert.equal(h5.sent.length, 1);
+                  h5.fire("pointermove", { pointerId: 1, clientX: 30, clientY: 30 });
+                  h5.fire("pointermove", { pointerId: 1, clientX: 40, clientY: 40 });
+                  h5.resolvers.shift()({ ok: true, strokeSeq: 120, strokeCount: 120, maxStrokes: 120, pointCount: 121, maxPoints: 3600, limitReached: true, limitReason: "strokes", message: "Stroke limit reached" });
+                  await h5.flushMicrotasks();
+                  await h5.flushMicrotasks();
+                  assert.equal(h5.getResyncs(), 0, "must not resync while continuing 120th stroke");
+                  assert.equal(h5.sent.length, 2, "continuation chunk of 120th stroke must still be sent");
+                  assert.equal(h5.sent[1].strokeId, h5.sent[0].strokeId);
+                  assert.deepEqual(Array.from(h5.sent[1].pts), [30, 30, 40, 40]);
+                  h5.resolvers.shift()({ ok: true, strokeSeq: 121, strokeCount: 120, maxStrokes: 120, pointCount: 123, maxPoints: 3600, limitReached: true, limitReason: "strokes", message: "Stroke limit reached" });
+                  h5.fire("pointerup", { pointerId: 1, clientX: 40, clientY: 40 });
+                  await h5.flushMicrotasks();
+                  // Starting a 121st stroke is blocked cleanly.
+                  h5.fire("pointerdown", { pointerId: 1, clientX: 100, clientY: 100 });
+                  assert.equal(h5.sent.length, 2);
+
+                  // 6. Network/5xx errors requeue the lost chunk ahead of newer points; 4xx does not retry forever
+                  const makeFetchHarness = (responder) => {
+                    const h = makeHarness();
+                    const fetchCalls = [];
+                    h.sandbox.apiFetch = (url, opts) => {
+                      const body = JSON.parse(opts.body);
+                      fetchCalls.push(body);
+                      return responder(body, fetchCalls.length);
+                    };
+                    return { ...h, fetchCalls };
+                  };
+                  let failFirst = true;
+                  const h6 = makeFetchHarness((_body, n) => {
+                    if (n === 1 && failFirst) {
+                      failFirst = false;
+                      return Promise.reject(new Error("offline"));
+                    }
+                    return Promise.resolve({ ok: true, status: 200, data: { ok: true, strokeSeq: n, limitReached: false, maxStrokes: 120, maxPoints: 3600 } });
+                  });
+                  h6.sandbox.bindHiddenArtistCanvas(h6.canvas);
+                  h6.fire("pointerdown", { pointerId: 1, clientX: 10, clientY: 10 });
+                  h6.fire("pointermove", { pointerId: 1, clientX: 20, clientY: 20 });
+                  const t6a = h6.getTimer();
+                  h6.clearTimer();
+                  t6a();
+                  await h6.flushMicrotasks();
+                  // Move while request #1 fails; retry must prepend [10,10,20,20] ahead of [30,30].
+                  h6.fire("pointermove", { pointerId: 1, clientX: 30, clientY: 30 });
+                  await h6.flushMicrotasks();
+                  const t6b = h6.getTimer();
+                  assert.ok(t6b, "retry flush must be scheduled after network error");
+                  h6.clearTimer();
+                  t6b();
+                  await h6.flushMicrotasks();
+                  await h6.flushMicrotasks();
+                  assert.equal(h6.fetchCalls.length, 2);
+                  assert.deepEqual(Array.from(h6.fetchCalls[1].pts), [10, 10, 20, 20, 30, 30]);
+
+                  // Non-JSON (empty) 200 response on ha_stroke is retried too.
+                  const h6nonJson = makeFetchHarness((_body, n) =>
+                    n === 1
+                      ? Promise.resolve({ ok: true, status: 200, data: {} })
+                      : Promise.resolve({ ok: true, status: 200, data: { ok: true, strokeSeq: 1, limitReached: false } })
+                  );
+                  h6nonJson.sandbox.bindHiddenArtistCanvas(h6nonJson.canvas);
+                  h6nonJson.fire("pointerdown", { pointerId: 1, clientX: 5, clientY: 5 });
+                  h6nonJson.fire("pointerup", { pointerId: 1, clientX: 5, clientY: 5 });
+                  await h6nonJson.flushMicrotasks();
+                  assert.equal(h6nonJson.fetchCalls.length, 1);
+                  const t6nj = h6nonJson.getTimer();
+                  assert.ok(t6nj, "retry flush must be scheduled after non-JSON 200 response");
+                  h6nonJson.clearTimer();
+                  t6nj();
+                  await h6nonJson.flushMicrotasks();
+                  assert.equal(h6nonJson.fetchCalls.length, 2);
+
+                  // 4xx rejection is NOT retried endlessly.
+                  const h6err4 = makeFetchHarness(() => Promise.resolve({ ok: false, status: 400, data: { message: "Invalid" } }));
+                  h6err4.sandbox.bindHiddenArtistCanvas(h6err4.canvas);
+                  h6err4.fire("pointerdown", { pointerId: 1, clientX: 5, clientY: 5 });
+                  h6err4.fire("pointerup", { pointerId: 1, clientX: 5, clientY: 5 });
+                  await h6err4.flushMicrotasks();
+                  assert.equal(h6err4.fetchCalls.length, 1);
+                  assert.equal(h6err4.getTimer(), null, "must not retry deterministic 4xx rejection");
+
+                  // 7. Rebuilding the canvas mid-stroke (or window blur) resets active pointer so drawing never gets stuck
+                  const h7 = makeHarness();
+                  const winListeners = {};
+                  h7.sandbox.window = {
+                    addEventListener(type, fn) {
+                      (winListeners[type] = winListeners[type] || []).push(fn);
+                    },
+                  };
+                  const makeCanvasEl = () => {
+                    const ls = {};
+                    return {
+                      isConnected: true,
+                      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+                      getContext: () => ({
+                        save() {}, restore() {}, clearRect() {}, beginPath() {},
+                        arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+                      }),
+                      setPointerCapture() {},
+                      addEventListener(type, fn) { (ls[type] = ls[type] || []).push(fn); },
+                      fire(type, evt) { for (const fn of ls[type] || []) fn({ preventDefault() {}, ...evt }); },
+                    };
+                  };
+                  const c1 = makeCanvasEl();
+                  const c2 = makeCanvasEl();
+                  h7.elements["ha-main"] = { innerHTML: "" };
+                  h7.elements["ha-side"] = { innerHTML: "" };
+                  h7.elements["ha-canvas"] = c1;
+                  const root7 = { innerHTML: "" };
+                  h7.sandbox.mountHiddenArtist(root7, {
+                    code: "DRAW", round: 1, phase: "writing", template: "hidden-artist", isHost: false,
+                    players: [{ id: "p0", name: "Alice" }],
+                    hiddenArtist: { step: "draw", artistId: "p0", artistName: "Alice", strokes: [], strokeSeq: 0, maxStrokes: 120, maxPoints: 3600 },
+                  });
+                  c1.fire("pointerdown", { pointerId: 1, clientX: 10, clientY: 10 });
+                  // Simulate canvas DOM rebuild mid-stroke (no pointerup fired on c1).
+                  c1.isConnected = false;
+                  h7.elements["ha-canvas"] = c2;
+                  h7.sandbox.mountHiddenArtist(root7, {
+                    code: "DRAW", round: 1, phase: "writing", template: "hidden-artist", isHost: true,
+                    players: [{ id: "p0", name: "Alice" }],
+                    hiddenArtist: { step: "draw", artistId: "p0", artistName: "Alice", strokes: [], strokeSeq: 0, maxStrokes: 120, maxPoints: 3600 },
+                  });
+                  await h7.flushMicrotasks();
+                  // Resolve stroke 1 upload so next stroke starts cleanly.
+                  h7.resolvers.shift()({ ok: true, strokeSeq: 1, limitReached: false });
+                  await h7.flushMicrotasks();
+                  c2.fire("pointerdown", { pointerId: 1, clientX: 50, clientY: 50 });
+                  c2.fire("pointermove", { pointerId: 1, clientX: 70, clientY: 70 });
+                  // Simulate delayed pointerup on detached c1 — must not cancel active stroke on c2.
+                  c1.fire("pointerup", { pointerId: 1, clientX: 10, clientY: 10 });
+                  c2.fire("pointermove", { pointerId: 1, clientX: 90, clientY: 90 });
+                  // Window blur cleanly ends active stroke on c2 and commits points.
+                  for (const fn of winListeners["blur"] || []) fn();
+                  await h7.flushMicrotasks();
+                  assert.equal(h7.sent.length, 2, "new canvas must accept strokes after mid-stroke rebuild");
+                  assert.deepEqual(Array.from(h7.sent[1].pts), [50, 50, 70, 70, 90, 90]);
                 })().catch((err) => {
                   console.error(err);
                   process.exit(1);
