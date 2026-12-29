@@ -1,5 +1,20 @@
 // Arcade Hub, join links and invites.
 
+// Short card copy and rounded estimates for matches played with default settings.
+const HUB_GAME_CARD_DETAILS = {
+  "great-minds": { description: "Fill in the blank and match your friends.", minutes: 10 },
+  "starshot": { description: "Name the rarest answer to fly farthest.", minutes: 5 },
+  "melody-movie-maestro": { description: "Hear a song and guess the movie.", minutes: 10 },
+  "trivia-showdown": { description: "Race to answer trivia solo or in teams.", minutes: 5 },
+  "flag-quest": { description: "Match each flag to its country.", minutes: 5 },
+  "quick-bluff": { description: "Write funny answers and vote for a favorite.", minutes: 5 },
+  "english-codenames": { description: "Use one-word clues to find your team's words.", minutes: 15 },
+  "telugu-codenames": { description: "Use Telugu clues to find your team's words.", minutes: 15 },
+  "imposter-word": { description: "Give a clue and spot the player who's bluffing.", minutes: 10 },
+  "most-likely-to": { description: "Vote for the friend who fits each prompt.", minutes: 5 },
+  "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 5 },
+};
+
 function extractRoomCodeFromInput(raw) {
   const text = String(raw || "").trim();
   if (!text) return "";
@@ -380,6 +395,7 @@ function renderArcadeHub() {
           .map((g, idx) => {
             const rank = Number(g.rank || idx + 1);
             const accent = g.themeColors?.accent || "#4F46E5";
+            const card = HUB_GAME_CARD_DETAILS[g.id];
             return `
               <article class="game-card" style="--card-accent:${esc(accent)}">
                 <div class="game-card-top">
@@ -387,14 +403,12 @@ function renderArcadeHub() {
                     <span class="game-rank-pill ${rank <= 3 ? `is-top-${rank}` : ""}" title="Daily popularity rank #${rank}">#${rank}</span>
                     <span class="game-icon">${esc(g.icon)}</span>
                   </div>
-                  <span class="template-badge">${esc(templateLabel(g.template))}</span>
                 </div>
                 <h3>${esc(g.title)}</h3>
-                <p>${esc(g.tagline)}</p>
+                <p class="game-card-description">${esc(card?.description || g.tagline)}</p>
                 <div class="game-meta-row">
-                  <span>👥 ${g.minPlayers}–${g.maxPlayers}</span>
-                  <span>⏱ ${g.settings?.timerSeconds ? g.settings.timerSeconds + "s" : "No timer"}</span>
-                  <span>v${g.version}</span>
+                  <span>${g.minPlayers}–${g.maxPlayers} players</span>
+                  ${card?.minutes ? `<span>about ${card.minutes} min</span>` : ""}
                 </div>
                 <div class="game-card-actions">
                   ${
