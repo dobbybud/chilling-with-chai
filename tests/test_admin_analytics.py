@@ -625,6 +625,695 @@ class TestAdminAnalytics(unittest.TestCase):
             self.assertIn(f'id="btn-toggle-{name}" class="admin-collapse-trigger" aria-expanded="${{adminState.{name}Expanded}}"', js)
             self.assertIn(f"adminState.{name}Expanded = !adminState.{name}Expanded;", js)
 
+    def test_admin_invite_endpoints_auth_and_revocation(self):
+        from server.auth import create_session_token
+
+        # Staging blocks all new endpoints with 404
+        with mock.patch.dict(os.environ, {"APP_ENV": "staging"}, clear=False):
+            for ep in (
+                "/api/analytics/admin-invites",
+                "/api/analytics/admin-invites/revoke",
+                "/api/analytics/admins/remove",
+            ):
+                st_s, _, _ = self._invoke("POST", ep, body={})
+                self.assertEqual(st_s, 404)
+
+        # Unauthenticated callers blocked (401)
+        for ep, payload in (
+            ("/api/analytics/admin-invites", {"email": "teammate@example.com"}),
+            ("/api/analytics/admin-invites/revoke", {"code": "ABCDEFGHJKLM"}),
+            ("/api/analytics/admins/remove", {"email": "teammate@example.com"}),
+        ):
+            st_u, _, _ = self._invoke("POST", ep, body=payload)
+            self.assertEqual(st_u, 401)
+
+        # Login as owner (passcode mode)
+        st_login, login_raw, _ = self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})
+        self.assertEqual(st_login, 200)
+        owner_tok = json.loads(login_raw)["token"]
+        owner_hdr = {"Authorization": f"Bearer {owner_tok}"}
+
+        # Initial overview contains owner-only adminAccess
+        access = json.loads(login_raw)["overview"]["adminAccess"]
+        self.assertEqual(len(access["admins"]), 1)
+        self.assertEqual(access["admins"][0]["email"], ADMIN_EMAIL)
+        self.assertTrue(access["admins"][0]["isOwner"])
+        self.assertEqual(access["pendingInvites"], [])
+
+        # Validation: blank, invalid, owner email
+        for bad_email in ("", "not-an-email", ADMIN_EMAIL):
+            st_bad, _, _ = self._invoke(
+                "POST", "/api/analytics/admin-invites", body={"email": bad_email}, headers=owner_hdr
+            )
+            self.assertEqual(st_bad, 400)
+
+        # Non-admin editor invite cannot be claimed as admin or revoked via admin-invites/revoke
+        editor_inv = self.test_store.create_invite("editor@example.com", ADMIN_EMAIL, role="editor")
+        st_ed_claim, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": editor_inv["code"], "email": "editor@example.com"},
+        )
+        self.assertEqual(st_ed_claim, 401)
+        st_ed_rev, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/admin-invites/revoke",
+            body={"code": editor_inv["code"]},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_ed_rev, 404)
+
+        # Owner creates admin invite for teammate@example.com; re-inviting revokes old one
+        st_i1, i1_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/admin-invites",
+            body={"email": "Teammate@Example.com"},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_i1, 200)
+        inv1 = json.loads(i1_raw)["invite"]
+        self.assertEqual(inv1["email"], "teammate@example.com")
+        self.assertEqual(inv1["invitePath"], f"/admin?invite={inv1['code']}")
+        self.assertGreater(inv1["expiresAt"], inv1["createdAt"])
+
+        st_i2, i2_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/admin-invites",
+            body={"email": "teammate@example.com"},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_i2, 200)
+        inv2_data = json.loads(i2_raw)
+        inv2 = inv2_data["invite"]
+        self.assertNotEqual(inv1["code"], inv2["code"])
+        pending_codes = [i["code"] for i in inv2_data["overview"]["adminAccess"]["pendingInvites"]]
+        self.assertEqual(pending_codes, [inv2["code"]])
+
+        # Revoking old code fails (already revoked)
+        st_old_rev, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/admin-invites/revoke",
+            body={"code": inv1["code"]},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_old_rev, 404)
+
+        # Passcode mode: wrong email rejected (403) without consuming invite
+        st_wrong_email, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": inv2["code"], "email": "other@example.com"},
+        )
+        self.assertEqual(st_wrong_email, 403)
+
+        # Passcode mode: non-ASCII invite code handled safely without 500
+        st_unicode, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": "CÖDÉ", "email": "teammate@example.com"},
+        )
+        self.assertEqual(st_unicode, 401)
+
+        # Passcode mode: matching email claims invite and grants admin session
+        st_acc, acc_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": inv2["code"], "email": "teammate@example.com"},
+        )
+        self.assertEqual(st_acc, 200)
+        acc_data = json.loads(acc_raw)
+        team_tok = acc_data["token"]
+        self.assertEqual(acc_data["user"]["email"], "teammate@example.com")
+        self.assertEqual(acc_data["user"]["role"], "admin")
+        self.assertEqual(acc_data["overview"]["adminAccess"]["pendingInvites"], [])
+        self.assertEqual(len(acc_data["overview"]["adminAccess"]["admins"]), 2)
+
+        # Single-use: claiming same code again fails (401)
+        st_reuse, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": inv2["code"], "email": "teammate@example.com"},
+        )
+        self.assertEqual(st_reuse, 401)
+
+        # Duplicate invite for already-approved admin fails (409)
+        st_dup, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/admin-invites",
+            body={"email": "teammate@example.com"},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_dup, 409)
+
+        # Invited admin can load overview
+        st_team_ov, _, _ = self._invoke(
+            "GET", "/api/analytics/overview", headers={"Authorization": f"Bearer {team_tok}"}
+        )
+        self.assertEqual(st_team_ov, 200)
+
+        # Owner account cannot be removed (403)
+        st_rm_owner, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/admins/remove",
+            body={"email": ADMIN_EMAIL},
+            headers={"Authorization": f"Bearer {team_tok}"},
+        )
+        self.assertEqual(st_rm_owner, 403)
+
+        # Removing invited admin immediately invalidates their existing session token
+        st_rm, rm_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/admins/remove",
+            body={"email": "teammate@example.com"},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_rm, 200)
+        self.assertEqual(len(json.loads(rm_raw)["overview"]["adminAccess"]["admins"]), 1)
+
+        st_revoked_tok, _, _ = self._invoke(
+            "GET", "/api/analytics/overview", headers={"Authorization": f"Bearer {team_tok}"}
+        )
+        self.assertEqual(st_revoked_tok, 401)
+
+        # Removing unknown/non-approved admin returns 404
+        st_rm_missing, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/admins/remove",
+            body={"email": "teammate@example.com"},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_rm_missing, 404)
+
+        # Uninvited user with role='admin' (no adminGrantedBy) is still rejected
+        stale_admin = self.test_store.upsert_user("stale@example.com", "Stale", "admin")
+        stale_tok = create_session_token(stale_admin)
+        st_stale, _, _ = self._invoke(
+            "GET", "/api/analytics/overview", headers={"Authorization": f"Bearer {stale_tok}"}
+        )
+        self.assertEqual(st_stale, 401)
+
+        # Revoke endpoint revokes pending invite and blocks claiming it
+        _, i3_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/admin-invites",
+            body={"email": "revoked@example.com"},
+            headers=owner_hdr,
+        )
+        inv3 = json.loads(i3_raw)["invite"]
+        st_rev, rev_raw, _ = self._invoke(
+            "POST",
+            "/api/analytics/admin-invites/revoke",
+            body={"code": inv3["code"]},
+            headers=owner_hdr,
+        )
+        self.assertEqual(st_rev, 200)
+        self.assertEqual(json.loads(rev_raw)["overview"]["adminAccess"]["pendingInvites"], [])
+        st_claim_rev, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": inv3["code"], "email": "revoked@example.com"},
+        )
+        self.assertEqual(st_claim_rev, 401)
+
+        # Expired invite rejected
+        exp_inv = self.test_store.create_admin_invite("expired@example.com", ADMIN_EMAIL, ttl_ms=1000)
+        with self.test_store.lock:
+            for item in self.test_store.data["invites"]:
+                if item["code"] == exp_inv["code"]:
+                    item["expiresAt"] = 1
+        st_exp, _, _ = self._invoke(
+            "POST",
+            "/api/analytics/login",
+            body={"inviteCode": exp_inv["code"], "email": "expired@example.com"},
+        )
+        self.assertEqual(st_exp, 401)
+
+    def test_production_google_admin_invite_acceptance_and_blocks(self):
+        orig_verify = app_mod.verify_google_id_token
+        try:
+            app_mod.GOOGLE_CLIENT_ID = "prod-client.apps.googleusercontent.com"
+
+            # Owner signs in with Google and invites two teammates
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": ADMIN_EMAIL,
+                "name": "Owner",
+                "picture": "",
+            }
+            st_owner, owner_raw, _ = self._invoke("POST", "/api/analytics/login", body={"idToken": "owner-tok"})
+            self.assertEqual(st_owner, 200)
+            owner_hdr = {"Authorization": f"Bearer {json.loads(owner_raw)['token']}"}
+
+            _, inv_a_raw, _ = self._invoke(
+                "POST",
+                "/api/analytics/admin-invites",
+                body={"email": "alice@example.com"},
+                headers=owner_hdr,
+            )
+            inv_a = json.loads(inv_a_raw)["invite"]
+
+            _, inv_b_raw, _ = self._invoke(
+                "POST",
+                "/api/analytics/admin-invites",
+                body={"email": "bob@example.com"},
+                headers=owner_hdr,
+            )
+            inv_b = json.loads(inv_b_raw)["invite"]
+
+            # Production strictly blocks invite code WITHOUT verified Google Sign-In (403)
+            st_bypass, _, _ = self._invoke(
+                "POST",
+                "/api/analytics/login",
+                body={"inviteCode": inv_a["code"], "email": "alice@example.com"},
+            )
+            self.assertEqual(st_bypass, 403)
+
+            # Wrong Google email cannot claim Alice's invite (403) and does not consume it
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "eve@example.com",
+                "name": "Eve",
+                "picture": "",
+            }
+            st_eve, _, _ = self._invoke(
+                "POST",
+                "/api/analytics/login",
+                body={"idToken": "eve-tok", "inviteCode": inv_a["code"]},
+            )
+            self.assertEqual(st_eve, 403)
+            self.assertIsNotNone(self.test_store.find_active_invite(code=inv_a["code"], role="admin"))
+
+            # Stale role='admin' user without adminGrantedBy is still blocked via Google (403)
+            self.test_store.upsert_user("stale@example.com", "Stale", "admin")
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "stale@example.com",
+                "name": "Stale",
+                "picture": "",
+            }
+            st_stale, _, _ = self._invoke("POST", "/api/analytics/login", body={"idToken": "stale-tok"})
+            self.assertEqual(st_stale, 403)
+
+            # Alice accepts with Google + inviteCode
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "alice@example.com",
+                "name": "Alice",
+                "picture": "https://example.com/a.png",
+            }
+            st_alice, alice_raw, _ = self._invoke(
+                "POST",
+                "/api/analytics/login",
+                body={"idToken": "alice-tok", "inviteCode": inv_a["code"]},
+            )
+            self.assertEqual(st_alice, 200)
+            alice_tok = json.loads(alice_raw)["token"]
+            alice_rec = self.test_store.get_user("alice@example.com")
+            self.assertEqual(alice_rec["adminGrantedBy"], ADMIN_EMAIL)
+            orig_granted_at = alice_rec["adminGrantedAt"]
+
+            # Alice can sign in again with Google (without inviteCode) and keeps original adminGrantedAt
+            st_alice2, _, _ = self._invoke("POST", "/api/analytics/login", body={"idToken": "alice-tok-2"})
+            self.assertEqual(st_alice2, 200)
+            self.assertEqual(self.test_store.get_user("alice@example.com")["adminGrantedAt"], orig_granted_at)
+
+            # Bob accepts by matching verified Google email without passing inviteCode
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "bob@example.com",
+                "name": "Bob",
+                "picture": "",
+            }
+            st_bob, bob_raw, _ = self._invoke("POST", "/api/analytics/login", body={"idToken": "bob-tok"})
+            self.assertEqual(st_bob, 200)
+            self.assertEqual(json.loads(bob_raw)["user"]["email"], "bob@example.com")
+
+            # After owner removes Alice, Alice's token fails (401) and Google re-login fails (403)
+            st_rm_a, _, _ = self._invoke(
+                "POST",
+                "/api/analytics/admins/remove",
+                body={"email": "alice@example.com"},
+                headers=owner_hdr,
+            )
+            self.assertEqual(st_rm_a, 200)
+            st_a_ov, _, _ = self._invoke(
+                "GET", "/api/analytics/overview", headers={"Authorization": f"Bearer {alice_tok}"}
+            )
+            self.assertEqual(st_a_ov, 401)
+
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "alice@example.com",
+                "name": "Alice",
+                "picture": "",
+            }
+            st_a_relogin, _, _ = self._invoke("POST", "/api/analytics/login", body={"idToken": "alice-tok-3"})
+            self.assertEqual(st_a_relogin, 403)
+
+            # Revoking pending invite blocks Google login with it
+            _, inv_c_raw, _ = self._invoke(
+                "POST",
+                "/api/analytics/admin-invites",
+                body={"email": "carol@example.com"},
+                headers=owner_hdr,
+            )
+            inv_c = json.loads(inv_c_raw)["invite"]
+            self._invoke(
+                "POST",
+                "/api/analytics/admin-invites/revoke",
+                body={"code": inv_c["code"]},
+                headers=owner_hdr,
+            )
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "carol@example.com",
+                "name": "Carol",
+                "picture": "",
+            }
+            st_c_rev, _, _ = self._invoke(
+                "POST",
+                "/api/analytics/login",
+                body={"idToken": "carol-tok", "inviteCode": inv_c["code"]},
+            )
+            self.assertEqual(st_c_rev, 403)
+
+            # Expired invite rejected via Google login
+            exp_inv = self.test_store.create_admin_invite("dave@example.com", ADMIN_EMAIL, ttl_ms=1000)
+            with self.test_store.lock:
+                for item in self.test_store.data["invites"]:
+                    if item["code"] == exp_inv["code"]:
+                        item["expiresAt"] = 1
+            app_mod.verify_google_id_token = lambda tok: {
+                "email": "dave@example.com",
+                "name": "Dave",
+                "picture": "",
+            }
+            st_d_exp, _, _ = self._invoke(
+                "POST",
+                "/api/analytics/login",
+                body={"idToken": "dave-tok", "inviteCode": exp_inv["code"]},
+            )
+            self.assertEqual(st_d_exp, 403)
+
+            # Non-empty invalid inviteCode cannot silently succeed
+            st_bad_code, _, _ = self._invoke(
+                "POST",
+                "/api/analytics/login",
+                body={"idToken": "dave-tok", "inviteCode": "WRONGCODE123"},
+            )
+            self.assertEqual(st_bad_code, 403)
+            self.assertIsNotNone(inv_b)
+        finally:
+            app_mod.verify_google_id_token = orig_verify
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_admin_access_ui_and_invite_auth_gate(self):
+        js = Path(app_mod.__file__).parent.parent / "public" / "admin.js"
+        harness = r"""
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs");
+            const vm = require("node:vm");
+            const source = fs.readFileSync(process.argv[1], "utf8");
+            const flush = () => new Promise(setImmediate);
+            const response = (status, data) => ({ ok: status < 400, status, json: async () => data });
+
+            function makeHarness({ search, config, overview, onFetch, onOverview }) {
+              const container = { innerHTML: "" };
+              const listeners = {};
+              const copied = [];
+              const emailInput = {
+                id: "admin-invite-email",
+                value: "",
+                selectionStart: 0,
+                selectionEnd: 0,
+                selectionDirection: "none",
+                scrollTop: 0,
+                matches: (sel) => sel.includes("[data-admin-invite-email]"),
+                focus: () => {},
+                setSelectionRange: (s, e) => { emailInput.selectionStart = s; emailInput.selectionEnd = e; },
+                addEventListener: (ev, fn) => { listeners[`email:${ev}`] = fn; },
+              };
+              let activeEl = null;
+              let timerFn = null;
+              const register = (key) => {
+                const obj = {
+                  dataset: {},
+                  value: "",
+                  addEventListener: (ev, fn) => { listeners[`${key}:${ev}`] = fn; },
+                  focus: () => {},
+                };
+                return obj;
+              };
+              const toggleBtn = register("toggle");
+              const inviteForm = register("inviteForm");
+              const inviteLoginForm = register("inviteLoginForm");
+              const codeInput = register("inviteLoginCode");
+              const loginEmailInput = register("inviteLoginEmail");
+              let revokeButtons = [];
+              let removeButtons = [];
+              let copyButtons = [];
+              const doc = {
+                get activeElement() { return activeEl; },
+                visibilityState: "visible",
+                getElementById: (id) => {
+                  if (id === "admin-analytics-root") return container;
+                  if (id === "admin-google-btn" && container.innerHTML.includes(id)) return { innerHTML: "" };
+                  if (id === "btn-toggle-admin-access" && container.innerHTML.includes(id)) return toggleBtn;
+                  if (id === "admin-invite-form" && container.innerHTML.includes(id)) return inviteForm;
+                  if (id === "admin-invite-email" && container.innerHTML.includes(id)) return emailInput;
+                  if (id === "admin-invite-login-form" && container.innerHTML.includes(id)) return inviteLoginForm;
+                  if (id === "admin-invite-login-code" && container.innerHTML.includes(id)) return codeInput;
+                  if (id === "admin-invite-login-email" && container.innerHTML.includes(id)) return loginEmailInput;
+                  return null;
+                },
+                querySelectorAll: (sel) => {
+                  if (sel === "[data-admin-invite-email]" && container.innerHTML.includes("data-admin-invite-email")) return [emailInput];
+                  if (sel === "[data-revoke-invite]") {
+                    revokeButtons = [...container.innerHTML.matchAll(/data-revoke-invite="([^"]+)"/g)].map((m) => {
+                      const b = { dataset: { revokeInvite: m[1] }, addEventListener: (ev, fn) => { b[ev] = fn; } };
+                      return b;
+                    });
+                    return revokeButtons;
+                  }
+                  if (sel === "[data-remove-admin]") {
+                    removeButtons = [...container.innerHTML.matchAll(/data-remove-admin="([^"]+)"/g)].map((m) => {
+                      const b = { dataset: { removeAdmin: m[1] }, addEventListener: (ev, fn) => { b[ev] = fn; } };
+                      return b;
+                    });
+                    return removeButtons;
+                  }
+                  if (sel === "[data-copy-invite]") {
+                    copyButtons = [...container.innerHTML.matchAll(/data-copy-invite="([^"]+)"\s+data-copy-path="([^"]+)"/g)].map((m) => {
+                      const b = { dataset: { copyInvite: m[1], copyPath: m[2] }, addEventListener: (ev, fn) => { b[ev] = fn; } };
+                      return b;
+                    });
+                    return copyButtons;
+                  }
+                  return [];
+                },
+                addEventListener: () => {},
+                createElement: () => ({ onload: null, onerror: null, setAttribute: () => {} }),
+                head: { appendChild: () => {} },
+                body: { appendChild: () => {}, removeChild: () => {} },
+              };
+              const googleCalls = [];
+              let googleCallback = null;
+              const win = {
+                location: { origin: "https://chillinwithchai.fun", search: search || "", reload: () => {} },
+                google: {
+                  accounts: {
+                    id: {
+                      initialize: (cfg) => { googleCallback = cfg.callback; },
+                      renderButton: () => {},
+                    },
+                  },
+                },
+              };
+              const ctx = vm.createContext({
+                window: win,
+                document: doc,
+                URLSearchParams,
+                navigator: { clipboard: { writeText: async (t) => { copied.push(t); } } },
+                setInterval: (fn) => { timerFn = fn; return 1; },
+                clearInterval: () => {},
+                setTimeout: () => 1,
+                clearTimeout: () => {},
+                fetch: async (url, opts) => {
+                  if (url === "/api/analytics/config") return response(200, config);
+                  if (url.startsWith("/api/analytics/overview?")) {
+                    onOverview?.();
+                    return response(200, overview);
+                  }
+                  return onFetch(url, opts, googleCalls);
+                },
+              });
+              vm.runInContext(source, ctx);
+              return {
+                admin: ctx.window.ChaiAdmin,
+                container,
+                listeners,
+                copied,
+                emailInput,
+                codeInput,
+                loginEmailInput,
+                setActive: (el) => { activeEl = el; },
+                getTimer: () => timerFn,
+                getRevokeButtons: () => revokeButtons,
+                getRemoveButtons: () => removeButtons,
+                getCopyButtons: () => copyButtons,
+                getGoogleCallback: () => googleCallback,
+              };
+            }
+
+            (async () => {
+              // 1. Production auth gate with ?invite=CODE shows banner, hides passcode form, passes inviteCode to Google login
+              const prodLogins = [];
+              const prod = makeHarness({
+                search: "?invite=TESTCODE",
+                config: { googleEnabled: true, googleClientId: "cid", passcodeEnabled: false, authenticated: false },
+                overview: {},
+                onFetch: async (url, opts) => {
+                  if (url === "/api/analytics/login") {
+                    prodLogins.push(JSON.parse(opts.body));
+                    return response(200, { token: "tok", user: { email: "new@example.com", name: "New", role: "admin" }, overview: { health: { status: "ok" }, adminAccess: { admins: [], pendingInvites: [] } } });
+                  }
+                  return response(404, {});
+                },
+              });
+              prod.admin.mountFullView();
+              await flush();
+              await flush();
+              assert.match(prod.container.innerHTML, /You are invited as an admin\. Sign in to accept\./);
+              assert.ok(!prod.container.innerHTML.includes("admin-code-form"));
+              assert.ok(!prod.container.innerHTML.includes("admin-invite-login-form"));
+              assert.ok(prod.container.innerHTML.includes("admin-google-btn"));
+              assert.ok(prod.getGoogleCallback());
+              await prod.getGoogleCallback()({ credential: "gid-123" });
+              await flush();
+              assert.deepEqual(prodLogins, [{ idToken: "gid-123", inviteCode: "TESTCODE" }]);
+
+              // 2. Passcode mode auth gate with ?invite=CODE submits inviteCode + email
+              const passLogins = [];
+              const pass = makeHarness({
+                search: "?invite=LOCALCODE",
+                config: { googleEnabled: false, passcodeEnabled: true, authenticated: false },
+                overview: {},
+                onFetch: async (url, opts) => {
+                  passLogins.push(JSON.parse(opts.body));
+                  return response(200, { token: "t2", user: { email: "team@example.com", name: "Team", role: "admin" }, overview: { health: { status: "ok" }, adminAccess: { admins: [], pendingInvites: [] } } });
+                },
+              });
+              pass.admin.mountFullView();
+              await flush();
+              assert.match(pass.container.innerHTML, /You are invited as an admin\. Sign in to accept\./);
+              assert.match(pass.container.innerHTML, /id="admin-invite-login-form"/);
+              assert.match(pass.container.innerHTML, /value="LOCALCODE"/);
+              pass.codeInput.value = "LOCALCODE";
+              pass.loginEmailInput.value = "team@example.com";
+              await pass.listeners["inviteLoginForm:submit"]({ preventDefault: () => {} });
+              await flush();
+              assert.deepEqual(passLogins, [{ inviteCode: "LOCALCODE", email: "team@example.com" }]);
+
+              // 3. Authenticated dashboard: collapsed by default, expand, invite, copy, revoke, remove, and refresh skips focused input
+              let overviewCalls = 0;
+              const baseOverview = {
+                health: { status: "ok", activeRooms: 0, activePlayers: 0, activeSse: 0, uniqueLiveIps: 0, uptimeSeconds: 10 },
+                summary: {},
+                games: [],
+                liveRooms: [],
+                feedback: { total: 0, bugs: 0, features: 0, recent: [] },
+                adminAccess: {
+                  admins: [
+                    { email: "owner@example.com", name: "Owner", isOwner: true, grantedBy: "", grantedAt: 1 },
+                    { email: "helper@example.com", name: "Helper", isOwner: false, grantedBy: "owner@example.com", grantedAt: 2 },
+                  ],
+                  pendingInvites: [],
+                },
+              };
+              const afterInvite = structuredClone(baseOverview);
+              afterInvite.adminAccess.pendingInvites = [
+                { code: "INV123456789", email: "friend@example.com", createdBy: "owner@example.com", expiresAt: Date.now() + 86400000 * 7, invitePath: "/admin?invite=INV123456789" },
+              ];
+              const dash = makeHarness({
+                search: "",
+                config: { googleEnabled: false, passcodeEnabled: true, authenticated: true, user: { email: "owner@example.com", name: "Owner", role: "admin" } },
+                overview: baseOverview,
+                onOverview: () => { overviewCalls += 1; },
+                onFetch: async (url, opts) => {
+                  const body = JSON.parse(opts.body || "{}");
+                  if (url === "/api/analytics/admin-invites") {
+                    assert.equal(body.email, "friend@example.com");
+                    return response(200, { invite: afterInvite.adminAccess.pendingInvites[0], overview: afterInvite });
+                  }
+                  if (url === "/api/analytics/admin-invites/revoke") {
+                    assert.equal(body.code, "INV123456789");
+                    return response(200, { overview: baseOverview });
+                  }
+                  if (url === "/api/analytics/admins/remove") {
+                    assert.equal(body.email, "helper@example.com");
+                    const afterRemove = structuredClone(baseOverview);
+                    afterRemove.adminAccess.admins = [baseOverview.adminAccess.admins[0]];
+                    return response(200, { overview: afterRemove });
+                  }
+                  return response(404, {});
+                },
+              });
+              dash.admin.mountFullView();
+              await flush();
+              await flush();
+              assert.match(dash.container.innerHTML, /Admin Access/);
+              assert.match(dash.container.innerHTML, /2 admins · 0 pending/);
+              assert.match(dash.container.innerHTML, /aria-expanded="false"/);
+              assert.ok(!dash.container.innerHTML.includes("id=\"admin-invite-email\""));
+
+              // Expand Admin Access
+              dash.listeners["toggle:click"]();
+              assert.match(dash.container.innerHTML, /aria-expanded="true"/);
+              assert.match(dash.container.innerHTML, /No pending invites\./);
+              assert.match(dash.container.innerHTML, /Invite Admin/);
+              assert.match(dash.container.innerHTML, /Owner/);
+              assert.ok(!dash.container.innerHTML.includes('data-remove-admin="owner@example.com"'));
+              assert.ok(dash.container.innerHTML.includes('data-remove-admin="helper@example.com"'));
+
+              // Typing keeps value and skips auto-refresh while focused
+              const callsBeforeTyping = overviewCalls;
+              dash.emailInput.value = "draft@example.com";
+              dash.listeners["email:input"]();
+              dash.setActive(dash.emailInput);
+              dash.getTimer()();
+              await flush();
+              assert.equal(overviewCalls, callsBeforeTyping);
+
+              // When unfocused, auto-refresh runs and preserves typed email + expanded state
+              dash.setActive(null);
+              dash.getTimer()();
+              await flush();
+              assert.equal(overviewCalls, callsBeforeTyping + 1);
+              assert.match(dash.container.innerHTML, /aria-expanded="true"/);
+              assert.match(dash.container.innerHTML, /value="draft@example\.com"/);
+
+              // Create invite
+              dash.emailInput.value = "friend@example.com";
+              dash.listeners["email:input"]();
+              await dash.listeners["inviteForm:submit"]({ preventDefault: () => {} });
+              await flush();
+              assert.match(dash.container.innerHTML, /https:\/\/chillinwithchai\.fun\/admin\?invite=INV123456789/);
+              assert.match(dash.container.innerHTML, /2 admins · 1 pending/);
+
+              // Copy Link
+              await dash.getCopyButtons()[0].click();
+              await flush();
+              assert.deepEqual(dash.copied, ["https://chillinwithchai.fun/admin?invite=INV123456789"]);
+
+              // Revoke clears created invite box and pending row
+              await dash.getRevokeButtons()[0].click();
+              await flush();
+              assert.match(dash.container.innerHTML, /No pending invites\./);
+              assert.ok(!dash.container.innerHTML.includes("Invite ready for friend@example.com"));
+
+              // Remove invited admin
+              await dash.getRemoveButtons()[0].click();
+              await flush();
+              assert.match(dash.container.innerHTML, /1 admin · 0 pending/);
+              assert.ok(!dash.container.innerHTML.includes('data-remove-admin="helper@example.com"'));
+            })().catch((err) => { console.error(err); process.exit(1); });
+        """
+        res = subprocess.run(["node", "-e", harness, str(js)], capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()
