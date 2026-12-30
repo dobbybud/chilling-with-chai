@@ -93,6 +93,11 @@ function howtoSteps(key, gameId = "") {
       [tv(text(100, 40, "Cold  ↔  Hot", "soft", 12) + chip(52, 52, 96, "Clue: “Soup”", "primary", 28, 12)), "They give a clue for that spot."],
       [tv(dial(112, 120) + text(26, 94, "Cold", "ink", 9) + text(175, 94, "Hot", "ink", 9)), "Turn your dial. Closer scores more."],
     ],
+    "hidden-artist": () => [
+      [phone(text(100, 22, "Pick a secret word", "soft", 9) + howtoChoices(["Cat", "Rocket", "Teapot"], 1)), "One player picks a word in secret."],
+      [phone(text(100, 20, "Draw it live", "soft", 9) + box(58, 28, 84, 58, "card") + `<path class="hp-needle" fill="none" stroke-linecap="round" stroke-linejoin="round" d="M76 70 Q94 38 118 66 T130 44"/>` + chip(60, 92, 34, "Undo", "card", 16, 8) + chip(106, 92, 34, "Clear", "coral", 16, 8)), "Draw on your phone for everyone to see."],
+      [tv(chip(28, 24, 144, "Maya  fast  +10", "teal", 22) + chip(28, 52, 144, "Ravi  +7", "card", 22) + text(100, 92, "Artist earns points too", "soft", 9)), "Guess fast to score more points."],
+    ],
   };
   return (steps[key]?.() || []).map(([art, line]) => ({ art, line }));
 }

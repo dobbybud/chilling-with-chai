@@ -63,6 +63,10 @@ function connectSSE(opts = {}) {
         showToast(sessionExpiredMessage(msg));
         return;
       }
+      if (msg.type === "ha_draw") {
+        if (typeof handleHiddenArtistDrawEvent === "function") handleHiddenArtistDrawEvent(msg);
+        return;
+      }
       if (msg.type === "state" && msg.room) {
         applyRoomState(msg.room, msg.event);
       }

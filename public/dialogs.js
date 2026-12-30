@@ -174,6 +174,23 @@ const GAME_RULES_CATALOG = [
     ],
   },
   {
+    key: "hidden-artist",
+    match: (id, tpl) => id === "hidden-artist" || tpl === "hidden-artist",
+    icon: "🎨",
+    badgeClass: "badge-card",
+    title: "Hidden Artist",
+    summary: "One player picks a secret word and draws it live while everyone else guesses on their phone.",
+    details: [
+      "<strong>The artist:</strong> Pick 1 of 3 secret words and draw it with your finger. Only you see the word until the round ends.",
+      "<strong>Guessing:</strong> Type guesses on your phone. Close guesses give a private <strong>Almost!</strong> hint that nobody else sees.",
+      "<strong>Scoring:</strong> Faster right guesses earn more points (4–10), and the artist earns points (up to +10) as people solve it.",
+    ],
+    host: [
+      "Pick rounds (1× or 2× each, or fixed), Easy/Harder words, timer, and theme in the lobby.",
+      "Use <strong>Skip Word</strong>, <strong>Clear Drawing</strong>, or <strong>Reveal Word</strong> anytime during a round.",
+    ],
+  },
+  {
     key: "bubble-hop",
     match: (id, tpl) => id === "bubble-hop" || tpl === "bubble-pop",
     icon: "🫧",

@@ -24,6 +24,7 @@ from server.flag_bank import FLAG_QUESTIONS
 from server.imposter_bank import get_all_imposter_words
 from server import places
 from server.melody_bank import MELODY_QUESTIONS
+from server.hidden_artist_bank import HIDDEN_ARTIST_WORDS
 from server.mind_dial_bank import MIND_DIAL_CARDS
 from server.prompts import RAW_PROMPTS
 from server.starshot_bank import STARSHOT_QUESTIONS
@@ -44,7 +45,7 @@ THEMES: Dict[str, Dict[str, str]] = {
     "ocean": {"name": "Sky Teal", "accent": "#0284c7", "secondary": "#4f46e5", "cardBg": "#f0f9ff"},
 }
 
-TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "mind-dial", "custom-code")
+TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "mind-dial", "hidden-artist", "custom-code")
 
 SAME_ANSWER_TITLE = "Think Alike"
 SAME_ANSWER_TAGLINE = "Fill in the blank. Earn 1 point for each other player who matches your answer."
@@ -71,6 +72,7 @@ INITIAL_GAME_RANK_ORDER: List[Tuple[str, ...]] = [
     ("quick-bluff", "quick bluff"),
     ("most-likely-to", "most likely to"),
     ("mind-dial", "mind dial"),
+    ("hidden-artist", "hidden artist"),
 ]
 
 RANKING_WINDOW_DAYS = 14
@@ -661,6 +663,27 @@ def _default_games() -> List[Dict]:
         },
     }
 
+    hidden_artist_live = {
+        "id": "hidden-artist",
+        "slug": "hidden-artist",
+        "title": "Hidden Artist",
+        "tagline": "Brings the artist out in everyone.",
+        "icon": "🎨",
+        "template": "hidden-artist",
+        "theme": "midnight",
+        "minPlayers": 3,
+        "maxPlayers": 40,
+        "settings": {
+            "roundCount": 0,
+            "turnsPerPlayer": 1,
+            "difficulty": "all",
+            "timerSeconds": 60,
+        },
+        "content": {
+            "words": copy.deepcopy(HIDDEN_ARTIST_WORDS),
+        },
+    }
+
     return [
         wrap(imposter_word_live, featured=True),
         wrap(starshot_live, featured=True),
@@ -674,6 +697,7 @@ def _default_games() -> List[Dict]:
         wrap(quick_bluff_live, featured=True),
         wrap(most_likely_live, featured=True),
         wrap(mind_dial_live, featured=True),
+        wrap(hidden_artist_live, featured=True),
     ]
 
 

@@ -13,6 +13,7 @@ const HUB_GAME_CARD_DETAILS = {
   "imposter-word": { description: "Give a clue and spot the player who's bluffing.", minutes: 10 },
   "most-likely-to": { description: "Vote for the friend who fits each prompt.", minutes: 5 },
   "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 10 },
+  "hidden-artist": { description: "Draw a secret word while friends guess live.", minutes: 10 },
 };
 
 function extractRoomCodeFromInput(raw) {
