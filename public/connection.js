@@ -204,12 +204,38 @@ function disconnectRoom() {
   render();
 }
 
+// While this page hosts a room it says so, or the server passes the room on after a while (Admin sets how long).
+function sendHostAlive() {
+  if (!state.room?.isHost || !state.roomCode) return;
+  fetch("/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "host_alive", code: state.roomCode, clientId: state.clientId }),
+  }).catch(() => {});
+}
+if (typeof setInterval === "function") {
+  setInterval(sendHostAlive, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) sendHostAlive(); });
+}
+
+// Why the room has a new host, as a sentence. Empty when the server did not say.
+function hostChangeReason(change) {
+  if (!change) return "";
+  const who = change.wasYou ? "You" : change.name || "The host screen";
+  const was = change.wasYou ? "were" : "was";
+  if (change.reason === "silent") return ` ${who} ${was} inactive for ${change.seconds} seconds.`;
+  if (change.reason === "disconnected") return ` ${who} lost connection.`;
+  if (change.reason === "left") return ` ${who} left.`;
+  return "";
+}
+
 function applyRoomState(room, eventName) {
   if (room.serverTime) {
     state.clockOffsetMs = room.serverTime - Date.now();
   }
   const prevPhase = state.lastPhase;
   const prevRound = state.lastRound;
+  const before = state.room;
 
   state.room = room;
   state.roomCode = room.code;
@@ -237,6 +263,14 @@ function applyRoomState(room, eventName) {
   if (room.phase !== "reveal") {
     state.selectedGroupId = null;
   }
+
+  if (before && before.code === room.code && before.hostRef && before.hostRef !== room.hostRef) {
+    const next = (room.players || []).find((p) => p.id === room.hostRef);
+    const news = room.isHost ? "You're the host now." : next ? `${next.name} is the host now.` : "";
+    if (news) showToast(news + hostChangeReason(room.hostChange), false, 7000);
+  }
+
+  if (room.isHost && !(before && before.code === room.code && before.isHost)) sendHostAlive();
 
   if (eventName === "player_joined") window.soundFX.join();
   if (eventName === "answer_locked") window.soundFX.lock();

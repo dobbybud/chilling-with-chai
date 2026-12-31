@@ -34,6 +34,7 @@
     inviteEmailInput: "",
     inviteApprover: false,
     inviteGithubInput: "",
+    hostSilentInput: null, // what Admin is typing; null shows the saved value
     lastCreatedInvite: null,
     openVersionIds: {}, // which "Version details" are open: { staging, production }
     sortBy: "rank", // rank | plays | p7 | r7 | rd7 | p30 | pop | live
@@ -224,7 +225,7 @@
       adminState.config?.authenticated &&
       !adminState.signingOut &&
       !adminState.busyKey &&
-      !document.activeElement?.matches?.("[data-reject-reason], [data-admin-invite-email]") && // a redraw would interrupt a phone keyboard
+      !document.activeElement?.matches?.("[data-reject-reason], [data-admin-invite-email], [data-host-silent]") && // a redraw would interrupt a phone keyboard
       document.visibilityState !== "hidden"
     ) {
       fetchOverview({ silent: true });
@@ -251,7 +252,7 @@
     if (!container) return;
     // Keep the cursor where Admin is typing: the redraw replaces the input.
     const active = document.activeElement;
-    const typing = active?.matches?.("[data-reject-reason], [data-admin-invite-email]") ? active : null;
+    const typing = active?.matches?.("[data-reject-reason], [data-admin-invite-email], [data-host-silent]") ? active : null;
     const cursor = typing && [typing.selectionStart, typing.selectionEnd, typing.selectionDirection];
     const focusSelector = typing ? "" : captureFocusSelector(active);
     container.innerHTML = renderInner();
@@ -1688,6 +1689,7 @@
       </details>`;
 
     const releaseLabels = {
+      queued: "Queued",
       testing: "Testing on Staging",
       failed: "Failed on Staging",
       ready: "Ready to approve",
@@ -1701,10 +1703,23 @@
       return `<a class="admin-meta-chip admin-release-state is-${state}" href="${esc(url)}" target="_blank" rel="noopener">${label} ↗</a>`;
     };
 
+    // The Staging tester's result for each issue a PR fixes, for the version on Staging.
+    const renderStagingChecks = (pr) =>
+      (pr.linkedIssueNumbers || [])
+        .map((number) => {
+          const check = (dep.stagingChecks || {})[number];
+          return check
+            ? `<a class="admin-meta-chip admin-release-state is-check-${check.result.replace(" ", "-")}" href="${esc(check.url)}" target="_blank" rel="noopener">#${esc(number)} ${esc(check.result)} ↗</a>`
+            : `<span class="admin-meta-chip">#${esc(number)} no result yet</span>`;
+        })
+        .join(" ");
+
     const renderVersions = () => {
       const upToDate = sameVersion(stagingSha, gitSha);
       const stagedPrs = mergedPrs.filter((pr) => isWaitingForLive(pr) && pr.onStaging);
       // The same state as in the list, so that nobody is asked to approve twice.
+      const queuedPrs = mergedPrs.filter((pr) => isWaitingForLive(pr) && !pr.onStaging);
+      const paused = Boolean(dep.releasePaused);
       const releases = stagedPrs.map((pr) => pr.release).filter((release) => releaseLabels[release?.state]);
       const release = releases.find(({ state }) => state === "ready") || releases[0];
       const releaseLink = !release
@@ -1737,15 +1752,32 @@
                 ? `<ul class="admin-env-prs" aria-label="PRs in this version">${stagedPrs
                     .map(
                       (pr) =>
-                        `<li><a href="${esc(pr.url)}" target="_blank" rel="noopener"><strong>PR #${esc(pr.number)}</strong> ↗</a> <span>${esc(pr.title)}</span> ${renderReleaseState(pr)}</li>`
+                        `<li><a href="${esc(pr.url)}" target="_blank" rel="noopener"><strong>PR #${esc(pr.number)}</strong> ↗</a> <span>${esc(pr.title)}</span> ${renderStagingChecks(pr)} ${renderReleaseState(pr)}</li>`
                     )
                     .join("")}</ul>`
+                : ""
+            }
+            ${paused ? `<p class="admin-env-sub">No new version is cut until you update the release.</p>` : ""}
+            ${
+              queuedPrs.length > 0
+                ? `<p class="admin-env-sub">Queued for the next release</p>
+                   <ul class="admin-env-prs" aria-label="Queued PRs">${queuedPrs
+                     .map(
+                       (pr) =>
+                         `<li><a href="${esc(pr.url)}" target="_blank" rel="noopener"><strong>PR #${esc(pr.number)}</strong> ↗</a> <span>${esc(pr.title)}</span></li>`
+                     )
+                     .join("")}</ul>`
                 : ""
             }
             <div class="admin-env-sub admin-env-sub-actions">
               ${stagingSha ? renderVersionIds("staging", ["Commit", stagingSha.slice(0, 7)]) : ""}
               ${
                 stagingSha && !upToDate ? releaseLink : ""
+              }
+              ${
+                dep.updateUrl && release?.state !== "publishing" && (queuedPrs.length > 0 || paused)
+                  ? `<a class="btn btn-ghost btn-xs" href="${esc(dep.updateUrl)}" target="_blank" rel="noopener">Update release ↗</a>`
+                  : ""
               }
             </div>
           </div>
@@ -1814,7 +1846,7 @@
           <div class="admin-panel-head">
             <div>
               <h2>Work in Progress <span class="admin-count-pill">${pipelineRows.length}</span></h2>
-              <p class="admin-panel-sub">Every issue being worked on: who claimed it, and its PR. Merged work goes to Staging by itself and stays here until it is live.</p>
+              <p class="admin-panel-sub">Every issue being worked on: who claimed it, and its PR. Merged work goes to Staging in the next release and stays here until it is live.</p>
             </div>
             ${
               pipelineRows.length > 0
@@ -2420,6 +2452,7 @@
                   : ""
               }
             </div>
+            ${renderHostSilentForm(d.hostSilent)}
           </div>
         </div>
         <!-- Admin Access (Collapsed by Default) -->
@@ -2632,6 +2665,21 @@
     `;
   }
 
+  function renderHostSilentForm(setting) {
+    if (!setting) return "";
+    const busy = adminState.busyKey === "host-silent";
+    return `
+      <form id="admin-host-silent-form" class="admin-invite-form admin-host-silent-form" novalidate>
+        <label class="field-label" for="admin-host-silent">Replace a silent host after (seconds)</label>
+        <div class="admin-invite-form-row">
+          <input id="admin-host-silent" class="text-input" type="number" inputmode="numeric" min="${setting.min}" max="${setting.max}" step="1" value="${esc(adminState.hostSilentInput ?? setting.seconds)}" aria-describedby="admin-host-silent-help" data-host-silent />
+          <button type="submit" class="btn btn-ghost" ${busy ? "disabled" : ""}>${busy ? "Saving..." : "Save"}</button>
+        </div>
+        <p id="admin-host-silent-help" class="admin-muted">${setting.min} to ${setting.max}, normally ${setting.default}. Applies to every room at once.</p>
+      </form>
+    `;
+  }
+
   function renderCapRow(label, cur, max) {
     const pct = Math.min(100, Math.round((Number(cur || 0) / Math.max(1, Number(max || 1))) * 100));
     return `
@@ -2757,6 +2805,30 @@
 
     document.getElementById("btn-toggle-admin-access")?.addEventListener("click", () => {
       adminState.adminAccessExpanded = !adminState.adminAccessExpanded;
+      repaint();
+    });
+
+    const hostSilent = document.getElementById("admin-host-silent");
+    hostSilent?.addEventListener("input", () => {
+      adminState.hostSilentInput = hostSilent.value;
+    });
+    document.getElementById("admin-host-silent-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const typed = String(hostSilent.value).trim();
+      adminState.busyKey = "host-silent";
+      repaint();
+      const res = await apiJson("/api/analytics/host-silent", {
+        method: "POST",
+        body: JSON.stringify({ seconds: typed ? Number(typed) : null }),
+      }).catch(() => ({ ok: false }));
+      adminState.busyKey = "";
+      if (res.ok) {
+        adminState.data = res.data;
+        adminState.hostSilentInput = null;
+        showAdminToast(`A silent host is now replaced after ${res.data.hostSilent.seconds} seconds.`);
+      } else {
+        showAdminToast(res.data?.error || "Could not save. Please try again.", true);
+      }
       repaint();
     });
 

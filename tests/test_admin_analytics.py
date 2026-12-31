@@ -393,6 +393,22 @@ class TestAdminAnalytics(unittest.TestCase):
         self.assertEqual(live(""), [9, 8, 7])
         self.assertNotIn("live", self.MERGED[0])  # the list is shared with the cache
 
+    def test_staging_results_count_only_from_people_with_write_access(self):
+        def comment(issue, body, who="COLLABORATOR"):
+            return {"issue_url": f"https://api.github.com/repos/o/r/issues/{issue}", "body": body,
+                    "author_association": who, "html_url": f"c{issue}"}
+
+        service = app_mod.feedback_service.__class__()
+        comments = [
+            comment(5, "**Staging check** of version abc1234: pass"),
+            comment(6, "**Staging check** of version abc1234: **fail**. The button is hidden."),
+            comment(7, "**Staging check** of version abc1234: pass", who="NONE"),
+            comment(8, "**Staging check** of version 9999999: pass"),
+        ]
+        with unittest.mock.patch.object(service, "_github_request", return_value=(200, comments)):
+            checks = service.list_staging_checks("abc1234" + "0" * 33)
+        self.assertEqual({n: c["result"] for n, c in checks.items()}, {"5": "pass", "6": "fail"})
+
     def test_merged_work_says_what_its_release_is_waiting_for(self):
         def run(workflow, letter, status, conclusion="", minute=0):
             return {
@@ -408,19 +424,25 @@ class TestAdminAnalytics(unittest.TestCase):
 
         staged_b, waiting_b = run("stage", "b", "completed", "success", 1), run("publish", "b", "waiting", minute=2)
         self.assertEqual(states(), ["", ""])
-        self.assertEqual(states(run("stage", "b", "in_progress")), ["", "testing"])
-        self.assertEqual(states(staged_b, waiting_b), ["", "ready"])
+        self.assertEqual(states(run("stage", "b", "in_progress")), ["queued", "testing"])
+        self.assertEqual(states(staged_b, waiting_b), ["queued", "ready"])
         testing_c = run("stage", "c", "in_progress", minute=3)
         self.assertEqual(states(staged_b, waiting_b, testing_c), ["testing", "ready"])
         self.assertEqual(states(waiting_b, run("stage", "c", "completed", "failure", 3)), ["failed", "ready"])
         replaced_b, waiting_c = run("publish", "b", "completed", "cancelled", 2), run("publish", "c", "waiting", minute=4)
         self.assertEqual(states(staged_b, replaced_b, waiting_c, staging="c"), ["ready", "ready"])
-        self.assertEqual(states(staged_b, run("publish", "b", "in_progress", minute=2)), ["", "publishing"])
+        self.assertEqual(states(staged_b, run("publish", "b", "in_progress", minute=2)), ["queued", "publishing"])
         rejected_b = run("publish", "b", "completed", "failure", 2)
-        self.assertEqual(states(staged_b, rejected_b), ["", "not-released"])
+        self.assertEqual(states(staged_b, rejected_b), ["queued", "not-released"])
+        # The view pauses exactly when the hourly cut does, also after a failed update on Staging.
+        failed_c = run("stage", "c", "completed", "failure", minute=9)
+        self.assertTrue(app_mod.release_paused(self.MERGED, [rejected_b, failed_c]))
+        self.assertFalse(app_mod.release_paused(self.MERGED, [staged_b, waiting_b]))
+        older_again = [run("publish", "b", "completed", "success"), run("publish", "a", "completed", "success", minute=5)]
+        self.assertTrue(app_mod.release_paused(self.MERGED, older_again))
         self.assertEqual(states(staged_b, rejected_b, testing_c), ["testing", "testing"])
         # Live before, then taken back. A request for an even older version changes nothing.
-        self.assertEqual(states(run("publish", "b", "completed", "success"), run("publish", "a", "waiting", minute=5)), ["", ""])
+        self.assertEqual(states(run("publish", "b", "completed", "success"), run("publish", "a", "waiting", minute=5)), ["queued", ""])
 
     def test_release_runs_name_the_version_they_release(self):
         def github(method, url, headers, payload):
@@ -624,6 +646,18 @@ class TestAdminAnalytics(unittest.TestCase):
             self.assertIn(f"    {name}Expanded: false,", js)
             self.assertIn(f'id="btn-toggle-{name}" class="admin-collapse-trigger" aria-expanded="${{adminState.{name}Expanded}}"', js)
             self.assertIn(f"adminState.{name}Expanded = !adminState.{name}Expanded;", js)
+
+    def test_admin_sets_how_long_a_silent_host_is_kept(self):
+        path = "/api/analytics/host-silent"
+        with mock.patch.dict(os.environ, {"APP_ENV": "staging"}, clear=False):
+            self.assertEqual(self._invoke("POST", path, body={"seconds": 90})[0], 404)
+        self.assertEqual(self._invoke("POST", path, body={"seconds": 90})[0], 401)
+        login = json.loads(self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})[1])
+        self.assertEqual(login["overview"]["hostSilent"], {"seconds": 60, "min": 30, "max": 600, "default": 60})
+        headers = {"Authorization": f"Bearer {login['token']}"}
+        self.assertEqual(self._invoke("POST", path, body={"seconds": 5}, headers=headers)[0], 400)
+        status, raw, _ = self._invoke("POST", path, body={"seconds": 90}, headers=headers)
+        self.assertEqual((status, json.loads(raw)["hostSilent"]["seconds"]), (200, 90))
 
     def test_admin_invite_endpoints_auth_and_revocation(self):
         from server.auth import create_session_token

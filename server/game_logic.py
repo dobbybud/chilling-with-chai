@@ -14,6 +14,7 @@ import re
 import time
 from typing import Dict, List, Optional, Set, Tuple
 
+from server.identity import public_id
 from server import hidden_artist
 from server import mind_dial
 from server import most_likely
@@ -1889,6 +1890,19 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
             "hintsLimit": hints_limit if (viewer_is_spymaster and not is_finished) else 0,
         }
 
+    # The previous host's key stays here; the viewer only learns whether it was them.
+    change = room.get("_hostChange")
+    host_change = (
+        {
+            "name": change["name"],
+            "reason": change["reason"],
+            "seconds": change["seconds"],
+            "wasYou": change["from"] == viewer_id,
+        }
+        if change
+        else None
+    )
+
     return {
         "code": room["code"],
         "gameId": room.get("gameId", "great-minds"),
@@ -1917,6 +1931,8 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         "winners": room["winners"],
         "history": room["history"],
         "isHost": viewer_id == room["hostId"],
+        "hostRef": public_id(room["hostId"]) if room.get("hostId") else "",
+        "hostChange": host_change,
         "isPreview": bool(room.get("isPreview", False)),
         "serverTime": _now_ms(),
         "players": players_out,
@@ -2722,10 +2738,25 @@ def _imposter_handle_late_join(room: Dict, player_id: str) -> None:
     imp = room.get("imposter")
     if not imp:
         return
+    order = imp.setdefault("speakingOrder", [])
+    # Players already in this round who left and rejoined stay active instead of waiting.
+    if player_id in order:
+        clues = imp.get("clues") or {}
+        votes = imp.get("votes") or {}
+        for p in room["players"]:
+            if p["id"] == player_id:
+                if player_id in clues:
+                    p["locked"] = True
+                if player_id in votes:
+                    p["vote"] = votes[player_id]
+                break
+        return
     if room.get("phase") == Phases.WRITING and imp.get("subPhase") == "clues":
-        order = imp.setdefault("speakingOrder", [])
-        if player_id not in order:
-            order.append(player_id)
+        clues = imp.get("clues") or {}
+        all_previous_posted = bool(order) and all(pid in clues for pid in order)
+        order.append(player_id)
+        if all_previous_posted:
+            imp["speakerIndex"] = len(order) - 1
         late = imp.setdefault("lateJoinerIds", [])
         if player_id not in late:
             late.append(player_id)
@@ -3036,7 +3067,9 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
     speaking_order = list(imp.get("speakingOrder") or [])
     votes_raw = imp.get("votes") or {}
     my_vote = votes_raw.get(viewer_id, "")
-    total_voters = sum(1 for p in room["players"] if p["id"] not in waiting_set)
+    active_ids = {p["id"] for p in room["players"] if p["id"] not in waiting_set}
+    voted_count = sum(1 for pid in votes_raw if pid in active_ids)
+    total_voters = len(active_ids)
 
     return {
         "packs": packs,
@@ -3048,7 +3081,7 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
         "startPlayerId": imp.get("startPlayerId", ""),
         "speakerIndex": int(imp.get("speakerIndex", 0)),
         "clues": dict(imp.get("clues") or {}),
-        "votedCount": len(votes_raw),
+        "votedCount": voted_count,
         "totalVoters": total_voters,
         "myVote": my_vote,
         "waitingPlayerIds": waiting_ids,

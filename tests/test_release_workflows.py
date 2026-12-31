@@ -33,10 +33,25 @@ class TestReleaseWorkflows(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertNotIn("ref: ${{", text)
 
-    def test_every_change_to_main_goes_to_staging_and_then_asks_for_approval(self):
+    def test_the_hourly_cut_only_starts_staging(self):
+        text = read("cut.yml")
+        self.assertIn("\n  schedule:\n", text)
+        self.assertIn("release_train.py cut", text)
+        self.assertIn("workflows/stage.yml/dispatches", text)
+        self.assertNotIn("id-token", text)
+        self.assertNotIn("${{ secrets", text)
+
+    def test_staging_takes_a_version_only_when_started_and_then_asks_for_approval(self):
         text = read("stage.yml")
-        self.assertIn("\non:\n  push:\n    branches: [main]\n", text)
+        self.assertIn("\non:\n  workflow_dispatch:\n", text)
+        self.assertNotIn("\n  push:\n", text)
+        self.assertIn("release_train.py update-check", text)
         login_job, ask_job = text.split("  ask-for-approval:")
+        gate_job, login_job = login_job.split("\n  stage:\n")
+        # A refused update is cancelled, so it never counts as a commit that failed on Staging.
+        self.assertIn("/cancel", gate_job)
+        self.assertNotIn("id-token", gate_job)
+        self.assertIn("    needs: may-update\n", login_job)
         self.assertIn("    needs: stage\n", ask_job)
         self.assertIn("publish.yml/dispatches", ask_job)
         self.assertIn("inputs[version]=$GITHUB_SHA", ask_job)

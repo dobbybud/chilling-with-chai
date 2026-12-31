@@ -20,6 +20,7 @@ from server.game_logic import (
     imposter_submit_clue,
     imposter_update_settings,
     imposter_validate_start,
+    remove_player,
     reset_game,
     serialize_room_for_client,
     start_round,
@@ -409,6 +410,107 @@ class TestImposterGameLogicAndPrivacy(unittest.TestCase):
         p5_next = serialize_room_for_client(room, "p5")["imposter"]
         self.assertFalse(p5_next["viewerWaiting"])
         self.assertFalse(p5_next["viewerJoinedLate"])
+
+    def test_existing_player_leave_and_rejoin_during_voting_stays_active(self):
+        room = self._make_room(player_count=4, imposterCount=1)
+        start_round(room)
+        imp = room["imposter"]
+        imp_id = imp["imposterIds"][0]
+        crew_ids = [p["id"] for p in room["players"] if p["id"] != imp_id]
+        returning_id = crew_ids[0]
+        other_crew = crew_ids[1]
+
+        self.assertTrue(imposter_start_voting(room, "host-tv"))
+
+        # Two players vote (including returning_id voting for imp_id), then returning_id leaves
+        self.assertTrue(imposter_cast_vote(room, returning_id, imp_id))
+        self.assertTrue(imposter_cast_vote(room, other_crew, imp_id))
+        remove_player(room, returning_id)
+
+        # While returning_id is gone, votedCount never exceeds totalVoters
+        away_view = serialize_room_for_client(room, "host-tv")["imposter"]
+        self.assertLessEqual(away_view["votedCount"], away_view["totalVoters"])
+        self.assertEqual(away_view["totalVoters"], 3)
+        self.assertEqual(away_view["votedCount"], 1)
+
+        # returning_id rejoins during voting: NOT treated as a waiting late joiner
+        add_or_reconnect_player(room, returning_id, "Returning Crew")
+        self.assertNotIn(returning_id, room["imposter"].get("waitingPlayerIds") or [])
+        rejoined_view = serialize_room_for_client(room, returning_id)["imposter"]
+        self.assertFalse(rejoined_view["viewerWaiting"])
+        self.assertEqual(rejoined_view["viewerRole"], "crew")
+        self.assertEqual(rejoined_view["myVote"], imp_id)
+        self.assertEqual(rejoined_view["totalVoters"], 4)
+        self.assertEqual(rejoined_view["votedCount"], 2)
+        rejoined_player = next(p for p in room["players"] if p["id"] == returning_id)
+        self.assertEqual(rejoined_player["vote"], imp_id)
+
+        # returning_id can still be voted for and can still change their vote
+        self.assertTrue(imposter_cast_vote(room, imp_id, returning_id))
+        self.assertTrue(imposter_cast_vote(room, returning_id, imp_id))
+
+        # Imposter leaving and rejoining during voting stays imposter without leaking secretWord
+        remove_player(room, imp_id)
+        add_or_reconnect_player(room, imp_id, "Returning Imp")
+        imp_rejoined_view = serialize_room_for_client(room, imp_id)["imposter"]
+        self.assertFalse(imp_rejoined_view["viewerWaiting"])
+        self.assertEqual(imp_rejoined_view["viewerRole"], "imposter")
+        self.assertEqual(imp_rejoined_view["secretWord"], "")
+        self.assertEqual(imp_rejoined_view["myVote"], returning_id)
+
+        # Final crewmate votes -> auto-tallies with all 4 votes counted (caught imposter)
+        self.assertTrue(imposter_cast_vote(room, crew_ids[2], imp_id))
+        self.assertEqual(room["imposter"]["subPhase"], "last_chance")
+        self.assertEqual(room["imposter"]["caughtImposterId"], imp_id)
+        self.assertEqual(room["imposter"]["voteCounts"].get(imp_id), 3)
+        self.assertEqual(room["imposter"]["voteCounts"].get(returning_id), 1)
+
+        # Skip guess -> crew wins, returning_id receives normal round points
+        self.assertTrue(imposter_skip_guess(room, "host-tv"))
+        rejoined_after = next(p for p in room["players"] if p["id"] == returning_id)
+        self.assertEqual(rejoined_after["lastDelta"], 3)
+        self.assertEqual(rejoined_after["score"], 3)
+
+    def test_existing_player_leave_and_rejoin_during_clues_keeps_original_spot(self):
+        room = self._make_room(player_count=3, imposterCount=1)
+        start_round(room)
+        order_before = list(room["imposter"]["speakingOrder"])
+        first_id = order_before[0]
+        self.assertTrue(imposter_submit_clue(room, first_id, "sweet"))
+
+        remove_player(room, first_id)
+        add_or_reconnect_player(room, first_id, "Back Again")
+        self.assertEqual(room["imposter"]["speakingOrder"], order_before)
+        self.assertNotIn(first_id, room["imposter"].get("lateJoinerIds") or [])
+        self.assertNotIn(first_id, room["imposter"].get("waitingPlayerIds") or [])
+        rejoined = next(p for p in room["players"] if p["id"] == first_id)
+        self.assertTrue(rejoined["locked"])
+        view = serialize_room_for_client(room, first_id)["imposter"]
+        self.assertFalse(view["viewerJoinedLate"])
+        self.assertFalse(view["viewerWaiting"])
+
+    def test_late_joiner_after_all_clues_posted_becomes_highlighted_speaker(self):
+        room = self._make_room(player_count=3, imposterCount=1)
+        start_round(room)
+        order = list(room["imposter"]["speakingOrder"])
+        for pid in order:
+            self.assertTrue(imposter_submit_clue(room, pid, "hint"))
+        # Everyone in the initial order has posted; speakerIndex wrapped back to 0.
+        self.assertEqual(room["imposter"]["speakerIndex"], 0)
+
+        # Late player joins during clue round -> highlighted instead of someone who already spoke
+        add_or_reconnect_player(room, "p4", "Latecomer")
+        self.assertEqual(room["imposter"]["speakingOrder"], order + ["p4"])
+        self.assertEqual(room["imposter"]["speakingOrder"][room["imposter"]["speakerIndex"]], "p4")
+
+        # Another late player joins while p4 hasn't posted yet -> turn stays on p4
+        add_or_reconnect_player(room, "p5", "Even Later")
+        self.assertEqual(room["imposter"]["speakingOrder"], order + ["p4", "p5"])
+        self.assertEqual(room["imposter"]["speakingOrder"][room["imposter"]["speakerIndex"]], "p4")
+
+        # Once p4 posts, turn advances to p5
+        self.assertTrue(imposter_submit_clue(room, "p4", "warm"))
+        self.assertEqual(room["imposter"]["speakingOrder"][room["imposter"]["speakerIndex"]], "p5")
 
 
 if __name__ == "__main__":
