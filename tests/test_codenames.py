@@ -2,6 +2,8 @@
 
 import copy
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -463,6 +465,136 @@ class TestCodenamesStartRequirements(unittest.TestCase):
 
     def test_telugu_codenames_start_requirements(self):
         self._assert_start_rules_for_game("telugu-codenames")
+
+
+class TestCodenamesTopbar(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_codenames_topbar_hides_goal_while_points_games_keep_it(self):
+        harness = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...cls) => cls.forEach((c) => set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    contains: (c) => set.has(c),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c);
+      else set.delete(c);
+      return Boolean(force);
+    },
+  };
+}
+
+function makeEl(id = "") {
+  const children = {};
+  return {
+    id,
+    textContent: "",
+    title: "",
+    attrs: {},
+    classList: makeClassList(),
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    before() {},
+    insertBefore() {},
+    append() {},
+    querySelector(sel) {
+      if (!children[sel]) children[sel] = makeEl(sel);
+      return children[sel];
+    },
+  };
+}
+
+const elements = {};
+const getEl = (id) => {
+  if (!elements[id]) elements[id] = makeEl(id);
+  return elements[id];
+};
+
+const publicDir = process.argv[1];
+const ctx = {
+  assert,
+  window: { addEventListener: () => {}, location: { origin: "http://localhost", hash: "" }, matchMedia: () => ({ matches: false }) },
+  document: {
+    getElementById: getEl,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    documentElement: { dataset: {} },
+  },
+  localStorage: { getItem: () => null, setItem: () => {} },
+  navigator: {},
+  console,
+  Date, Math, Array, Object, String, Number, Boolean, JSON, Set, Map,
+  setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 1, clearTimeout: () => {},
+  requestAnimationFrame: () => {},
+  updateLeaveModal: () => {},
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(publicDir, "core.js"), "utf8"), ctx);
+
+vm.runInContext(`
+const roundPill = document.getElementById("round-pill");
+
+for (const gameId of ["english-codenames", "telugu-codenames"]) {
+  state.room = {
+    code: "ABCD",
+    gameId,
+    template: "codenames",
+    round: 1,
+    settings: { targetScore: 25, timerSeconds: 0 },
+    players: [{ id: "p1", name: "Host" }],
+  };
+  state.clientId = "p1";
+  updateTopbar();
+  assert.equal(roundPill.querySelector(".round-label-full").textContent, "Round 1");
+  assert.equal(roundPill.querySelector(".round-label-compact").textContent, "Round 1");
+  assert.equal(roundPill.title, "Round 1");
+}
+
+// Points-goal games must still display Goal N
+state.room = {
+  code: "EFGH",
+  gameId: "great-minds",
+  template: "blank-slate",
+  round: 1,
+  settings: { targetScore: 25 },
+  players: [{ id: "p1", name: "Host" }],
+};
+updateTopbar();
+assert.equal(roundPill.querySelector(".round-label-full").textContent, "Round 1 · Goal 25");
+assert.equal(roundPill.querySelector(".round-label-compact").textContent, "R1 · Goal 25");
+
+state.room = {
+  code: "IJKL",
+  gameId: "trivia-showdown",
+  template: "trivia",
+  round: 2,
+  settings: { targetScore: 15, lightningMode: false },
+  players: [{ id: "p1", name: "Host" }],
+};
+updateTopbar();
+assert.equal(roundPill.querySelector(".round-label-full").textContent, "Round 2 · Goal 15");
+assert.equal(roundPill.querySelector(".round-label-compact").textContent, "R2 · Goal 15");
+`, ctx);
+"""
+        public_dir = Path(__file__).resolve().parent.parent / "public"
+        res = subprocess.run(
+            ["node", "-e", harness, str(public_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, msg=f"Node check failed:\n{res.stderr}\n{res.stdout}")
 
 
 if __name__ == "__main__":
