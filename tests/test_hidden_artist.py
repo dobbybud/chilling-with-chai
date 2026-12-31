@@ -61,6 +61,22 @@ def _string_values(obj):
     return []
 
 
+# (a guess that is itself a card, the card it also scores for): the same drawing, so each is allowed on purpose.
+CARD_NAMES_ALLOWED = {
+    ("airplane", "paper airplane"), ("balloon", "party balloon"), ("bat", "cricket bat"), ("bed", "crib"),
+    ("bed", "murphy bed"), ("boat", "paper boat"), ("boat", "ship"), ("bonfire", "campfire"),
+    ("bow", "gift bow"), ("bus", "school bus"), ("cake", "birthday cake"), ("campfire", "bonfire"),
+    ("cap", "hat"), ("cave", "underground cave"), ("clock", "cuckoo clock"), ("clock", "grandfather clock"),
+    ("coconut tree", "palm tree"), ("crib", "bed"), ("cup", "chai cup"), ("drum", "festival drum"),
+    ("feather", "peacock feather"), ("fire", "bonfire"), ("fire", "campfire"), ("hat", "snowman hat"),
+    ("heart", "pixel heart"), ("lighthouse", "lighthouse beam"), ("lunchbox", "tiffin box"), ("magnet", "magnetism"),
+    ("map", "treasure map"), ("mug", "cup"), ("palm tree", "coconut tree"), ("popcorn", "popcorn bucket"),
+    ("rangoli", "chalk rangoli"), ("ship", "boat"), ("skateboard", "skateboarding"), ("sock", "stocking"),
+    ("spotlight", "spotlight stage"), ("star", "gold star"), ("star", "sticker star"), ("tiffin box", "lunchbox"),
+    ("train", "toy train"), ("trophy", "oscar trophy"), ("windmill", "wind turbine"),
+}
+
+
 class TestHiddenArtist(unittest.TestCase):
     def test_word_and_choices_stay_private_until_reveal(self):
         room = new_room(players=4)
@@ -248,6 +264,53 @@ class TestHiddenArtist(unittest.TestCase):
         self.assertEqual(act("next_round")[0], 200)
         self.assertEqual(state["guessHistory"], {})
 
+    def test_everyday_names_score_and_never_stand_for_two_cards(self):
+        for guess, word in (("pram", "Stroller"), ("Bunny", "Rabbit"), ("a lorry", "Truck"), ("bulb", "Lightbulb"),
+                            ("plane", "Airplane"), ("hamburger", "Burger"), ("mobile", "Phone"), ("cot", "Crib"),
+                            ("hotdog", "Hot Dog"), ("yoyo", "Yo Yo"), ("tortoise", "Turtle"), ("blackboard", "Chalkboard"),
+                            ("pumpkin", "Jack O Lantern"), ("mic", "Microphone Stand")):
+            self.assertTrue(hidden_artist._matches_close_answer(guess, word), f"{guess} for {word}")
+        for group in hidden_artist.ANSWER_EQUIVALENTS:
+            self.assertLessEqual(len([w for w in group if w in hidden_artist._DRAWABLE_WORDS]), 1, group)
+        names = [w for group in hidden_artist.ANSWER_EQUIVALENTS for w in group]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertFalse(hidden_artist._matches_close_answer("dog", "Cat"))
+
+    def test_other_real_words_are_not_spelling_slips(self):
+        for card, guess in (("clay pot", "kinda"), ("bread", "breed"), ("blender", "blunder"),
+                            ("bandage", "bondage"), ("battery", "buttery"), ("cheetah", "leopard"),
+                            ("turkey dinner", "roast chicken"), ("spoon", "ladle"), ("river", "canal")):
+            self.assertFalse(hidden_artist._matches_close_answer(guess, card), (card, guess))
+        for card, guess in (("cat", "kittens"), ("crib", "beds"), ("elephant", "elephent")):
+            self.assertTrue(hidden_artist._matches_close_answer(guess, card), (card, guess))
+
+    def test_plurals_of_accepted_names_cover_the_word_forms(self):
+        for name, plural in (("bike", "bikes"), ("couch", "couches"), ("pushchair", "pushchairs"),
+                             ("bunny", "bunnies"), ("kitten", "kittens")):
+            self.assertIn(plural, hidden_artist._plurals(name))
+        self.assertNotIn("subway", hidden_artist._plurals("sub"))
+
+    def test_meanings_score_but_related_things_do_not(self):
+        for guess, word in (("bed", "Crib"), ("crib", "Bed"), ("kitten", "Cat"), ("kitty", "Cat"), ("lunch box", "Lunchbox"),
+                            ("clapping", "Applauding"), ("speed breaker", "Speed Bump"), ("loudspeaker", "Megaphone"),
+                            ("elephent", "Elephant"), ("hamburgr", "Burger")):
+            self.assertTrue(hidden_artist._matches_close_answer(guess, word), f"{guess} for {word}")
+        for guess, word in (("dog", "Cat"), ("cat", "Dog"), ("puppy", "Cat"), ("alligator", "Crocodile"),
+                            ("tiger", "Lion"), ("chair", "Table")):
+            self.assertFalse(hidden_artist._matches_close_answer(guess, word), f"{guess} for {word}")
+
+    def test_one_card_name_scores_for_another_only_on_purpose(self):
+        cards = {w.replace(" ", ""): w for w in hidden_artist._DRAWABLE_WORDS}
+        crossed = set()
+        for word in hidden_artist._DRAWABLE_WORDS:
+            for name in hidden_artist._accepted_names(word):
+                other = cards.get(name.replace(" ", ""))
+                if other and other != word:
+                    crossed.add((other, word))
+        self.assertEqual(crossed, CARD_NAMES_ALLOWED)
+        for word in hidden_artist.CARD_MEANINGS:
+            self.assertIn(word, hidden_artist._DRAWABLE_WORDS)
+
     def test_classify_guess_multi_word_and_edges(self):
         self.assertEqual(hidden_artist.classify_guess("Ice Cream", "ice cream"), "correct")
         self.assertEqual(hidden_artist.classify_guess("cream", "Ice Cream"), "almost")
@@ -431,6 +494,28 @@ class TestHiddenArtist(unittest.TestCase):
             self.assertEqual(outcome, "wrong")
             self.assertTrue(is_pub, (secret, safe_phrase))
             self.assertEqual(serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"][0]["text"], safe_phrase)
+
+    def test_misspelled_accepted_names_stay_off_the_public_feed(self):
+        room = new_room(players=3, rounds=2)
+        artist = room["hiddenArtist"]["artistId"]
+        guesser = [p for p in room["players"] if p["id"] != artist][0]
+        room["hiddenArtist"]["wordChoices"] = []
+        room["hiddenArtist"]["step"] = hidden_artist.STEP_DRAW
+        room["roundEndsAt"] = hidden_artist._now_ms() + 45000
+
+        def feed(secret, guess):
+            room["hiddenArtist"]["secretWord"] = secret
+            room["hiddenArtist"]["guessFeed"] = []
+            self.assertNotEqual(hidden_artist.submit_guess(room, guesser, guess)[1], "correct", (secret, guess))
+            return serialize_room_for_client(room, "tv")["hiddenArtist"]["guessFeed"]
+
+        for secret, guess in (("Bicycle", "byke"), ("Bicycle", "my bikee"), ("Bicycle", "mybike"),
+                              ("Bicycle", "two bikes"), ("TV", "televizion"), ("Sofa", "kouch"),
+                              ("Sofa", "red cuoch"), ("Airplane", "aeroplain"), ("Elevator", "lifft"),
+                              ("Stroller", "pushchear"), ("Present", "giftbox")):
+            self.assertEqual(feed(secret, guess), [], (secret, guess))
+        for secret, guess in (("Submarine", "subway"), ("Bicycle", "red car")):
+            self.assertEqual(feed(secret, guess)[-1]["text"], guess, (secret, guess))
 
     def test_play_again_offers_fresh_word_choices(self):
         room = new_room(players=4, rounds=2)

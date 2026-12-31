@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from server.hidden_artist_bank import HIDDEN_ARTIST_PACKS, HIDDEN_ARTIST_WORDS
 from server.security import check_kids_friendly
+from server.hidden_artist_meanings import CARD_MEANINGS, REAL_WORDS_NOT_SLIPS
 from server.spell_fix import is_known_english_word
 
 TEMPLATE = "hidden-artist"
@@ -46,20 +47,279 @@ MAX_POINTS_PER_ROUND = 3600
 MAX_GUESS_LENGTH = 36
 MAX_GUESSES_PER_PLAYER = 60
 
-# Equivalent names for the same drawing.
-ANSWER_EQUIVALENTS = (
-    ("airplane", "aeroplane"),
-    ("bicycle", "bike"),
-    ("donut", "doughnut"),
-    ("elevator", "lift"),
-    ("ladybug", "ladybird"),
-    ("mailbox", "letterbox"),
-    ("present", "gift"),
-    ("saree", "sari"),
-    ("sofa", "couch"),
-    ("stroller", "pushchair"),
-    ("tv", "television"),
-)
+# Everyday names for the same drawing, one card per line. Guesses of any of them score when close answers
+# are on. A line never holds two cards, so one card's name can never score for another.
+ANSWER_EQUIVALENTS = tuple(tuple(line.split("|")) for line in """\
+airplane|aeroplane|plane
+alien|extraterrestrial|martian
+anteater|ant eater
+aquarium|fish tank
+backpack|rucksack|school bag
+bag|handbag|purse
+bakery|bread shop
+bandage|band aid|plaster
+barbecue|bbq|barbeque
+barber shop|barbershop|hair salon
+barn|farm shed
+bicycle|bike|cycle
+binoculars|field glasses
+bison|buffalo
+bookshelf|bookcase
+boot|boots
+bowl|dish
+bread|loaf
+bunk bed|bunkbed
+burger|hamburger|cheeseburger
+bus|coach
+cafeteria|canteen
+campfire|camp fire
+candy|sweet|sweets|toffee
+cap|baseball cap
+car|automobile|motorcar
+carousel|merry go round
+castle|fort
+caterpillar|inchworm
+ceiling fan|roof fan
+chandelier|hanging light
+chest|treasure chest|treasure box
+chicken|hen
+chimpanzee|chimp
+chocolate|chocolate bar
+classroom|class room
+clock|wall clock
+coat hanger|hanger|clothes hanger
+coffee|cup of coffee
+colosseum|coliseum
+cookie|biscuit
+corn|maize|sweetcorn
+cow|cattle
+crib|cot|baby cot|cradle
+crocodile|croc
+crosswalk|zebra crossing|pedestrian crossing
+dentist|tooth doctor
+dice|die
+dinosaur|dino
+dog|puppy|doggy
+dominoes|domino
+donut|doughnut
+dress|frock|gown
+dumbbells|dumbbell|weights
+earthworm|worm
+egg|eggs
+elevator|lift
+envelope|letter envelope
+escalator|moving stairs
+espresso machine|coffee machine|coffee maker
+fan|table fan
+filing cabinet|file cabinet
+fire truck|fire engine|fire brigade
+firefly|lightning bug|glowworm
+french fries|fries|chips|finger chips
+frisbee|flying disc
+geyser|hot spring
+glasses|spectacles|specs|eyeglasses
+glove|gloves
+grape|grapes
+great wall|great wall of china
+grocery store|supermarket|grocery shop
+guinea pig|cavy
+hardware store|hardware shop|tool shop
+harbor|harbour|port|dock
+harmonica|mouth organ
+helicopter|chopper
+hide and seek|hide n seek
+high chair|highchair|baby chair
+high five|hi five
+hill|hillock
+hippo|hippopotamus
+horse|pony
+hot air balloon|air balloon
+house|home
+ice cream|icecream
+ice skating|skating
+jellyfish|jelly fish
+jukebox|juke box
+jump rope|skipping|skipping rope
+jungle|forest
+key|door key
+ladybug|ladybird
+lamp|table lamp
+lawn sprinkler|sprinkler
+life jacket|life vest
+lightbulb|bulb|light bulb|electric bulb
+lighthouse|light house
+lightning|thunderbolt|lightning bolt
+lock|padlock
+lollipop|lolly
+mailbox|letterbox|post box|postbox
+map|atlas
+mask|face mask
+meteor|shooting star|falling star
+microscope|micro scope
+monkey bars|jungle gym
+mouse|mice
+mowing lawn|cutting grass|mowing
+mug|coffee mug
+nest|bird nest
+northern lights|aurora
+onion|onions
+pan|frying pan
+pancake|pancakes
+pants|trousers|jeans
+parachute|chute
+pasta|noodles|spaghetti
+phone|telephone|mobile|cellphone|cell phone|smartphone
+phonograph|gramophone|record player
+photobooth|photo booth
+picnic|outing
+pig|piglet|hog
+pinecone|pine cone
+pizza|pizza slice
+plug|electric plug
+present|gift
+rabbit|bunny|hare
+raccoon|racoon
+radio|transistor
+rain|raining
+rhino|rhinoceros
+ring|finger ring
+riding horse|horse riding
+rock|stone|boulder
+roller coaster|rollercoaster
+rooster|cockerel
+ruler|measuring scale
+saree|sari
+satellite|space satellite
+scarf|muffler
+scooter|kick scooter
+seesaw|see saw|teeter totter
+sheep|lamb
+shell|seashell|sea shell
+ship|cruise ship
+shoe|shoes
+skyscraper|tall building|high rise
+sled|sledge|toboggan
+sleeping|sleep
+smile|smiley
+snake|serpent
+soccer ball|football
+sock|socks
+sofa|couch|settee
+space station|spacestation
+spider web|cobweb|web
+starfish|star fish
+statue of liberty|liberty statue
+stroller|pushchair|pram|buggy|baby carriage
+subway map|metro map
+sweeping|brooming
+swing|swings
+table|desk
+taking selfie|selfie
+tea|cup of tea
+teapot|tea pot
+tent|camping tent
+texting|messaging
+thermos|flask
+tightrope|tight rope
+toaster oven|toaster
+tower|turret
+traffic light|traffic signal|signal light|stoplight
+train station|railway station
+tree house|treehouse
+truck|lorry
+tv|television|telly
+umbrella|brolly
+vacuuming|hoovering
+wallet|billfold
+watch|wristwatch|wrist watch
+watering can|water can
+waterfall|water fall
+wheelbarrow|wheel barrow
+wheelchair|wheel chair
+windmill|wind mill
+wizard|magician
+wrench|spanner
+zip line|zipline
+zipper|zip
+auto rickshaw|rickshaw|auto|tuk tuk|autorickshaw
+beach bucket|sand bucket
+bee|honeybee|honey bee|bumblebee|bumble bee
+bell pepper|capsicum
+boat|sailboat|sail boat
+bone|dog bone
+bonfire|bon fire
+bonsai|bonsai tree
+boombox|boom box
+bouncy castle|jumping castle
+bucket|pail
+bullock cart|ox cart
+butterfly|butter fly
+carrom board|carrom
+chai cup|chai
+chalkboard|blackboard|black board
+chess game|chess|chess board|chessboard
+cow bell|cowbell
+cricket umpire|umpire
+decorated cow|gangireddu
+diya lamp|diya|oil lamp|deepam
+dreamcatcher|dream catcher
+drive in theater|drive in|drive in cinema
+ferris wheel|giant wheel
+fireworks|crackers|firecrackers|fire crackers
+goldfish bowl|fish bowl|fishbowl
+gumball machine|candy machine
+headphones|earphones|headset
+hot cocoa|hot chocolate
+hot dog|hotdog
+hourglass|sand timer|egg timer
+jack o lantern|pumpkin|halloween pumpkin
+jetpack|jet pack
+joystick|joy stick
+ladoo|laddu|laddoo
+mehndi hand|mehndi|henna|mehendi
+microphone stand|microphone|mic|mike
+movie ticket|cinema ticket
+origami crane|paper crane
+paper airplane|paper plane|paper aeroplane
+popcorn|pop corn
+popsicle|ice lolly|ice pop|ice candy
+playground|play ground
+quicksand|quick sand
+rangoli|muggu|kolam
+rice harvest|paddy harvest
+rocket|spaceship|space ship
+rubber duck|bath duck|rubber ducky
+rubik s cube|rubiks cube|rubik cube|puzzle cube
+sandcastle|sand castle
+screwdriver|screw driver
+sleigh|santa sleigh
+snowball fight|snow fight
+snowflake|snow flake
+snowman|snow man
+soap bubble|bubble|bubbles
+spell bee|spelling bee
+spotlight|spot light
+stinkbug|stink bug
+submarine|sub
+sugarcane|sugar cane
+sunglasses|goggles|shades
+taj mahal|tajmahal
+teddy bear|teddy
+tornado|twister
+toy train|toytrain
+tug of war|tugofwar
+turtle|tortoise
+vinyl record|record|vinyl
+vr headset|vr|virtual reality headset
+walkie talkie|walkie talky
+watermelon|water melon
+wind chime|windchime
+woodpecker|wood pecker
+yo yo|yoyo
+shirt|t shirt|tshirt
+skateboard|skate board
+skate park|skatepark
+""".splitlines())
 ANSWER_ALIASES = {
     word: tuple(alias for alias in group if alias != word)
     for group in ANSWER_EQUIVALENTS
@@ -262,11 +522,57 @@ _DRAWABLE_WORDS = frozenset(
 )
 
 
+def _accepted_names(word: str) -> tuple:
+    """Every other word that scores for a card: its everyday names and the meanings worked out for it."""
+    return tuple(dict.fromkeys((*ANSWER_ALIASES.get(word, ()), *CARD_MEANINGS.get(word, ()))))
+
+
+def _names_the_answer(guess: str, card: str) -> bool:
+    """Whether a wrong guess shows another accepted name of the card, also misspelled."""
+    card = _normalize_guess(card)
+    text = _normalize_guess(guess)
+    padded = f" {text} "
+    if any(f" {form} " in padded for name in _accepted_names(card) for form in (name, *_plurals(name))):
+        return True
+    tokens = text.split()
+    misspelled = not all(is_known_english_word(token) for token in tokens)
+    for name in _accepted_names(card):
+        # A worked-out meaning is matched loosely only when the guess is not spelled as real words.
+        if (name in ANSWER_ALIASES.get(card, ()) or misspelled) and _contains_secret_word(guess, name):
+            # A longer real word that only starts like the name stays visible ("subway" for "sub").
+            if not any(token.startswith(name) and len(token) > len(name) + 1 and is_known_english_word(token)
+                       for token in tokens):
+                return True
+    return False
+
+
 def _matches_close_answer(guess: str, word: str) -> bool:
     guess = _normalize_guess(guess)
     word = _normalize_guess(word)
-    if guess in ANSWER_ALIASES.get(word, ()):
+    names = (word, *_accepted_names(word))
+    if guess not in _DRAWABLE_WORDS and any(guess in _plurals(name) for name in _accepted_names(word)):
         return True
+    # "lunch box" and "lunchbox" are the same answer.
+    if guess.replace(" ", "") in {name.replace(" ", "") for name in names}:
+        return True
+    # A short worked-out meaning is too close to other words to forgive a slip on it.
+    meanings = set(CARD_MEANINGS.get(word, ())) - set(ANSWER_ALIASES.get(word, ()))
+    return any(
+        _is_spelling_slip(guess, name) for name in names
+        if name not in meanings or len(name) >= 7)
+
+
+def _plurals(name: str) -> tuple:
+    """Plural spellings of an accepted name, changing only its last word."""
+    forms = [name + "s", name + "es"]
+    if name.endswith("y"):
+        forms.append(name[:-1] + "ies")
+    if name.endswith(("f", "fe")):
+        forms.append(name[:name.rindex("f")] + "ves")
+    return tuple(forms)
+
+
+def _is_spelling_slip(guess: str, word: str) -> bool:
     if len(word) < 5 or len(guess) < 4 or guess in _DRAWABLE_WORDS:
         return False
     # Keep simple plural variants. For other edits, check the changed word
@@ -281,12 +587,12 @@ def _matches_close_answer(guess: str, word: str) -> bool:
     if len(edits) != 1:
         return False
     guessed, answer = edits[0]
-    # Substitutions still receive the private hint.
-    return (
-        (len(guessed) != len(answer) or sorted(guessed) == sorted(answer))
-        and _damerau_levenshtein(guessed, answer, limit=1) == 1
-        and not is_known_english_word(guessed)
-    )
+    if is_known_english_word(guessed) or guessed in REAL_WORDS_NOT_SLIPS or _damerau_levenshtein(guessed, answer, limit=1) != 1:
+        return False
+    if len(guessed) != len(answer) or sorted(guessed) == sorted(answer):
+        return True
+    # A wrong vowel is a spelling slip ("elephent"). Other swapped letters still get the private hint.
+    return len(answer) >= 5 and all(g in "aeiou" and a in "aeiou" for g, a in zip(guessed, answer) if g != a)
 
 
 def _word_bases(word: str) -> set:
@@ -843,8 +1149,7 @@ def submit_guess(room: Dict, player: Dict, raw_guess: str) -> Tuple[bool, str, b
         "guess": clean,
         "seq": seq,
     }
-    equivalent_words = (word, *ANSWER_ALIASES.get(_normalize_guess(word), ()))
-    is_public = safe and not any(_contains_secret_word(clean, target) for target in equivalent_words)
+    is_public = safe and not _contains_secret_word(clean, word) and not _names_the_answer(clean, word)
     if is_public:
         feed = state.setdefault("guessFeed", [])
         feed.append({
