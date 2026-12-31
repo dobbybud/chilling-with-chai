@@ -1398,6 +1398,8 @@ def handle_action(
                     room["settings"]["roundCount"] = int(data["roundCount"])
                 if data.get("difficulty") in hidden_artist.DIFFICULTY_CHOICES:
                     room["settings"]["difficulty"] = str(data["difficulty"])
+                if isinstance(data.get("acceptCloseAnswers"), bool):
+                    room["settings"]["acceptCloseAnswers"] = data["acceptCloseAnswers"]
             theme_pack = data.get("themePack")
             if isinstance(theme_pack, str):
                 set_theme_pack(room, theme_pack)
@@ -1550,6 +1552,22 @@ def handle_action(
                 broadcast_room(room, event="prompt_skipped")
             return 200, {"ok": True}
 
+        if action_type == "ha_count_guess":
+            if not hidden_artist.is_hidden_artist(room) or client_id != room["hostId"]:
+                return 403, {"type": "error", "message": "Only the host can count a guess."}
+            player_id = data.get("playerId")
+            guess_seq = data.get("guessSeq")
+            round_number = data.get("round")
+            if not (
+                isinstance(player_id, str)
+                and type(guess_seq) is int
+                and type(round_number) is int
+            ):
+                return 400, {"type": "error", "message": "Choose a guess to count."}
+            if hidden_artist.count_guess(room, player_id, guess_seq, round_number):
+                broadcast_room(room, event="scored")
+            return 200, {"ok": True}
+
         if action_type == "ha_pick_word":
             if not hidden_artist.is_hidden_artist(room) or not hidden_artist.is_artist(room, client_id):
                 return 403, {"type": "error", "message": "Only the artist can pick the word."}
@@ -1676,7 +1694,9 @@ def handle_action(
                         else:
                             # Keep "almost" (and unsafe guesses) strictly private to this guesser.
                             send_room_to_client(room, client_id, event="ha_feedback")
-                        return 200, {"ok": True, "outcome": outcome, "room": room_view(room, client_id)}
+                        # No room in this reply: it can arrive after a newer live update (the reveal)
+                        # and put this phone back on the drawing screen.
+                        return 200, {"ok": True, "outcome": outcome}
                 return 200, {"ok": False}
             if submit_answer(room, client_id, data.get("answer", "")):
                 if all_active_players_locked(room):
