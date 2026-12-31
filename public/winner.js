@@ -519,6 +519,7 @@ function renderTopScores(room, info) {
 
 function renderFinished(room) {
   const info = getWinnerCardSummary(room);
+  const voteResults = room.template === "prompt-vote" ? renderVoteResults(room) : null;
   return `
     <section class="stage-stack finished-stack">
       <div class="victory-card">
@@ -527,9 +528,10 @@ function renderFinished(room) {
         <h1 class="winner-title">${esc(info.winnerHeading)}</h1>
         <p class="victory-stat">${esc(info.funStat)}</p>
       </div>
+      ${voteResults?.winners || ""}
       ${renderTopScores(room, info)}
       ${renderAfterGame(room)}
-      ${room.template === "prompt-vote" ? renderVoteResults(room) : ""}
+      ${voteResults?.others || ""}
       ${room.template === "most-likely" ? renderMostLikelyTitles(room) : ""}
       <details id="all-scores" class="all-scores" ${state.allScores === moreShareKey(room) ? "open" : ""}>
         <summary>All scores</summary>
