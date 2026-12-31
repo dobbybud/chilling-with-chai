@@ -806,7 +806,7 @@ function renderReveal(room) {
           })
           .join("")}
       </div>
-      <div class="host-controls">
+      <div class="host-controls${room.isHost ? " host-next" : ""}">
         ${room.isHost ? `<button id="btn-lock-scores" class="btn btn-gold btn-lg">Award Points →</button>` : `<span class="pill pill-round">Waiting for host...</span>`}
       </div>
     </section>
@@ -887,7 +887,7 @@ function renderQuickBluffScored(room) {
         <h2>${esc(room.currentPrompt?.text || "The answers")}</h2>
       </div>
       ${renderVoteResults(room)}
-      <div class="host-controls">
+      <div class="host-controls${room.isHost ? " host-next" : ""}">
         ${room.isHost ? `<button id="btn-next-round" class="btn btn-gold btn-lg">Next Round →</button>` : `<span class="pill pill-round">Waiting for host...</span>`}
       </div>
       <details id="qb-scores" class="all-scores" ${open ? "open" : ""}>
@@ -929,7 +929,7 @@ function renderScored(room) {
         ${turnSummaryHtml}
       </div>
       ${renderLeaderboard(room)}
-      <div class="host-controls">
+      <div class="host-controls${room.isHost ? " host-next" : ""}">
         ${room.isHost ? `<button id="btn-next-round" class="btn btn-gold btn-lg">${esc(nextBtnText)}</button>` : `<span class="pill pill-round">Waiting for host...</span>`}
       </div>
     </section>

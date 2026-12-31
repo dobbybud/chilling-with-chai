@@ -460,7 +460,7 @@ function renderImposterPlay(room) {
         ${
           isFinished
             ? ""
-            : `<div class="imp-result-actions">
+            : `<div class="imp-result-actions${room.isHost ? " host-next" : ""}">
                  ${
                    room.isHost
                      ? `<button id="imp-next-round-btn" class="btn btn-gold btn-lg">Next Round →</button>

@@ -127,7 +127,7 @@ function renderStarshotReveal(room) {
         ${renderStarshotResultCards(room)}
       </div>
 
-      <div class="host-controls">
+      <div class="host-controls${room.isHost ? " host-next" : ""}">
         ${
           room.isHost
             ? (() => {

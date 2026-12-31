@@ -327,18 +327,26 @@ function bindShareChoices(finishedRoom) {
   });
 }
 
+// Equal scores share a place, so 10, 10 and 7 are gold, gold and bronze. All zero means no medals.
+function podiumPlace(podium, idx) {
+  return podium.filter((entry) => entry.score > podium[idx].score).length;
+}
+
+function podiumMedal(podium, idx) {
+  return podium.some((entry) => entry.score !== 0) ? ["🥇", "🥈", "🥉"][podiumPlace(podium, idx)] : "";
+}
+
 function buildWinnerRecapText(room) {
   const info = getWinnerCardSummary(room);
-  const medals = ["🥇", "🥈", "🥉"];
   const maxScore = Math.max(1, info.podium[0]?.score || 1);
   const barColors = ["🟨", "🟧", "🟪"];
   const podiumLines = info.podium.map((entry, idx) => {
     const blocks = Math.max(1, Math.min(5, Math.round((entry.score / maxScore) * 5)));
-    const bar = barColors[idx].repeat(blocks) + "⬛".repeat(5 - blocks);
+    const bar = barColors[podiumPlace(info.podium, idx)].repeat(blocks) + "⬛".repeat(5 - blocks);
     const scoreText = info.isStarshot
       ? `${entry.score} pts (${(entry.score * 10).toLocaleString()} km)`
       : `${entry.score} pts`;
-    return `${medals[idx]} ${entry.name} ${bar} ${scoreText}`;
+    return `${podiumMedal(info.podium, idx)} ${entry.name} ${bar} ${scoreText}`.trim();
   });
   const challenge = `That was fun! Try it with your friends, free and no app: ${buildRecapUrl(room)}`;
   if (room.template === "codenames") {
@@ -453,22 +461,23 @@ function drawWinnerCardCanvas(canvas, room) {
   text(heading, W / 2, 490, `800 ${size}px ${display}`, gold, W - 120);
   text(info.roundStatLine, W / 2, 590, `600 32px ${display}`, "#e2e8f0");
 
-  const medals = ["🥇", "🥈", "🥉"];
   info.podium.slice(0, 3).forEach((entry, idx) => {
     const y = 670 + idx * 158;
+    const medal = podiumMedal(info.podium, idx);
+    const first = medal === "🥇";
     drawRoundedRectPath(ctx, 80, y, W - 160, 134, 34);
-    ctx.fillStyle = idx === 0 ? "rgba(251, 191, 36, 0.20)" : "rgba(255, 255, 255, 0.08)";
+    ctx.fillStyle = first ? "rgba(251, 191, 36, 0.20)" : "rgba(255, 255, 255, 0.08)";
     ctx.fill();
-    ctx.strokeStyle = idx === 0 ? "rgba(251, 191, 36, 0.80)" : "rgba(255, 255, 255, 0.16)";
-    ctx.lineWidth = idx === 0 ? 3 : 2;
+    ctx.strokeStyle = first ? "rgba(251, 191, 36, 0.80)" : "rgba(255, 255, 255, 0.16)";
+    ctx.lineWidth = first ? 3 : 2;
     ctx.stroke();
 
     ctx.textAlign = "left";
-    text(medals[idx], 116, y + 70, `64px ${emoji}`, "#ffffff");
+    text(medal, 116, y + 70, `64px ${emoji}`, "#ffffff");
     text(entry.name, 224, y + 69, `700 46px ${display}`, "#ffffff", 500);
     ctx.textAlign = "right";
     const score = `${entry.score} pts`;
-    const color = idx === 0 ? "#fbbf24" : "#e2e8f0";
+    const color = first ? "#fbbf24" : "#e2e8f0";
     if (info.isStarshot) {
       text(score, W - 120, y + 50, `800 42px ${display}`, color, 240);
       text(`${(entry.score * 10).toLocaleString()} km`, W - 120, y + 96, `600 26px ${display}`, "#cbd5e1", 240);
@@ -503,7 +512,7 @@ function exportWinnerCardBlob(canvas) {
 
 function renderTopScores(room, info) {
   const rows = info.podium
-    .map((entry, idx) => `<li><span>${["🥇", "🥈", "🥉"][idx]} ${esc(entry.name)}</span><strong>${esc(String(entry.score))} pts</strong></li>`)
+    .map((entry, idx) => `<li><span>${podiumMedal(info.podium, idx)} ${esc(entry.name)}</span><strong>${esc(String(entry.score))} pts</strong></li>`)
     .join("");
   return `<ol class="top-scores">${rows}</ol>`;
 }
