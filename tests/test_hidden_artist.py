@@ -1024,6 +1024,18 @@ class TestHiddenArtist(unittest.TestCase):
             res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
 
+    def test_small_phone_artist_toolbar_fits_above_fold(self):
+        ha_css = (PUBLIC / "hidden-artist.css").read_text(encoding="utf-8")
+        self.assertIn(".ha-stage .stage-stack", ha_css)
+        self.assertIn("flex: none;", ha_css)
+        self.assertIn("@media (max-width: 360px), (max-height: 600px)", ha_css)
+        self.assertIn("calc(30dvh * 4 / 3)", ha_css)
+        self.assertIn("max-height: 30dvh;", ha_css)
+        self.assertNotIn("repeat(3, minmax(44px, 1fr))", ha_css)
+        self.assertIn("grid-template-columns: repeat(6, minmax(44px, 1fr));", ha_css)
+        self.assertIn("min-width: 44px;", ha_css)
+        self.assertIn("min-height: 44px;", ha_css)
+
 
 class TestHiddenArtistBank(unittest.TestCase):
     ALL_WORDS = HIDDEN_ARTIST_WORDS + [w for pack in HIDDEN_ARTIST_PACKS.values() for w in pack]
