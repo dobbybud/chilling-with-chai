@@ -3,7 +3,7 @@
   gap: 10px;
 }
 
-.ha-stage .stage-stack {
+.ha-stage:has(.ha-stage-draw) .stage-stack {
   gap: 10px;
 }
 
@@ -512,7 +512,7 @@ html[data-theme="dark"] .ha-feed-dot {
 }
 
 @media (max-width: 899px) {
-  .ha-stage .stage-stack {
+  .ha-stage:has(.ha-stage-draw) .stage-stack {
     gap: 8px;
   }
 
@@ -556,8 +556,8 @@ html[data-theme="dark"] .ha-feed-dot {
   }
 }
 
-@media (max-width: 360px), (max-height: 600px) {
-  .ha-stage .stage-stack,
+@media (max-width: 360px), (max-width: 899px) and (max-height: 600px) {
+  .ha-stage:has(.ha-stage-draw) .stage-stack,
   .ha-stage-draw,
   .ha-canvas-col {
     gap: 6px;
@@ -605,6 +605,13 @@ html[data-theme="dark"] .ha-feed-dot {
 
   .ha-send-btn {
     width: 100%;
+  }
+}
+
+@media (max-width: 317px) {
+  .ha-palette {
+    grid-template-columns: repeat(3, minmax(44px, 1fr));
+    gap: 4px;
   }
 }
 
