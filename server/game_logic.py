@@ -489,6 +489,8 @@ def add_or_reconnect_player(room: Dict, player_id: str, name: str) -> Dict:
     room["players"].append(player)
     if room.get("template") == "trivia" and room.get("settings", {}).get("scribeMode"):
         _ensure_trivia_scribes(room)
+    if room.get("template") == "imposter" and room.get("imposter"):
+        _imposter_handle_late_join(room, player_id)
     room["updatedAt"] = _now_ms()
     return player
 
@@ -743,11 +745,12 @@ def auto_play_bots_for_phase(room: Dict) -> None:
             hidden_artist.bot_step(room)
         elif template == "imposter":
             imp = room.get("imposter") or {}
+            waiting_ids = _imposter_waiting_ids(imp)
             if imp.get("subPhase") == "clues":
                 clues = imp.get("clues") or {}
                 secret_norm = str(imp.get("secretWord") or "").strip().lower()
                 for i, bot in enumerate(bots):
-                    if bot["id"] in clues:
+                    if bot["id"] in waiting_ids or bot["id"] in clues:
                         continue
                     word = BOT_IMPOSTER_CLUES[i % len(BOT_IMPOSTER_CLUES)]
                     if word.lower() == secret_norm:
@@ -764,11 +767,12 @@ def auto_play_bots_for_phase(room: Dict) -> None:
     elif room["phase"] == Phases.VOTING and template == "imposter":
         imp = room.get("imposter") or {}
         if imp.get("subPhase") == "voting":
-            all_ids = [p["id"] for p in room["players"]]
+            waiting_ids = _imposter_waiting_ids(imp)
+            all_ids = [p["id"] for p in room["players"] if p["id"] not in waiting_ids]
             for bot in bots:
                 if room["phase"] != Phases.VOTING or imp.get("subPhase") != "voting":
                     break
-                if bot["id"] in (imp.get("votes") or {}):
+                if bot["id"] in waiting_ids or bot["id"] in (imp.get("votes") or {}):
                     continue
                 targets = [pid for pid in all_ids if pid != bot["id"]]
                 if targets:
@@ -2725,11 +2729,50 @@ def init_imposter_round(room: Dict) -> Dict:
     return imp_state
 
 
+def _imposter_waiting_ids(imp: Dict) -> set:
+    return set(imp.get("waitingPlayerIds") or [])
+
+
+def _imposter_handle_late_join(room: Dict, player_id: str) -> None:
+    """Place a mid-round joiner at the end of the clue order, or hold them until the next round."""
+    imp = room.get("imposter")
+    if not imp:
+        return
+    order = imp.setdefault("speakingOrder", [])
+    # Players already in this round who left and rejoined stay active instead of waiting.
+    if player_id in order:
+        clues = imp.get("clues") or {}
+        votes = imp.get("votes") or {}
+        for p in room["players"]:
+            if p["id"] == player_id:
+                if player_id in clues:
+                    p["locked"] = True
+                if player_id in votes:
+                    p["vote"] = votes[player_id]
+                break
+        return
+    if room.get("phase") == Phases.WRITING and imp.get("subPhase") == "clues":
+        clues = imp.get("clues") or {}
+        all_previous_posted = bool(order) and all(pid in clues for pid in order)
+        order.append(player_id)
+        if all_previous_posted:
+            imp["speakerIndex"] = len(order) - 1
+        late = imp.setdefault("lateJoinerIds", [])
+        if player_id not in late:
+            late.append(player_id)
+    else:
+        waiting = imp.setdefault("waitingPlayerIds", [])
+        if player_id not in waiting:
+            waiting.append(player_id)
+
+
 def imposter_submit_clue(room: Dict, player_id: str, raw_clue: str) -> bool:
     if room.get("template") != "imposter" or room["phase"] != Phases.WRITING:
         return False
     imp = room.get("imposter")
     if not imp or imp.get("subPhase") != "clues":
+        return False
+    if player_id in _imposter_waiting_ids(imp):
         return False
     if not any(p["id"] == player_id for p in room["players"]):
         return False
@@ -2808,6 +2851,9 @@ def imposter_cast_vote(room: Dict, voter_id: str, target_id: str) -> bool:
     imp = room.get("imposter")
     if not imp or imp.get("subPhase") != "voting":
         return False
+    waiting_ids = _imposter_waiting_ids(imp)
+    if voter_id in waiting_ids or target_id in waiting_ids:
+        return False
     voter = next((p for p in room["players"] if p["id"] == voter_id), None)
     target = next((p for p in room["players"] if p["id"] == target_id), None)
     if not voter or not target or voter_id == target_id:
@@ -2815,8 +2861,9 @@ def imposter_cast_vote(room: Dict, voter_id: str, target_id: str) -> bool:
     imp.setdefault("votes", {})[voter_id] = target_id
     voter["vote"] = target_id
     room["updatedAt"] = _now_ms()
-    # Auto-tally once every player has voted
-    if len(imp["votes"]) >= len(room["players"]):
+    # Auto-tally once every active round player has voted
+    active_ids = {p["id"] for p in room["players"] if p["id"] not in waiting_ids}
+    if active_ids and sum(1 for pid in imp["votes"] if pid in active_ids) >= len(active_ids):
         _imposter_tally_votes(room)
     return True
 
@@ -2916,10 +2963,14 @@ def _imposter_finalize_round(room: Dict, winner_side: str, win_reason: str) -> N
     imp["winnerSide"] = winner_side
     imp["winReason"] = win_reason
     imposter_ids = set(imp.get("imposterIds") or [])
+    waiting_ids = _imposter_waiting_ids(imp)
     votes = imp.get("votes") or {}
 
     for p in room["players"]:
         pid = p["id"]
+        if pid in waiting_ids:
+            p["lastDelta"] = 0
+            continue
         is_imp = pid in imposter_ids
         delta = 0
         if winner_side == "crew":
@@ -2978,6 +3029,11 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
         room["phase"] in (Phases.REVEAL, Phases.SCORED, Phases.FINISHED) and sub_phase == "result"
     )
     imposter_ids = list(imp.get("imposterIds") or [])
+    waiting_ids = list(imp.get("waitingPlayerIds") or [])
+    waiting_set = set(waiting_ids)
+    late_joiner_ids = list(imp.get("lateJoinerIds") or [])
+    is_waiting_viewer = viewer_id in waiting_set
+    is_late_clue_viewer = viewer_id in late_joiner_ids
 
     viewer_role = "spectator"
     viewer_word = ""
@@ -2985,7 +3041,13 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
     viewer_category_icon = ""
 
     if viewer_player is not None:
-        if viewer_id in imposter_ids:
+        if is_waiting_viewer:
+            viewer_role = "waiting"
+            if is_round_over:
+                viewer_word = imp.get("secretWord", "")
+                viewer_category = imp.get("categoryName", "")
+                viewer_category_icon = imp.get("categoryIcon", "")
+        elif viewer_id in imposter_ids:
             viewer_role = "imposter"
             # Imposter NEVER sees secretWord until round is over!
             viewer_word = imp["secretWord"] if is_round_over else ""
@@ -3005,6 +3067,9 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
     speaking_order = list(imp.get("speakingOrder") or [])
     votes_raw = imp.get("votes") or {}
     my_vote = votes_raw.get(viewer_id, "")
+    active_ids = {p["id"] for p in room["players"] if p["id"] not in waiting_set}
+    voted_count = sum(1 for pid in votes_raw if pid in active_ids)
+    total_voters = len(active_ids)
 
     return {
         "packs": packs,
@@ -3016,9 +3081,12 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
         "startPlayerId": imp.get("startPlayerId", ""),
         "speakerIndex": int(imp.get("speakerIndex", 0)),
         "clues": dict(imp.get("clues") or {}),
-        "votedCount": len(votes_raw),
-        "totalVoters": len(room["players"]),
+        "votedCount": voted_count,
+        "totalVoters": total_voters,
         "myVote": my_vote,
+        "waitingPlayerIds": waiting_ids,
+        "viewerWaiting": is_waiting_viewer,
+        "viewerJoinedLate": is_late_clue_viewer,
         # Strictly scoped private viewer fields
         "viewerRole": viewer_role,
         "secretWord": imp.get("secretWord", "") if is_round_over else viewer_word,
