@@ -520,6 +520,7 @@ function renderFinished(room) {
       </div>
       ${renderTopScores(room, info)}
       ${renderAfterGame(room)}
+      ${room.template === "prompt-vote" ? renderVoteResults(room) : ""}
       ${room.template === "most-likely" ? renderMostLikelyTitles(room) : ""}
       <details id="all-scores" class="all-scores" ${state.allScores === moreShareKey(room) ? "open" : ""}>
         <summary>All scores</summary>

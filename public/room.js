@@ -843,7 +843,63 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+// Quick Bluff: who wrote what and how it did. The server sends writers and votes only after voting.
+function renderVoteResults(room) {
+  const entries = [...(room.voteEntries || [])].sort((a, b) => b.votes - a.votes);
+  if (!entries.length) return "";
+  const names = Object.fromEntries(room.players.map((p) => [p.id, p]));
+  const top = entries[0].votes;
+  const rows = entries
+    .map((e) => {
+      const writer = names[e.playerId];
+      const won = top > 0 && e.votes === top;
+      return `
+        <li class="qb-result ${won ? "qb-result-win" : ""}">
+          <div class="qb-result-text">${won ? `<span class="qb-result-badge">Winner</span>` : ""}"${esc(e.text)}"</div>
+          <div class="qb-result-meta">
+            <span><span class="mini-dot" style="background:${esc(writer?.color || "#94a3b8")}"></span> by <strong>${esc(writer?.name || "a player who left")}</strong></span>
+            <span>${e.votes} vote${e.votes === 1 ? "" : "s"}${e.votes ? ` · +${e.votes * 2}` : ""}</span>
+          </div>
+        </li>`;
+    })
+    .join("");
+  return `
+    ${top > 0 ? "" : `<p class="qb-no-votes">No votes this round</p>`}
+    <ol class="qb-results">${rows}</ol>`;
+}
+
+// The page is redrawn on every room update, so remember whether this viewer opened "Scores".
+// The redraw itself keeps the answer list's scroll place.
+function bindVoteResults() {
+  const scores = document.getElementById("qb-scores");
+  scores?.querySelector("summary").addEventListener("click", () => {
+    state.qbScoresOpen = !scores.open;
+  });
+}
+
+function renderQuickBluffScored(room) {
+  // Once opened or closed by hand, "Scores" stays that way through this result's room updates.
+  const open = state.qbScoresOpen ?? window.matchMedia("(min-width: 900px)").matches;
+  return `
+    <section class="stage-stack">
+      <div class="reveal-banner">
+        <div class="pill pill-code" style="margin-bottom:8px;">Round ${room.round} Complete</div>
+        <h2>${esc(room.currentPrompt?.text || "The answers")}</h2>
+      </div>
+      ${renderVoteResults(room)}
+      <div class="host-controls">
+        ${room.isHost ? `<button id="btn-next-round" class="btn btn-gold btn-lg">Next Round →</button>` : `<span class="pill pill-round">Waiting for host...</span>`}
+      </div>
+      <details id="qb-scores" class="all-scores" ${open ? "open" : ""}>
+        <summary>Scores</summary>
+        ${renderLeaderboard(room)}
+      </details>
+    </section>
+  `;
+}
+
 function renderScored(room) {
+  if (room.template === "prompt-vote") return renderQuickBluffScored(room);
   const isLightning = room.template === "trivia" && Boolean(room.settings?.lightningMode);
   let badgeText = `Round ${room.round} Complete`;
   let nextBtnText = "Next Round →";
@@ -881,6 +937,8 @@ function renderScored(room) {
 }
 
 function bindRoomEvents(phase) {
+  // A new round forgets "Scores", so its result opens short, on the winner.
+  if (phase !== "scored" && phase !== "finished") state.qbScoresOpen = null;
   if (phase !== "writing" && phase !== "reveal") {
     stopHostAudio();
     hostAudioLastPromptKey = "";
@@ -1023,6 +1081,8 @@ function bindRoomEvents(phase) {
     }
     document.getElementById("btn-lock-scores")?.addEventListener("click", () => sendAction({ type: "lock_scores" }));
   }
+
+  if (phase === "scored" || phase === "finished") bindVoteResults();
 
   if (phase === "scored") {
     document.getElementById("btn-next-round")?.addEventListener("click", () => {
