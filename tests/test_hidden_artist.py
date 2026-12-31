@@ -166,6 +166,37 @@ class TestHiddenArtist(unittest.TestCase):
             },
         )
 
+    def test_close_answer_edit_does_not_score_another_word(self):
+        for word, guess in (
+            ("Coral", "coal"),
+            ("Sword", "word"),
+            ("Glove", "love"),
+            ("Monkey", "money"),
+            ("Coral Reef", "coal reef"),
+        ):
+            with self.subTest(word=word, guess=guess):
+                room = new_room(players=3)
+                state = room["hiddenArtist"]
+                artist = state["artistId"]
+                guesser = next(p for p in room["players"] if p["id"] != artist)
+                hidden_artist.pick_word(room, artist, 0)
+                state["secretWord"] = word
+
+                self.assertNotEqual(hidden_artist.submit_guess(room, guesser, guess)[1], "correct")
+                self.assertEqual(guesser["score"], 0)
+                self.assertEqual(state["solvedIds"], [])
+
+    def test_close_answer_accepts_typos_and_simple_plurals(self):
+        for guess, word in (
+            ("airplnae", "Airplane"),
+            ("airplan", "Airplane"),
+            ("airplaane", "Airplane"),
+            ("airplanes", "Airplane"),
+            ("ice crem", "Ice Cream"),
+        ):
+            with self.subTest(guess=guess, word=word):
+                self.assertTrue(hidden_artist._matches_close_answer(guess, word))
+
     def test_only_host_can_count_current_round_guess_once(self):
         host, artist, guesser, other = ("ha-count-host-identity", "ha-count-artist-identity",
                                         "ha-count-guesser-identity", "ha-count-other-identity")

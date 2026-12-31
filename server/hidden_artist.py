@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from server.hidden_artist_bank import HIDDEN_ARTIST_PACKS, HIDDEN_ARTIST_WORDS
 from server.security import check_kids_friendly
+from server.spell_fix import is_known_english_word
 
 TEMPLATE = "hidden-artist"
 STEP_PICK = "pick"
@@ -266,14 +267,25 @@ def _matches_close_answer(guess: str, word: str) -> bool:
     word = _normalize_guess(word)
     if guess in ANSWER_ALIASES.get(word, ()):
         return True
-    # Accept one missing, extra or swapped letter on longer answers.
-    # A substituted letter can change the word and still gets the private hint.
+    if len(word) < 5 or len(guess) < 4 or guess in _DRAWABLE_WORDS:
+        return False
+    # Keep simple plural variants. For other edits, check the changed word
+    # in the bundled vocabulary so a different word does not score as a typo.
+    if " " not in guess and " " not in word and (guess == word + "s" or word == guess + "s"):
+        return True
+    guess_words = guess.split()
+    answer_words = word.split()
+    if len(guess_words) != len(answer_words):
+        return False
+    edits = [(g, a) for g, a in zip(guess_words, answer_words) if g != a]
+    if len(edits) != 1:
+        return False
+    guessed, answer = edits[0]
+    # Substitutions still receive the private hint.
     return (
-        len(word) >= 5
-        and len(guess) >= 4
-        and guess not in _DRAWABLE_WORDS
-        and (len(guess) != len(word) or sorted(guess) == sorted(word))
-        and _damerau_levenshtein(guess, word, limit=1) == 1
+        (len(guessed) != len(answer) or sorted(guessed) == sorted(answer))
+        and _damerau_levenshtein(guessed, answer, limit=1) == 1
+        and not is_known_english_word(guessed)
     )
 
 

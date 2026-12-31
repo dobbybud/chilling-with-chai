@@ -1059,6 +1059,15 @@ function bindHiddenArtistMain(room) {
     });
   });
 
+  document.querySelectorAll("[data-ha-count-guess]").forEach((button) => {
+    button.addEventListener("click", () => sendAction({
+      type: "ha_count_guess",
+      playerId: button.dataset.haGuesser,
+      guessSeq: Number(button.dataset.haCountGuess),
+      round: room.round,
+    }));
+  });
+
   const role = haRole(room);
   const canvas = document.getElementById("ha-canvas");
   if (canvas && room.phase === "writing" && room.hiddenArtist?.step === "draw" && role === "artist") {
@@ -1114,14 +1123,6 @@ function bindHiddenArtistMain(room) {
 }
 
 function bindHiddenArtistSide(room) {
-  document.querySelectorAll("[data-ha-count-guess]").forEach((button) => {
-    button.addEventListener("click", () => sendAction({
-      type: "ha_count_guess",
-      playerId: button.dataset.haGuesser,
-      guessSeq: Number(button.dataset.haCountGuess),
-      round: room.round,
-    }));
-  });
   const on = (id, action) => document.getElementById(id)?.addEventListener("click", () => sendAction(action));
   on("btn-ha-skip", { type: "skip_prompt" });
   on("btn-ha-host-clear", { type: "ha_clear" });
