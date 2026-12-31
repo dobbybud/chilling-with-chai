@@ -155,7 +155,7 @@ function renderMostLikelyResult(room) {
           : ""
       }
       <p class="ml-note">${result.votesCast} of ${room.players.length} voted. Scores stay secret until the end, because a new point would show who you picked.</p>
-      <div class="host-controls">
+      <div class="host-controls${room.isHost ? " host-next" : ""}">
         ${
           room.isHost
             ? `<button id="${last ? "btn-lock-scores" : "btn-next-round"}" class="btn btn-gold btn-lg">${last ? "Show Scores & Titles 🏆" : "Next Question →"}</button>`
