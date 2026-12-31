@@ -831,8 +831,10 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-    const tag = (document.activeElement?.tagName || "").toUpperCase();
-    if (["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"].includes(tag) || document.activeElement?.isContentEditable) {
+    const active = document.activeElement;
+    const tag = (active?.tagName || "").toUpperCase();
+    if (["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A", "SUMMARY"].includes(tag) ||
+        active?.isContentEditable || active?.closest(".qb-results")) {
       return;
     }
     if (state.room.phase === "reveal" && !state.selectedGroupId) {
@@ -866,7 +868,7 @@ function renderVoteResults(room) {
   }
   return {
     winners: winners.length
-      ? `<ol class="qb-results qb-winners" aria-label="Round winners">${winners.join("")}</ol>`
+      ? `<ol id="qb-winner-list" class="qb-results qb-winners" tabindex="0" aria-label="Round winners">${winners.join("")}</ol>`
       : `<p class="qb-no-votes">No votes this round</p>`,
     others: others.length
       ? `<details id="qb-other-answers" class="all-scores">

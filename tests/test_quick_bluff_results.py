@@ -42,6 +42,17 @@ class TestQuickBluffResults(unittest.TestCase):
         self.assertIn("Llama", results["winners"])
         self.assertEqual(results["others"], "")
 
+    def test_a_full_room_tie_keeps_every_winner_in_a_keyboard_focusable_list(self):
+        players = [{"id": str(i), "name": f"Player {i}"} for i in range(40)]
+        entries = [{"playerId": str(i), "text": f"Answer {i}", "votes": 1} for i in range(40)]
+        results = render(entries, players)
+
+        self.assertIn('id="qb-winner-list"', results["winners"])
+        self.assertIn('tabindex="0" aria-label="Round winners"', results["winners"])
+        self.assertEqual(results["winners"].count("qb-result-badge"), 40)
+        self.assertIn("<strong>Player 39</strong>", results["winners"])
+        self.assertEqual(results["others"], "")
+
     def test_a_round_without_votes_says_so(self):
         results = render([{"playerId": "a", "text": "Socks", "votes": 0}], self.PLAYERS)
         self.assertIn("No votes this round", results["winners"])
