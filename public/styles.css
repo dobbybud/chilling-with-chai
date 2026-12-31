@@ -2830,7 +2830,7 @@ code {
   color: var(--ink-soft);
 }
 
-/* Quick Bluff results: every answer with its writer and votes. */
+/* Quick Bluff keeps round winners above the other answers. */
 .qb-results {
   list-style: none;
   margin: 0;
@@ -2843,6 +2843,32 @@ code {
   /* A long list scrolls by itself, so the host's button stays on screen. */
   max-height: 48dvh;
   overflow-y: auto;
+}
+
+.qb-winners {
+  max-height: 25dvh;
+}
+
+@media (min-width: 601px) {
+  .qb-winners {
+    max-height: 38dvh;
+  }
+}
+
+@media (min-width: 900px) {
+  .qb-winners:has(> :nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 960px;
+  }
+
+  .finished-stack:has(.qb-winners > :nth-child(2)) .victory-card {
+    max-width: 960px;
+  }
+
+  .finished-stack:has(.qb-winners > :nth-child(2)) .winner-title {
+    font-size: 2rem;
+  }
 }
 
 .qb-result {
