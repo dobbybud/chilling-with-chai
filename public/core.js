@@ -412,7 +412,7 @@ function updateTopbar() {
         const count = Math.max(round, settings.roundCount || defaultCount);
         label += ` of ${count}`;
         compact += `/${count}`;
-      } else if (settings.targetScore) {
+      } else if (template !== "codenames" && settings?.targetScore) {
         label += ` · Goal ${settings.targetScore}`;
         compact = `R${round} · Goal ${settings.targetScore}`;
       }
