@@ -8,7 +8,10 @@ CSS = (Path(__file__).resolve().parent.parent / "public" / "styles.css").read_te
 def contrast_with_white(hex_color, brightness=1.0):
     channels = [min(255, int(hex_color[i : i + 2], 16) * brightness) / 255 for i in (1, 3, 5)]
     r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
-    return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05)
+    # The filter shades the white text too, not only the button behind it.
+    text = min(1.0, brightness)
+    text = text / 12.92 if text <= 0.04045 else ((text + 0.055) / 1.055) ** 2.4
+    return (text + 0.05) / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05)
 
 
 def rule(selector):
