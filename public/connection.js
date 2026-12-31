@@ -204,12 +204,27 @@ function disconnectRoom() {
   render();
 }
 
+// While this page hosts a room it says so, or the server passes the room on after a silent minute.
+function sendHostAlive() {
+  if (!state.room?.isHost || !state.roomCode) return;
+  fetch("/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "host_alive", code: state.roomCode, clientId: state.clientId }),
+  }).catch(() => {});
+}
+if (typeof setInterval === "function") {
+  setInterval(sendHostAlive, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) sendHostAlive(); });
+}
+
 function applyRoomState(room, eventName) {
   if (room.serverTime) {
     state.clockOffsetMs = room.serverTime - Date.now();
   }
   const prevPhase = state.lastPhase;
   const prevRound = state.lastRound;
+  const before = state.room;
 
   state.room = room;
   state.roomCode = room.code;
@@ -237,6 +252,14 @@ function applyRoomState(room, eventName) {
   if (room.phase !== "reveal") {
     state.selectedGroupId = null;
   }
+
+  if (before && before.code === room.code && before.hostRef && before.hostRef !== room.hostRef) {
+    const next = (room.players || []).find((p) => p.id === room.hostRef);
+    if (room.isHost) showToast("You're the host now");
+    else if (next) showToast(`${next.name} is the host now`);
+  }
+
+  if (room.isHost && !(before && before.code === room.code && before.isHost)) sendHostAlive();
 
   if (eventName === "player_joined") window.soundFX.join();
   if (eventName === "answer_locked") window.soundFX.lock();
