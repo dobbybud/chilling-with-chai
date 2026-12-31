@@ -169,6 +169,10 @@ function renderImposterPlay(room) {
     const myClue = me ? (imp.clues || {})[me.id] || "" : "";
     const activeSpeaker = order[imp.speakerIndex || 0] || order[0];
     const allCluesSubmitted = order.length > 0 && order.every((p) => Boolean((imp.clues || {})[p.id]));
+    const isLastInOrder = order.length > 0 && me && order[order.length - 1].id === me.id;
+    const lateNote = imp.viewerJoinedLate
+      ? `<div class="imp-late-note">${isLastInOrder ? "You're in. You speak last." : "You're in for this round."}</div>`
+      : "";
 
     return `
       <section class="imp-stage">
@@ -206,6 +210,12 @@ function renderImposterPlay(room) {
                      : `<div class="imp-role-big">${esc(imp.secretWord)}</div>
                         <div class="imp-cat-hint">Category: <strong>${esc(imp.categoryIcon)} ${esc(imp.categoryName)}</strong> • Give a 1-word clue without giving it away!</div>`
                  }
+                 ${lateNote}
+               </div>`
+            : me && imp.viewerWaiting
+            ? `<div class="panel-card imp-wait-card">
+                 <div class="imp-wait-title">You're in for the next round!</div>
+                 <div class="imp-wait-note">This round is already underway — wait for the next round to play.</div>
                </div>`
             : `<div class="panel-card imp-tv-banner">
                  <div class="imp-tv-icon">📺</div>
@@ -263,7 +273,7 @@ function renderImposterPlay(room) {
           </div>
 
           ${
-            me
+            me && !imp.viewerWaiting
               ? `<form id="imp-clue-form" class="imp-clue-form">
                    <input id="imp-clue-input" class="text-input" type="text" maxlength="28" value="${esc(myClue)}" placeholder="Type your 1-word clue to show on TV…" autocomplete="off" />
                    <button type="submit" class="btn btn-teal">${myClue ? "Update Clue" : "Post Clue"}</button>
@@ -278,6 +288,8 @@ function renderImposterPlay(room) {
   // 2. Voting Phase (with live configurable voting timer >= 30s)
   if (subPhase === "voting") {
     const votingTimerSec = Math.max(30, Number(room.settings.votingTimerSeconds || 45));
+    const waitingSet = new Set(imp.waitingPlayerIds || []);
+    const votingPlayers = room.players.filter((p) => !waitingSet.has(p.id));
     return `
       <section class="imp-stage">
         ${
@@ -293,7 +305,7 @@ function renderImposterPlay(room) {
             <div>
               <div class="imp-round-pill">Round ${room.round} • Vote Out the Imposter</div>
               <h2>Who is the Imposter?</h2>
-              <p class="imp-pass-sub">${imp.votedCount || 0} of ${imp.totalVoters || room.players.length} players have voted • ${votingTimerSec}s voting window</p>
+              <p class="imp-pass-sub">${imp.votedCount || 0} of ${imp.totalVoters || votingPlayers.length} players have voted • ${votingTimerSec}s voting window</p>
             </div>
             ${
               room.isHost
@@ -303,9 +315,14 @@ function renderImposterPlay(room) {
           </div>
 
           ${
-            me
+            me && imp.viewerWaiting
+              ? `<div class="imp-wait-card">
+                   <div class="imp-wait-title">You're in for the next round!</div>
+                   <div class="imp-wait-note">Voting is already underway for this round. Wait for the next round to play.</div>
+                 </div>`
+              : me
               ? `<div class="imp-vote-grid">
-                   ${room.players
+                   ${votingPlayers
                      .map((p) => {
                        const isSelf = p.id === me.id;
                        const isPicked = imp.myVote === p.id;
@@ -323,7 +340,7 @@ function renderImposterPlay(room) {
                      .join("")}
                  </div>`
               : `<div class="imp-tv-vote-status">
-                   ${room.players
+                   ${votingPlayers
                      .map(
                        (p) => `
                      <div class="player-chip ${p.voted ? "locked" : ""}">
@@ -363,6 +380,8 @@ function renderImposterPlay(room) {
                    <input id="imp-guess-input" class="text-input" type="text" maxlength="60" placeholder="Type your guess for the Secret Word…" autocomplete="off" />
                    <button type="submit" class="btn btn-gold btn-lg">🎯 Lock In Guess</button>
                  </form>`
+              : me && imp.viewerWaiting
+              ? `<div class="imp-wait-note">You're in for the next round! Waiting for <strong>${esc(caught ? caught.name : "the Imposter")}</strong> to take their last-chance guess…</div>`
               : `<div class="imp-wait-note">Waiting for <strong>${esc(caught ? caught.name : "the Imposter")}</strong> to take their last-chance guess…</div>`
           }
           ${
