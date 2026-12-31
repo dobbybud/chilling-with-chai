@@ -437,8 +437,99 @@ html[data-theme="dark"] .ha-feed-dot {
   text-align: left;
 }
 
+.ha-close-setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--ink);
+}
+
+.ha-reveal-grid .ha-canvas-frame {
+  max-width: min(100%, calc(24dvh * 4 / 3));
+  max-height: 24dvh;
+}
+
+.ha-guess-history {
+  max-height: 25dvh;
+  margin: 0;
+  text-align: left;
+}
+
+.ha-guess-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ha-guess-group h3 {
+  margin: 4px 0 0;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.ha-guess-group summary {
+  padding-block: 8px;
+  cursor: pointer;
+}
+
+.ha-count-guess {
+  flex-shrink: 0;
+  min-height: 44px;
+}
+
+.ha-round-scoreboard {
+  width: min(100%, 900px);
+}
+
+.ha-round-scores .leaderboard {
+  max-width: none;
+}
+
+.ha-round-scores .lb-name > span:first-child {
+  overflow-wrap: anywhere;
+}
+
+.ha-round-scores-scroll {
+  max-height: min(22dvh, 190px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.ha-scores-scroll-hint {
+  margin: 0 0 6px;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
 .ha-desktop-only {
   display: none;
+}
+
+@media (max-width: 899px) {
+  .ha-stage-artist .ha-canvas-frame {
+    max-width: min(100%, calc(31dvh * 4 / 3));
+    max-height: 31dvh;
+  }
+
+  .ha-artist-feed .ha-feed {
+    height: 52px;
+    margin-top: 4px;
+  }
+
+  .ha-reveal-host {
+    padding-bottom: calc(72px + env(safe-area-inset-bottom));
+  }
+
+  .ha-reveal-actions {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 5;
+    margin: 0;
+    padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
 }
 
 @media (max-width: 360px) {
@@ -447,8 +538,14 @@ html[data-theme="dark"] .ha-feed-dot {
     gap: 6px;
   }
 
+  .ha-tools-row,
+  .ha-size-group,
+  .ha-action-group {
+    gap: 4px;
+  }
+
   .ha-tool-btn {
-    padding: 8px 9px;
+    padding: 8px 6px;
     font-size: 0.84rem;
   }
 
@@ -471,12 +568,30 @@ html[data-theme="dark"] .ha-feed-dot {
     grid-template-columns: minmax(0, 1fr) 280px;
   }
 
+  .ha-stage-artist .ha-canvas-col {
+    grid-area: 1 / 1;
+  }
+
+  .ha-artist-feed {
+    grid-area: 1 / 2;
+  }
+
   .ha-desktop-only {
     display: block;
   }
 
   .ha-reveal-grid {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+
+  .ha-round-scores .leaderboard {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ha-reveal-grid .ha-canvas-frame {
+    max-width: min(100%, calc(41dvh * 4 / 3));
+    max-height: 41dvh;
   }
 }
 

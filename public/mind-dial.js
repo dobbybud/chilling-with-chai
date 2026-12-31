@@ -302,7 +302,7 @@ function renderMindDialResultSide(room) {
   const last = room.phase === "reveal";
   return `
     ${room.teamScores ? renderTeamScoreBanner(room) : renderLeaderboard(room)}
-    <div class="host-controls">
+    <div class="host-controls${room.isHost ? " host-next" : ""}">
       ${
         room.isHost
           ? `<button id="btn-md-next" class="btn btn-gold btn-lg">${last ? "Show Final Scores 🏆" : "Next Round →"}</button>`

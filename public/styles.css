@@ -837,8 +837,10 @@ html[data-theme="dark"] .tint-indigo {
   background: var(--ink);
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.08);
+  width: max-content;
+  max-width: calc(100vw - 32px);
   padding: 10px 18px;
-  border-radius: 999px;
+  border-radius: 22px;
   font-weight: 600;
   font-size: 0.88rem;
   z-index: 60;
@@ -2824,4 +2826,75 @@ code {
   margin: 0;
   text-align: center;
   color: var(--ink-soft);
+}
+
+/* Quick Bluff results: every answer with its writer and votes. */
+.qb-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-width: 680px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* A long list scrolls by itself, so the host's button stays on screen. */
+  max-height: 48dvh;
+  overflow-y: auto;
+}
+
+.qb-result {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.qb-result-win {
+  background: var(--gold-soft);
+  border-color: var(--gold-border);
+}
+
+.qb-result-text {
+  font-weight: 800;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.qb-result-badge {
+  display: inline-block;
+  margin-right: 8px;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.qb-result-meta {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 0.9rem;
+}
+
+.qb-no-votes {
+  margin: 0;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.leave-next {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.leave-next select {
+  background: var(--surface);
+  color: var(--ink);
 }

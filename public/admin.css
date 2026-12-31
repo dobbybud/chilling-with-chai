@@ -853,6 +853,16 @@ html[data-theme="dark"] .admin-prio-pill.is-p1 {
   border-color: rgba(16, 185, 129, 0.45);
 }
 
+.admin-release-state.is-check-pass {
+  color: #047857;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+html[data-theme="dark"] .admin-release-state.is-check-pass {
+  color: #6ee7b7;
+}
+
+.admin-release-state.is-check-fail,
 .admin-release-state.is-failed,
 .admin-release-state.is-not-released {
   color: #be123c;
@@ -863,6 +873,7 @@ html[data-theme="dark"] .admin-release-state.is-ready {
   color: #6ee7b7;
 }
 
+html[data-theme="dark"] .admin-release-state.is-check-fail,
 html[data-theme="dark"] .admin-release-state.is-failed,
 html[data-theme="dark"] .admin-release-state.is-not-released {
   color: #fda4af;
@@ -2018,6 +2029,12 @@ html[data-theme="dark"] .admin-invite-banner {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.admin-host-silent-form {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 
 .admin-invite-form-row {

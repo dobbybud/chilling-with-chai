@@ -113,7 +113,8 @@ from server.seo_pages import (
     render_seo_landing_page,
 )
 from server.store import (
-    ADMIN_EMAIL, CODE_RUSH_TAGLINE, CODE_RUSH_TITLES, SAME_ANSWER_TAGLINE, SAME_ANSWER_TITLE, THEMES, store,
+    ADMIN_EMAIL, CODE_RUSH_TAGLINE, CODE_RUSH_TITLES, HOST_SILENT_DEFAULT_SECONDS, HOST_SILENT_MAX_SECONDS,
+    HOST_SILENT_MIN_SECONDS, SAME_ANSWER_TAGLINE, SAME_ANSWER_TITLE, THEMES, store,
 )
 
 PUBLIC_DIR = ROOT_DIR / "public"
@@ -152,6 +153,29 @@ def get_deploy_git_info() -> Dict:
     }
 
 
+def release_paused(merged_prs: List[Dict], runs: List[Dict]) -> bool:
+    """Whether the hourly cut waits for Admin's "Update release".
+
+    The rule of scripts/release_train.py (`release_state`), which is not part of the app. Versions are
+    compared by when their PR was merged, because the app has no git history.
+    """
+    publishes = [run for run in runs if run["workflow"] == "publish"]
+    if any(run["status"] != "completed" for run in publishes):
+        return False
+    done = [run for run in publishes if run["conclusion"] != "cancelled"]
+    done.sort(key=lambda run: run["createdAt"], reverse=True)
+    if not done:
+        return False
+    if done[0]["conclusion"] != "success":
+        return True
+
+    def merged_at(sha: str) -> str:
+        return next((pr["mergedAt"] for pr in merged_prs if sha and str(pr.get("sha") or "").startswith(sha)), "")
+
+    released = [merged_at(run["sha"]) for run in done if run["conclusion"] == "success"]
+    return bool(released[0]) and any(at > released[0] for at in released[1:])
+
+
 def with_release_state(merged_prs: List[Dict], live_sha: str, staging_sha: str, runs: List[Dict]) -> List[Dict]:
     """Say for each merged PR if it is live, if Staging has it, and what its release is waiting for.
 
@@ -182,7 +206,8 @@ def with_release_state(merged_prs: List[Dict], live_sha: str, staging_sha: str, 
             else:
                 state = "testing"
             return {"state": state, "url": run["url"]}
-        return {"state": "", "url": ""}
+        # No run includes it, so it waits for the next cut.
+        return {"state": "queued" if runs else "", "url": ""}
 
     out = []
     for pr in merged_prs:
@@ -551,6 +576,10 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
         release_runs = feedback_service.list_release_runs(force_refresh=force_refresh)
     except Exception:
         release_runs = []
+    try:
+        staging_checks = feedback_service.list_staging_checks(staging["gitSha"], force_refresh=force_refresh)
+    except Exception:
+        staging_checks = {}
 
     return {
         "generatedAt": now_ms,
@@ -562,6 +591,12 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
             "maxSsePerIp": MAX_SSE_PER_IP,
             "defaultMaxPlayers": DEFAULT_MAX_PLAYERS,
             "maxPlayersPerRoom": MAX_PLAYERS_PER_ROOM,
+        },
+        "hostSilent": {
+            "seconds": store.host_silent_seconds(),
+            "min": HOST_SILENT_MIN_SECONDS,
+            "max": HOST_SILENT_MAX_SECONDS,
+            "default": HOST_SILENT_DEFAULT_SECONDS,
         },
         "liveRooms": live_rooms_list,
         "summary": store_data["summary"],
@@ -578,6 +613,9 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
             "stagingGitSha": staging["gitSha"],
             "stagingReachable": staging["reachable"],
             "approvalUrl": f"https://github.com/{get_github_repo()}/actions/workflows/publish.yml",
+            "updateUrl": f"https://github.com/{get_github_repo()}/actions/workflows/stage.yml",
+            "stagingChecks": staging_checks,
+            "releasePaused": release_paused(merged_prs, release_runs),
             "openPrs": open_prs,
             "mergedPrs": with_release_state(
                 merged_prs, get_deploy_git_info()["gitSha"], staging["gitSha"], release_runs
@@ -1009,6 +1047,17 @@ def broadcast_drawing_delta(room: Dict, delta: Dict) -> None:
         push_message(q, delta)
 
 
+def _host_name(room: Dict) -> str:
+    """The host's player name, or "" for a screen that only shows the room."""
+    return next((p["name"] for p in room["players"] if p["id"] == room.get("hostId")), "")
+
+
+def note_host_change(room: Dict, previous: str, name: str, reason: str, seconds: int = 0) -> None:
+    """Remember why the room has a new host, so that players can be told."""
+    if previous and room.get("hostId") and room["hostId"] != previous:
+        room["_hostChange"] = {"from": previous, "name": name, "reason": reason, "seconds": seconds}
+
+
 def ensure_room_host(room: Dict, leaving: str = "") -> None:
     # A player who leaves still has an open stream for a while, so it must not count.
     removed = set(room.get("_removedIds", []))
@@ -1026,7 +1075,54 @@ def ensure_room_host(room: Dict, leaving: str = "") -> None:
             displays = room.setdefault("_displayIds", [])
             if prev_host not in displays and len(displays) < MAX_SSE_SEEN_PER_ROOM:
                 displays.append(prev_host)
+        name = _host_name(room)
         room["hostId"] = players[0] if players else next(iter(connected_ids))
+        if not leaving:
+            note_host_change(room, prev_host, name, "disconnected")
+
+
+# room code -> (the host who was last heard from, when). Not saved with the room.
+host_seen: Dict[str, Tuple[str, float]] = {}
+
+
+def hear_from_host(room: Dict, client_id: str) -> None:
+    player = next((p for p in room["players"] if p["id"] == client_id), None)
+    if client_id == room.get("hostId"):
+        host_seen[room["code"]] = (client_id, time.monotonic())
+    if player and not player.get("connected", True) and not player.get("left"):
+        player["connected"] = True
+        broadcast_room(room)
+
+
+def drop_silent_host(room: Dict) -> None:
+    """Hand the room on when the host's page has not been heard from, though its stream is open.
+
+    A phone that loses its signal keeps its stream open for many minutes. The wait has to ride out
+    a short drop or a glance at another app. Admin can change it.
+    """
+    seen = host_seen.get(room["code"])
+    host = room.get("hostId")
+    if not seen or seen[0] != host:
+        return
+    silent = time.monotonic() - seen[1]
+    if silent < store.host_silent_seconds():
+        return
+    name = _host_name(room)
+    ensure_room_host(room, leaving=host)
+    if room["hostId"] == host:
+        return
+    note_host_change(room, host, name, "silent", int(silent))
+    player = next((p for p in room["players"] if p["id"] == host), None)
+    if player:
+        player["connected"] = False
+    else:
+        # A screen that only showed the room can still come back and watch.
+        displays = room.setdefault("_displayIds", [])
+        if host not in displays and len(displays) < MAX_SSE_SEEN_PER_ROOM:
+            displays.append(host)
+    # The next host has to be heard from too.
+    host_seen[room["code"]] = (room["hostId"], time.monotonic())
+    broadcast_room(room)
 
 
 def trigger_starshot_live_validation(room: Dict, player_id: str, force: bool = False) -> bool:
@@ -1206,6 +1302,12 @@ def handle_action(
     code = str(data.get("code") or "").upper().strip()
 
     with state_lock:
+        if action_type == "host_alive":
+            room = rooms.get(code)
+            if room and _is_room_member(room, client_id):
+                hear_from_host(room, client_id)
+            return 200, {"type": "ok"}
+
         if action_type == "create_room":
             if len(rooms) >= MAX_ROOMS:
                 return 503, {"type": "error", "message": "Arcade is at room capacity right now. Please try again shortly."}
@@ -1332,6 +1434,7 @@ def handle_action(
 
         if action_type == "leave_room":
             was_host = client_id == room["hostId"]
+            host_name = _host_name(room)
             displays = room.get("_displayIds")
             if isinstance(displays, list) and client_id in displays:
                 displays[:] = [cid for cid in displays if cid != client_id]
@@ -1339,10 +1442,17 @@ def handle_action(
                 remove_player(room, client_id)
             update_waiting(room)
             if was_host:
+                # The host may say who is next. If that player is gone by now, one is picked.
+                chosen = str(data.get("playerId") or "")
+                if chosen != client_id and any(
+                    p["id"] == chosen and p.get("connected", True) and not p.get("left") for p in room["players"]
+                ):
+                    room["hostId"] = chosen
                 ensure_room_host(room, leaving=client_id)
                 if room.get("hostId") == client_id:
                     active_players = [p["id"] for p in room["players"] if not p.get("left")]
                     room["hostId"] = active_players[0] if active_players else (displays[0] if displays else "")
+                note_host_change(room, client_id, host_name, "left")
             room_code = room.get("code") or code
             if not room["players"] and not subscribers.get(room_code):
                 _maybe_record_room_dropoff(room)
@@ -1398,6 +1508,8 @@ def handle_action(
                     room["settings"]["roundCount"] = int(data["roundCount"])
                 if data.get("difficulty") in hidden_artist.DIFFICULTY_CHOICES:
                     room["settings"]["difficulty"] = str(data["difficulty"])
+                if isinstance(data.get("acceptCloseAnswers"), bool):
+                    room["settings"]["acceptCloseAnswers"] = data["acceptCloseAnswers"]
             theme_pack = data.get("themePack")
             if isinstance(theme_pack, str):
                 set_theme_pack(room, theme_pack)
@@ -1548,6 +1660,22 @@ def handle_action(
             if hidden_artist.is_hidden_artist(room) and room["phase"] == Phases.WRITING and hidden_artist.pass_artist(room):
                 auto_play_bots_for_phase(room)
                 broadcast_room(room, event="prompt_skipped")
+            return 200, {"ok": True}
+
+        if action_type == "ha_count_guess":
+            if not hidden_artist.is_hidden_artist(room) or client_id != room["hostId"]:
+                return 403, {"type": "error", "message": "Only the host can count a guess."}
+            player_id = data.get("playerId")
+            guess_seq = data.get("guessSeq")
+            round_number = data.get("round")
+            if not (
+                isinstance(player_id, str)
+                and type(guess_seq) is int
+                and type(round_number) is int
+            ):
+                return 400, {"type": "error", "message": "Choose a guess to count."}
+            if hidden_artist.count_guess(room, player_id, guess_seq, round_number):
+                broadcast_room(room, event="scored")
             return 200, {"ok": True}
 
         if action_type == "ha_pick_word":
@@ -2784,6 +2912,10 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                         # A real message, because browsers hide ": comment" lines from the page.
                         self.wfile.write(b'data: {"type": "ping"}\n\n')
                         self.wfile.flush()
+                    with state_lock:
+                        live = rooms.get(code)
+                        if live:
+                            drop_silent_host(live)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
             finally:
@@ -3079,6 +3211,19 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"error": "Admin sign-in required."})
                 return
             store.refresh_daily_ranking_if_needed(force=True)
+            self._send_json(200, build_admin_analytics_payload(days=30))
+            return
+
+        if pathname == "/api/analytics/host-silent":
+            if not self._check_rate_limit("analytics_write", self._client_ip(), 20, 60, strike=False):
+                return
+            if not self._current_admin():
+                self._send_json(401, {"error": "Admin sign-in required."})
+                return
+            if not store.set_host_silent_seconds(body.get("seconds")):
+                message = f"Enter a whole number from {HOST_SILENT_MIN_SECONDS} to {HOST_SILENT_MAX_SECONDS}."
+                self._send_json(400, {"error": message})
+                return
             self._send_json(200, build_admin_analytics_payload(days=30))
             return
 

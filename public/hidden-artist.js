@@ -524,6 +524,7 @@ function renderHiddenArtistSettings(room) {
   const turns = Number(s.turnsPerPlayer || 1);
   const fixed = Number(s.roundCount || 0);
   const diff = s.difficulty || "all";
+  const acceptClose = s.acceptCloseAnswers !== false;
   return `
     <div class="seg-group">
       <span class="field-label">Rounds</span>
@@ -542,7 +543,11 @@ function renderHiddenArtistSettings(room) {
         <button class="seg-btn ${diff === "easy" ? "active" : ""}" data-ha-difficulty="easy">Easy</button>
         <button class="seg-btn ${diff === "hard" ? "active" : ""}" data-ha-difficulty="hard">Harder</button>
       </div>
-    </div>`;
+    </div>
+    <label class="ha-close-setting" for="ha-accept-close">
+      <input type="checkbox" id="ha-accept-close" ${acceptClose ? "checked" : ""}>
+      Accept close answers
+    </label>`;
 }
 
 function hiddenArtistSettingsLabel(room) {
@@ -555,6 +560,9 @@ function hiddenArtistSettingsLabel(room) {
 }
 
 function bindHiddenArtistLobbyEvents() {
+  document.getElementById("ha-accept-close")?.addEventListener("change", (event) => {
+    sendAction({ type: "update_settings", acceptCloseAnswers: event.target.checked });
+  });
   document.querySelectorAll("[data-ha-turns]").forEach((btn) => {
     btn.addEventListener("click", () =>
       sendAction({ type: "update_settings", turnsPerPlayer: Number(btn.dataset.haTurns) })
@@ -714,15 +722,15 @@ function renderHiddenArtistDrawMain(room, role) {
   if (role === "artist") {
     return `
       ${renderHiddenArtistTopRow(room, role)}
-      <div class="ha-stage-draw">
+      <div class="ha-stage-draw ha-stage-artist">
+        <aside class="ha-feed-panel ha-artist-feed">
+          <div class="status-header"><span>LIVE GUESSES</span><span id="ha-feed-count">${(ha.solvedIds || []).length} solved</span></div>
+          <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
+        </aside>
         <div class="ha-canvas-col">
           ${renderHiddenArtistCanvas(true)}
           ${renderHiddenArtistToolbar(room)}
         </div>
-        <aside class="ha-feed-panel ha-desktop-only">
-          <div class="status-header"><span>LIVE GUESSES</span><span id="ha-feed-count">${(ha.solvedIds || []).length} solved</span></div>
-          <div id="ha-feed" class="ha-feed">${renderHiddenArtistFeedHtml(ha)}</div>
-        </aside>
       </div>`;
   }
   if (role === "guesser") {
@@ -761,6 +769,39 @@ function renderHiddenArtistDrawMain(room, role) {
     </div>`;
 }
 
+function renderHiddenArtistGuessHistory(room) {
+  const ha = room.hiddenArtist || {};
+  const history = ha.guessHistory || [];
+  if (!history.length) return '<p class="ha-feed-empty">No guesses to show.</p>';
+  const eligible = new Set(room.players.map((player) => player.id));
+  const solved = new Set(ha.solvedIds || []);
+  const renderGuess = (group, guess) => {
+    const countButton = guess.status === "missed" && room.isHost &&
+      eligible.has(group.playerId) && !solved.has(group.playerId)
+      ? `<button class="btn btn-ghost ha-count-guess" data-ha-count-guess="${guess.seq}" data-ha-guesser="${esc(group.playerId)}" aria-label="Count ${esc(group.name)}’s guess: ${esc(guess.text)}">Count it</button>`
+      : "";
+    const status = guess.status === "correct" ? "✓ Correct" : guess.status === "counted" ? "✓ Counted" : "";
+    return `<div class="ha-feed-item ${status ? "ha-feed-solved" : ""}">
+      <span>${esc(guess.text)}</span>
+      ${status ? `<strong>${status}</strong>` : countButton}
+    </div>`;
+  };
+  return `<div class="ha-feed ha-guess-history" role="region" tabindex="0" aria-label="Guess history">
+    ${history.map((group) => {
+      const older = group.guesses.slice(0, -3);
+      const recent = group.guesses.slice(-3);
+      return `<section class="ha-guess-group">
+        <h3>${esc(group.name)}</h3>
+        ${older.length ? `<details id="ha-older-${esc(group.playerId)}">
+          <summary>Show ${older.length} earlier ${older.length === 1 ? "guess" : "guesses"}</summary>
+          ${older.map((guess) => renderGuess(group, guess)).join("")}
+        </details>` : ""}
+        ${recent.map((guess) => renderGuess(group, guess)).join("")}
+      </section>`;
+    }).join("")}
+  </div>`;
+}
+
 function renderHiddenArtistRevealMain(room) {
   const ha = room.hiddenArtist || {};
   const res = ha.result || {};
@@ -775,11 +816,11 @@ function renderHiddenArtistRevealMain(room) {
         ${renderHiddenArtistCanvas(false)}
       </div>
       <div class="ha-reveal-card">
-        <div class="cue-card-eyebrow">Round ${room.round} Complete</div>
-        <h2 class="ha-reveal-word">The word was ${esc(res.word || "")}</h2>
+        <h2 class="ha-reveal-word">Guesses</h2>
         <p class="ha-summary">${summary}</p>
+        ${renderHiddenArtistGuessHistory(room)}
         ${
-          solved.length
+          !ha.guessHistory?.length && solved.length
             ? `<div class="ha-solved-list">${solved
                 .map(
                   (s) =>
@@ -798,12 +839,19 @@ function renderHiddenArtistSide(room) {
   const isDraw = writing && ha.step === "draw";
   if (!writing) {
     const isLast = room.phase === "reveal";
+    const scrolls = room.players.length > 4;
     return `
-      ${renderLeaderboard(room)}
-      <div class="host-controls">
+      <div class="ha-round-scoreboard">
+        ${scrolls ? `<p class="ha-scores-scroll-hint" id="ha-scores-scroll-hint">Scroll to see all ${room.players.length} scores</p>` : ""}
+        <div class="ha-round-scores${scrolls ? " ha-round-scores-scroll" : ""}" role="region" aria-label="Scores"
+          ${scrolls ? 'tabindex="0" aria-describedby="ha-scores-scroll-hint"' : ""}>
+          ${renderLeaderboard(room)}
+        </div>
+      </div>
+      <div class="host-controls ${room.isHost ? "ha-reveal-actions" : ""}">
         ${
           room.isHost
-            ? `<button id="btn-ha-next" class="btn btn-gold btn-lg">${isLast ? "Show Final Scores" : "Next Round"}</button>`
+            ? `<button id="btn-ha-next" class="btn btn-gold btn-lg">${isLast ? "Show Final Scores" : "Next Artist"}</button>`
             : `<span class="pill pill-round">Waiting for host…</span>`
         }
       </div>`;
@@ -1018,6 +1066,15 @@ function bindHiddenArtistMain(room) {
     });
   });
 
+  document.querySelectorAll("[data-ha-count-guess]").forEach((button) => {
+    button.addEventListener("click", () => sendAction({
+      type: "ha_count_guess",
+      playerId: button.dataset.haGuesser,
+      guessSeq: Number(button.dataset.haCountGuess),
+      round: room.round,
+    }));
+  });
+
   const role = haRole(room);
   const canvas = document.getElementById("ha-canvas");
   if (canvas && room.phase === "writing" && room.hiddenArtist?.step === "draw" && role === "artist") {
@@ -1088,7 +1145,8 @@ function mountHiddenArtist(root, room) {
   const writing = room.phase === "writing";
   const cardKey = [room.code, room.round, ha.artistId, ha.step].join(":");
   const choicesKey = ha.step === "pick" ? (ha.wordChoices || []).map((c) => c.word).join("|") : "";
-  const mountKey = [cardKey, room.phase, role, Boolean(ha.mySolved), room.isHost, ha.artistName, choicesKey].join(":");
+  const resultsKey = writing ? "" : JSON.stringify([ha.result, ha.guessHistory, room.players.map((p) => p.id)]);
+  const mountKey = [cardKey, room.phase, role, Boolean(ha.mySolved), room.isHost, ha.artistName, choicesKey, resultsKey].join(":");
 
   if (Number(ha.maxStrokes) > 0) haMaxStrokes = Number(ha.maxStrokes);
   if (Number(ha.maxPoints) > 0) haMaxPoints = Number(ha.maxPoints);
@@ -1129,6 +1187,12 @@ function mountHiddenArtist(root, room) {
     }
   }
 
+  const scores = !writing && room.players.length > 4 && haMountKey.startsWith(`${cardKey}:`)
+    ? root.querySelector(".ha-round-scores-scroll")
+    : null;
+  const scoreScrollTop = scores?.scrollTop || 0;
+  const scoresHadFocus = scores && scores === document.activeElement;
+
   if (haMountKey !== mountKey || !document.getElementById("ha-main")) {
     const canKeepDrawing = writing && ha.step === "draw" && role === "artist";
     if (!isNewRound && (haActiveStrokeId || haActivePointerId !== null)) {
@@ -1149,7 +1213,7 @@ function mountHiddenArtist(root, room) {
         : renderHiddenArtistDrawMain(room, role)
       : renderHiddenArtistRevealMain(room);
     root.innerHTML = `
-      <section class="stage-stack ha-stage">
+      <section class="stage-stack ha-stage ${!writing && room.isHost ? "ha-reveal-host" : ""}">
         <div id="ha-main" class="stage-stack">${mainHtml}</div>
         <div id="ha-side" class="stage-stack"></div>
       </section>`;
@@ -1192,5 +1256,10 @@ function mountHiddenArtist(root, room) {
   }
 
   document.getElementById("ha-side").innerHTML = renderHiddenArtistSide(room);
+  if (scores) {
+    const nextScores = root.querySelector(".ha-round-scores-scroll");
+    if (scoresHadFocus) nextScores.focus({ preventScroll: true });
+    nextScores.scrollTop = scoreScrollTop;
+  }
   bindHiddenArtistSide(room);
 }

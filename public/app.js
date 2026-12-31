@@ -116,9 +116,12 @@ function render() {
   const { code, phase, round, gameId } = state.room || {};
   const screen = state.room ? [code, gameId, phase, round].join("|") : "";
   const restore = screen && screen === lastScreen ? captureViewState(root) : null;
+  // A Quick Bluff result opens on the winner, not where the voting was scrolled to.
+  const newResult = screen !== lastScreen && state.room?.template === "prompt-vote" && (phase === "scored" || phase === "finished");
   lastScreen = screen;
   renderView(root);
   if (restore) restore();
+  if (newResult) window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 function captureViewState(root) {
@@ -499,8 +502,9 @@ function bindGlobalEvents() {
   });
   document.querySelectorAll("[data-close-leave]").forEach((el) => el.addEventListener("click", closeLeaveModal));
   document.getElementById("btn-confirm-leave")?.addEventListener("click", async () => {
+    const nextHost = document.getElementById("leave-next-host")?.value;
     closeLeaveModal();
-    await sendAction({ type: "leave_room" });
+    await sendAction(nextHost ? { type: "leave_room", playerId: nextHost } : { type: "leave_room" });
     disconnectRoom();
   });
 
