@@ -839,8 +839,15 @@ function renderHiddenArtistSide(room) {
   const isDraw = writing && ha.step === "draw";
   if (!writing) {
     const isLast = room.phase === "reveal";
+    const scrolls = room.players.length > 4;
     return `
-      <div class="ha-round-scores" role="region" tabindex="0" aria-label="Scores">${renderLeaderboard(room)}</div>
+      <div class="ha-round-scoreboard">
+        ${scrolls ? `<p class="ha-scores-scroll-hint" id="ha-scores-scroll-hint">Scroll to see all ${room.players.length} scores</p>` : ""}
+        <div class="ha-round-scores${scrolls ? " ha-round-scores-scroll" : ""}" role="region" aria-label="Scores"
+          ${scrolls ? 'tabindex="0" aria-describedby="ha-scores-scroll-hint"' : ""}>
+          ${renderLeaderboard(room)}
+        </div>
+      </div>
       <div class="host-controls ${room.isHost ? "ha-reveal-actions" : ""}">
         ${
           room.isHost
@@ -1180,6 +1187,12 @@ function mountHiddenArtist(root, room) {
     }
   }
 
+  const scores = !writing && room.players.length > 4 && haMountKey.startsWith(`${cardKey}:`)
+    ? root.querySelector(".ha-round-scores-scroll")
+    : null;
+  const scoreScrollTop = scores?.scrollTop || 0;
+  const scoresHadFocus = scores && scores === document.activeElement;
+
   if (haMountKey !== mountKey || !document.getElementById("ha-main")) {
     const canKeepDrawing = writing && ha.step === "draw" && role === "artist";
     if (!isNewRound && (haActiveStrokeId || haActivePointerId !== null)) {
@@ -1243,5 +1256,10 @@ function mountHiddenArtist(root, room) {
   }
 
   document.getElementById("ha-side").innerHTML = renderHiddenArtistSide(room);
+  if (scores) {
+    const nextScores = root.querySelector(".ha-round-scores-scroll");
+    if (scoresHadFocus) nextScores.focus({ preventScroll: true });
+    nextScores.scrollTop = scoreScrollTop;
+  }
   bindHiddenArtistSide(room);
 }

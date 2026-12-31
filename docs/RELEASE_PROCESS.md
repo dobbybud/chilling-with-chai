@@ -2,14 +2,30 @@
 
 How a change goes from an issue to the live site, with several teams working at once.
 
-1. **Claim.** Admin prioritizes issues in the [admin view](https://chillinwithchai.fun/admin#releases). A team or contributor claims one, so nobody else works on it.
-2. **PR.** It says `Fixes #N` for each issue it fixes. GitHub runs the unit tests and plays every game (`tests.yml`).
-3. **Check and merge.** Another agent, never the one that wrote it, runs the PR's version, confirms that it does what the issue asked for, writes down what it tried, and merges it. The full check starts as soon as the PR is ready (`pending.yml`). An hourly run picks up the rest, including PRs from forks. Contributors' agents may review a ready PR too, and only comment. [Join with your own agent](./JOIN_WITH_AGENTS.md) says more.
-4. **Staging.** Every change to `main` goes to [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) by itself, and every game is played there (`stage.yml`).
-5. **Approval.** GitHub asks Admin to approve that version, and names the issues it fixes, in the request's title and on its page. Admin tries it on Staging, then approves or rejects it on GitHub or in the GitHub mobile app.
-6. **Production.** The build that passed on Staging goes live (`publish.yml`).
+## The steps
 
-Admin does two things: prioritize issues and approve versions. Only Admin, and people Admin has added as approvers, can approve.
+1. **Report.** Somebody reports a bug or asks for a feature.
+2. **Check the report.** Before Admin prioritizes it, an agent checks it and fixes nothing: a bug is reproduced with "before" screens ([`ux-reviewer.md`](../.agents/agents/ux-reviewer.md)), and a feature request gets today's screen and a mock-up ([`product-designer.md`](../.agents/agents/product-designer.md)).
+3. **Prioritize and claim.** Admin prioritizes issues in the [admin view](https://chillinwithchai.fun/admin#releases). A team or contributor claims one, so nobody else works on it.
+4. **PR.** It says `Fixes #N` for each issue it fixes. GitHub runs the unit tests and plays every game (`tests.yml`).
+5. **Check and merge.** Another agent, never the one that wrote it, reviews the code, runs the PR's version where it may, makes any other checks it can, writes down what it tried, and merges it. The full check starts as soon as the PR is ready (`pending.yml`). An hourly run picks up the rest, including PRs from forks, which are read and never run. Contributors' agents may review a ready PR too, and only comment. [Join with your own agent](./JOIN_WITH_AGENTS.md) says more.
+6. **Cut.** Staging holds one locked release at a time. Every hour, if no release waits for Admin and the app has changed, the latest `main` is cut: it goes to [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) and every game is played there end to end (`cut.yml` starts `stage.yml`). Changes to documents or agent instructions alone are not cut.
+7. **Evidence.** [`staging-tester.md`](../.agents/agents/staging-tester.md) makes one private page for that commit: the end-to-end results, then before and after for each issue in the release, each marked pass, fail or not tested. The result also goes on each issue in text. A fail becomes a new issue and does not block the approval.
+8. **Approval.** GitHub asks Admin to approve that commit, and names the issues it fixes. Admin approves or rejects it on GitHub or in the GitHub mobile app. Merges go on meanwhile and are queued for the next release.
+9. **Production.** The build that passed on Staging goes live (`publish.yml`).
+
+## The locked release
+
+| State | Meaning | What ends it |
+| --- | --- | --- |
+| **Open** | Nothing waits for Admin | The next cut |
+| **Locked** | A commit is on Staging and waits for Admin | Approve, reject, or **Update release** |
+| **Publishing** | The approved commit is going live | Live, or a failure |
+| **Paused** | Admin rejected it, or publishing failed | **Update release**, once it is fixed or reverted |
+
+**Update release** runs **Deploy Staging** by hand: it cuts the latest `main` in place of the waiting release, and new evidence is made. It is not possible while publishing. An urgent fix uses it, and ships together with everything merged before it.
+
+Admin does two things: prioritize issues and approve versions. Only Admin, and people Admin has added as approvers, can approve. No agent approves a version.
 
 ## The admin view
 
@@ -17,7 +33,7 @@ Admin does two things: prioritize issues and approve versions. Only Admin, and p
 
 | Part | Shows |
 | --- | --- |
-| **1 · Staging** | The PRs that are on Staging and not live yet, and **Approve on GitHub** |
+| **1 · Staging** | The locked release: its issues with pass or fail, **Approve on GitHub** and **Update release**, and the merged PRs queued for the next one |
 | **2 · Production** | The version players use now |
 | **New Issues** | Issues from the last 7 days without a priority. **P0**, **P1** or **Prioritize** lets a team start |
 | **Work in Progress** | Prioritized and claimed issues and open PRs, who has them, and merged work that is not live yet |
@@ -40,6 +56,7 @@ GitHub closes an issue when its PR is merged, but here the work stays in **Work 
 
 | Label | Meaning |
 | --- | --- |
+| **Queued** | It is merged and waits for the next cut |
 | **Testing on Staging** | The version with this PR is being deployed or played |
 | **Failed on Staging** | It did not pass, so it is not offered for approval |
 | **Ready to approve** | It waits for Admin |
@@ -50,10 +67,10 @@ GitHub closes an issue when its PR is merged, but here the work stays in **Work 
 ## Approve a version
 
 1. Open **Approve on GitHub** in the admin view, or the request in the GitHub mobile app. Its title names up to three issues and ends with the version. Its page lists every issue and PR that is new since the live version.
-2. Try those changes on [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app).
+2. Read the evidence page for this version: the end-to-end results, and before and after for each issue in the release. Try those changes on [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) if you want to. A change that is not tested yet says so or has no result.
 3. Choose **Review deployments**, tick **production**, then **Approve and deploy** or **Reject**.
 
-Approving releases everything in the list. A newer version that passes on Staging replaces a request that is still waiting, and includes the same changes.
+Approving releases everything in the list. The request stays until Admin decides; only **Update release** replaces it.
 
 ## Rules
 
@@ -85,16 +102,17 @@ To check somebody else's PR, follow [`goal-validator.md`](../.agents/agents/goal
 
 | What | What happens | What to do |
 | --- | --- | --- |
-| Games fail on Staging | Nothing is offered for approval | Fix it or revert the PR. The next merge is tried again |
-| Admin rejects a version | Production stays as it is | Same: fix or revert, and Admin gets the next version |
-| Newer changes pass before Admin approved | The older request is cancelled | Admin approves the newest one, which includes both |
+| Games fail on Staging | Nothing is offered for approval | Fix it or revert the PR. The next cut takes the new `main`. After a rejection or failed publish, run **Update release** |
+| An issue fails in the evidence | The version can still be approved, and the failure is a new issue | Admin rejects the version, or approves it and prioritizes the new issue |
+| Admin rejects a version | Production stays as it is | Fix or revert, then run **Update release**. Nothing is cut until then |
+| Newer changes merge before Admin approved | They queue, and the release stays as it is | Run **Update release** to include them: the older request is cancelled |
 | A check fails before the switch | Players are not affected | Read the run, then fix or revert |
 | A check fails after the switch | Players go back to the previous version by themselves | Same |
 | A problem is found later | | Revert the PR, or go back to an older version (below) |
 
 **Revert a PR:** the **Revert** button on the PR opens a new one. Reopen the issue.
 
-**Go back to an older version:** in **Actions, Publish, Run workflow**, enter the full commit id of a version that passed on Staging. Admin approves it like any other. This works for versions released with this process (from #94 on); before that, only the rollback below works. In an emergency, `./scripts/deploy_blue_green.sh --rollback` moves players to the previous version within seconds. It needs a computer that is signed in to Google Cloud.
+**Go back to an older version:** in **Actions, Publish, Run workflow**, enter the full commit id of a version that passed on Staging. Admin approves it like any other. This works for versions released with this process (from #94 on); before that, only the rollback below works. In an emergency, `./scripts/deploy_blue_green.sh --rollback` moves players to the previous version within seconds. It needs a computer that is signed in to Google Cloud. It leaves no publish run, so the hourly cut does not pause: revert the bad PR too.
 
 ## Access
 
