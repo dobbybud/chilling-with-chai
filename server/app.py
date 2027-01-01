@@ -597,8 +597,19 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
         release_runs = feedback_service.list_release_runs(force_refresh=force_refresh)
     except Exception:
         release_runs = []
+    live_git_sha = get_deploy_git_info()["gitSha"]
+    merged_prs_with_state = with_release_state(merged_prs, live_git_sha, staging["gitSha"], release_runs)
+    staging_issue_numbers = [
+        num
+        for pr in merged_prs_with_state
+        if not pr.get("live")
+        and (pr.get("onStaging") or (pr.get("release") or {}).get("state") in ("ready", "publishing"))
+        for num in (pr.get("linkedIssueNumbers") or ([pr["linkedIssueNumber"]] if pr.get("linkedIssueNumber") else []))
+    ]
     try:
-        staging_checks = feedback_service.list_staging_checks(staging["gitSha"], force_refresh=force_refresh)
+        staging_checks = feedback_service.list_staging_checks(
+            staging["gitSha"], force_refresh=force_refresh, issue_numbers=staging_issue_numbers
+        )
     except Exception:
         staging_checks = {}
 
@@ -639,12 +650,10 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
             "stagingReportUrl": store.staging_report_url(),
             "releasePaused": release_paused(merged_prs, release_runs),
             "waitingShaNotOnStaging": waiting_version_not_on_staging(
-                merged_prs, get_deploy_git_info()["gitSha"], staging["gitSha"], release_runs
+                merged_prs, live_git_sha, staging["gitSha"], release_runs
             ),
             "openPrs": open_prs,
-            "mergedPrs": with_release_state(
-                merged_prs, get_deploy_git_info()["gitSha"], staging["gitSha"], release_runs
-            ),
+            "mergedPrs": merged_prs_with_state,
         },
         "adminAccess": build_admin_access_payload(),
     }

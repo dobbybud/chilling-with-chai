@@ -539,6 +539,126 @@ class TestAdminAnalytics(unittest.TestCase):
         self.assertEqual({n: c["result"] for n, c in checks.items()}, {"5": "pass", "6": "fail"})
         self.assertEqual([checks[n]["text"] for n in ("5", "6")], ["", "- **fail**: on a phone"])
 
+    def test_staging_results_survive_more_than_100_newer_comments(self):
+        def comment(issue, body, who="COLLABORATOR", idx=1):
+            return {
+                "issue_url": f"https://api.github.com/repos/o/r/issues/{issue}",
+                "body": body,
+                "author_association": who,
+                "html_url": f"https://github.com/o/r/issues/{issue}#issuecomment-{idx}",
+            }
+
+        sha = "a0bbe27" + "0" * 33
+        # Per-issue comments are returned oldest-first across pages; 120 newer comments follow on #340.
+        issue_340_comments = [
+            comment(340, "**Staging check** of version a0bbe27: **fail**.\n\n- **fail**: button missing", idx=1),
+            *[comment(340, f"Ordinary discussion #{i}", idx=i + 10) for i in range(120)],
+        ]
+        # Issue #341 was re-tested: newer pass must override older fail.
+        issue_341_comments = [
+            comment(341, "**Staging check** of version a0bbe27: fail", idx=201),
+            comment(341, "**Staging check** of version a0bbe27: pass\n\n- **pass**: verified", idx=202),
+        ]
+        # Repo-wide comments are newest-first: 120 newer unrelated comments sit ahead of both checks.
+        repo_comments = [
+            *[comment(999, f"Unrelated comment #{i}", idx=300 + i) for i in range(120)],
+            issue_341_comments[1],
+            issue_340_comments[0],
+        ]
+
+        def fake_github(method, url, headers, payload):
+            if "/issues/340/comments" in url:
+                page = 2 if "page=2" in url else 1
+                return 200, (issue_340_comments[:100] if page == 1 else issue_340_comments[100:200])
+            if "/issues/341/comments" in url:
+                return 200, [] if "page=2" in url else issue_341_comments
+            if "/issues/comments" in url:
+                page = 2 if "page=2" in url else 1
+                return 200, (repo_comments[:100] if page == 1 else repo_comments[100:200])
+            return 200, []
+
+        service = app_mod.feedback_service.__class__(http_fn=fake_github)
+        checks_by_issue = service.list_staging_checks(sha, issue_numbers=[340, 341])
+        self.assertEqual({n: c["result"] for n, c in checks_by_issue.items()}, {"340": "fail", "341": "pass"})
+        self.assertEqual(checks_by_issue["340"]["text"], "- **fail**: button missing")
+
+        # Calling without issue_numbers paginates /issues/comments past the first 100 comments.
+        checks_repo_wide = service.list_staging_checks(sha, force_refresh=True)
+        self.assertEqual({n: c["result"] for n, c in checks_repo_wide.items()}, {"340": "fail", "341": "pass"})
+
+    def test_overview_fetches_staging_checks_for_staged_issues_past_100_repo_comments(self):
+        st_login, login_raw, _ = self._invoke("POST", "/api/analytics/login", body={"code": "CHAI-ADMIN-TEST-99"})
+        self.assertEqual(st_login, 200)
+        token = json.loads(login_raw)["token"]
+
+        live_sha = "1" * 40
+        staging_sha = "a0bbe27" + "0" * 33
+        queued_sha = "2" * 40
+        merged_stub = {
+            "pullRequests": [
+                {
+                    "number": 303, "title": "Queued PR", "branch": "fix/issue-349", "sha": queued_sha,
+                    "url": "https://github.com/o/r/pull/303", "mergedAt": "2026-12-27T08:00:00Z",
+                    "linkedIssueNumber": 349, "linkedIssueNumbers": [349],
+                },
+                {
+                    "number": 302, "title": "Staged PR", "branch": "fix/issue-340", "sha": staging_sha,
+                    "url": "https://github.com/o/r/pull/302", "mergedAt": "2026-12-27T07:00:00Z",
+                    "linkedIssueNumber": 340, "linkedIssueNumbers": [340, 341],
+                },
+                {
+                    "number": 301, "title": "Live PR", "branch": "fix/issue-330", "sha": live_sha,
+                    "url": "https://github.com/o/r/pull/301", "mergedAt": "2026-12-27T06:00:00Z",
+                    "linkedIssueNumber": 330, "linkedIssueNumbers": [330],
+                },
+            ],
+            "githubOk": True,
+            "repo": "sivaedupuganti/chilling-with-chai",
+        }
+        seen_paths = []
+
+        def fake_github(method, path, payload=None, require_token=False, timeout=7.0):
+            seen_paths.append(path)
+            if "/issues/340/comments" in path:
+                return 200, [{"body": "**Staging check** of version a0bbe27: fail", "author_association": "COLLABORATOR", "html_url": "c340"}]
+            if "/issues/341/comments" in path:
+                return 200, [{"body": "**Staging check** of version a0bbe27: pass", "author_association": "COLLABORATOR", "html_url": "c341"}]
+            if "/issues/comments" in path:
+                raise AssertionError("overview should query per-issue comments, not repo-wide /issues/comments")
+            return 200, []
+
+        app_mod.feedback_service.invalidate_cache()
+        with mock.patch.dict(os.environ, {"APP_ENV": "production"}, clear=False), mock.patch.object(
+            app_mod, "get_deploy_git_info", return_value={"gitSha": live_sha, "gitRef": "main", "revision": "r1"}
+        ), mock.patch.object(
+            app_mod, "fetch_staging_health", return_value={"status": "ok", "gitSha": staging_sha}
+        ), mock.patch.object(
+            app_mod.feedback_service, "list_open_issues", return_value={"issues": [], "total": 0, "githubConfigured": True}
+        ), mock.patch.object(
+            app_mod.feedback_service, "list_closed_issues", return_value={"issues": [], "rejectedIssues": []}
+        ), mock.patch.object(
+            app_mod.feedback_service, "list_open_pull_requests", return_value={"pullRequests": []}
+        ), mock.patch.object(
+            app_mod.feedback_service, "list_merged_pull_requests", return_value=merged_stub
+        ), mock.patch.object(
+            app_mod.feedback_service, "list_release_runs", return_value=[]
+        ), mock.patch.object(
+            app_mod.feedback_service, "_github_request", side_effect=fake_github
+        ):
+            st_ov, ov_raw, _ = self._invoke(
+                "GET", "/api/analytics/overview?days=30", headers={"Authorization": f"Bearer {token}"}
+            )
+        self.assertEqual(st_ov, 200)
+        ov = json.loads(ov_raw)
+        self.assertEqual(
+            {k: v["result"] for k, v in ov["deployment"]["stagingChecks"].items()},
+            {"340": "fail", "341": "pass"},
+        )
+        self.assertTrue(any("/issues/340/comments" in p for p in seen_paths))
+        self.assertTrue(any("/issues/341/comments" in p for p in seen_paths))
+        self.assertFalse(any("/issues/349/comments" in p for p in seen_paths))
+        self.assertFalse(any("/issues/330/comments" in p for p in seen_paths))
+
     def test_merged_work_says_what_its_release_is_waiting_for(self):
         def run(workflow, letter, status, conclusion="", minute=0):
             return {
