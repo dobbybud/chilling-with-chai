@@ -242,9 +242,13 @@ function renderView(root) {
     }
     stopStarshotLaunch();
     if (state.room.waitingForPlayers) {
+      if (typeof resetHoldTheClockLocalState === "function") resetHoldTheClockLocalState();
       root.innerHTML = renderWaitingForPlayers(state.room);
       bindShareLinkEvents(state.room);
       return;
+    }
+    if (state.room.template !== "hold-the-clock" || phase === "lobby" || phase === "finished") {
+      if (typeof resetHoldTheClockLocalState === "function") resetHoldTheClockLocalState();
     }
     if (state.room.template === "codenames") {
       if (phase === "lobby") root.innerHTML = renderCodenamesLobby(state.room);
@@ -263,7 +267,6 @@ function renderView(root) {
       return;
     }
     if (state.room.template === "hidden-artist" && phase !== "lobby" && phase !== "finished") {
-      stopHoldTheClockLoop();
       mountHiddenArtist(root, state.room);
       return;
     }
@@ -271,7 +274,6 @@ function renderView(root) {
       mountHoldTheClock(root, state.room);
       return;
     }
-    stopHoldTheClockLoop();
     if (state.room.template === "most-likely" && phase !== "lobby") root.innerHTML = renderMostLikelyPlay(state.room);
     else if (phase === "lobby") root.innerHTML = renderLobby(state.room);
     else if (phase === "writing") root.innerHTML = renderWriting(state.room);

@@ -155,6 +155,12 @@ html[data-theme="dark"] .htc-bid-live {
   gap: 8px;
 }
 
+.htc-secondary-actions .btn,
+.htc-host-host-player .btn {
+  min-height: 44px;
+  padding: 10px 16px;
+}
+
 .htc-reveal-winner {
   margin: 0;
   font-family: var(--font-display);

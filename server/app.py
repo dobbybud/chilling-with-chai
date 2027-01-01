@@ -1606,7 +1606,11 @@ def handle_action(
             ):
                 room["settings"]["roundCount"] = int(data["roundCount"])
             timer = data.get("timerSeconds")
-            timer_provided = isinstance(timer, int) and timer in (0, 15, 20, 25, 30, 45, 60, 90)
+            timer_provided = isinstance(timer, int) and not isinstance(timer, bool) and (
+                timer in hold_the_clock.TIMER_CHOICES
+                if hold_the_clock.is_hold_the_clock(room)
+                else timer in (0, 15, 20, 25, 30, 45, 60, 90)
+            )
             if timer_provided:
                 room["settings"]["timerSeconds"] = timer
             if isinstance(data.get("liveValidation"), bool):
@@ -1782,6 +1786,10 @@ def handle_action(
                 return 403, {"type": "error", "message": "Only the host can do that."}
 
         if hidden_artist.is_hidden_artist(room) and action_type in ("skip_prompt", "reveal_now", "ha_pass_artist"):
+            if client_id != room["hostId"]:
+                return 403, {"type": "error", "message": "Only the host can do that."}
+
+        if hold_the_clock.is_hold_the_clock(room) and action_type in ("skip_prompt", "reveal_now"):
             if client_id != room["hostId"]:
                 return 403, {"type": "error", "message": "Only the host can do that."}
 

@@ -238,6 +238,14 @@ class TestHoldTheClockRules(unittest.TestCase):
             st, _ = app_mod.handle_action({"type": action, "code": code, "clientId": p1})
             self.assertEqual(st, 403, action)
 
+        # update_settings validates timerSeconds against TIMER_CHOICES (30, 45, 60) for Hold the Clock.
+        for bad_timer in (0, 15, 20, 25, 90, True):
+            app_mod.handle_action({"type": "update_settings", "code": code, "clientId": host, "timerSeconds": bad_timer})
+            self.assertEqual(app_mod.rooms[code]["settings"]["timerSeconds"], 45, bad_timer)
+        app_mod.handle_action({"type": "update_settings", "code": code, "clientId": host, "timerSeconds": 60})
+        self.assertEqual(app_mod.rooms[code]["settings"]["timerSeconds"], 60)
+        app_mod.handle_action({"type": "update_settings", "code": code, "clientId": host, "timerSeconds": 45})
+
         self.assertEqual(app_mod.handle_action({"type": "start_game", "code": code, "clientId": host})[0], 200)
         st, started = app_mod.handle_action({"type": "htc_hold_start", "code": code, "clientId": p1})
         self.assertEqual(st, 200)
@@ -255,9 +263,14 @@ class TestHoldTheClockFrontendContract(unittest.TestCase):
     def test_dark_theme_reduced_motion_and_no_tv_clock_leaks(self):
         css = (PUBLIC / "hold-the-clock.css").read_text(encoding="utf-8")
         js = (PUBLIC / "hold-the-clock.js").read_text(encoding="utf-8")
+        app_js = (PUBLIC / "app.js").read_text(encoding="utf-8")
         self.assertIn('html[data-theme="dark"]', css)
         self.assertIn("prefers-reduced-motion: reduce", css)
         self.assertIn("touch-action: none", css)
+        self.assertIn(".htc-secondary-actions .btn", css)
+        self.assertIn(".htc-host-host-player .btn", css)
+        self.assertIn("min-height: 44px", css)
+        self.assertIn("resetHoldTheClockLocalState", app_js)
         self.assertIn("Hold to Bid", js)
         self.assertIn("Release to Stop", js)
         self.assertIn("End Round", js)
@@ -266,6 +279,83 @@ class TestHoldTheClockFrontendContract(unittest.TestCase):
         self.assertIn("Time bank empty — cheering from the sidelines", js)
         self.assertIn("Saving your clock this round", js)
         self.assertIn("Waiting for host…", js)
+        self.assertIn("${timerSec}s window", js)
+
+    def test_quick_tap_release_during_in_flight_start_does_not_resurrect_hold(self):
+        import shutil
+        import subprocess
+
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        harness = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const sent = [];
+let resolveStart;
+const btn = {
+  disabled: false,
+  textContent: "Hold to Bid",
+  classList: { add() {}, remove() {}, toggle() {} },
+  setAttribute() {},
+};
+const ctx = {
+  state: {
+    room: {
+      code: "CLCK", template: "hold-the-clock", phase: "writing", round: 1,
+      holdTheClock: { myState: { remainingMs: 60000, isHolding: false, currentBidMs: 0, hasBid: false, outOfTime: false } },
+    },
+  },
+  document: {
+    getElementById: (id) => (id === "btn-htc-hold" ? btn : null),
+    querySelectorAll: () => [],
+  },
+  render: () => {},
+  sendAction: (payload) => {
+    sent.push(payload.type);
+    if (payload.type === "htc_hold_start") {
+      return new Promise((r) => { resolveStart = r; });
+    }
+    return Promise.resolve({
+      ok: true,
+      resolved: false,
+      myState: { remainingMs: 59900, isHolding: false, currentBidMs: 100, hasBid: true, outOfTime: false },
+    });
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  Date, Math, Number, Boolean, String, Array, Object, Promise,
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+(async () => {
+  const startPromise = ctx.htcStartHold();
+  assert.deepEqual(sent, ["htc_hold_start"]);
+  await ctx.htcReleaseHold();
+  // End must NOT fire ahead of in-flight start.
+  assert.deepEqual(sent, ["htc_hold_start"]);
+  assert.equal(btn.disabled, true);
+  // Now start settles with isHolding: true — must NOT resurrect hold; must send htc_hold_end.
+  resolveStart({
+    ok: true,
+    myState: { remainingMs: 59950, isHolding: true, currentBidMs: 50, hasBid: true, outOfTime: false },
+  });
+  await startPromise;
+  assert.deepEqual(sent, ["htc_hold_start", "htc_hold_end"]);
+  assert.equal(vm.runInContext("htcLocalHolding", ctx), false);
+  assert.equal(vm.runInContext("htcStartInFlight", ctx), false);
+  assert.equal(vm.runInContext("htcPendingRelease", ctx), false);
+  assert.equal(ctx.state.room.holdTheClock.myState.isHolding, false);
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", harness, str(PUBLIC / "hold-the-clock.js")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":

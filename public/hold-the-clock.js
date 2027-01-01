@@ -9,6 +9,9 @@ let htcLocalStartClientMs = 0;
 let htcLocalStartBankMs = 0;
 let htcHoldInterval = null;
 let htcActivePointerId = null;
+let htcHoldSeq = 0;
+let htcStartInFlight = false;
+let htcPendingRelease = false;
 
 function formatClockMs(ms) {
   const safe = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
@@ -27,6 +30,19 @@ function stopHoldTheClockLoop() {
     clearInterval(htcHoldInterval);
     htcHoldInterval = null;
   }
+}
+
+function resetHoldTheClockLocalState() {
+  htcHoldSeq += 1;
+  htcLocalHolding = false;
+  htcActivePointerId = null;
+  htcMountKey = "";
+  if (htcStartInFlight) {
+    htcPendingRelease = true;
+  } else {
+    htcPendingRelease = false;
+  }
+  stopHoldTheClockLoop();
 }
 
 function renderHoldTheClockSettings(room) {
@@ -61,7 +77,8 @@ function holdTheClockSettingsLabel(room) {
   const s = room.settings || {};
   const rounds = Number(s.roundCount || 7);
   const bank = formatClockMs(Number(s.timeBankSeconds || 120) * 1000);
-  return `${rounds} rounds · ${bank} bank`;
+  const timerSec = Number(s.timerSeconds || 45);
+  return `${rounds} rounds · ${bank} bank · ${timerSec}s window`;
 }
 
 function htcSyncLocalReadout() {
@@ -114,7 +131,10 @@ async function htcStartHold() {
   const room = state.room;
   if (!room || room.template !== "hold-the-clock" || room.phase !== "writing") return;
   const mine = room.holdTheClock?.myState || {};
-  if (htcLocalHolding || mine.isHolding || mine.hasBid || mine.outOfTime || (mine.remainingMs ?? 0) <= 0) return;
+  if (htcStartInFlight || htcLocalHolding || mine.isHolding || mine.hasBid || mine.outOfTime || (mine.remainingMs ?? 0) <= 0) return;
+  const seq = ++htcHoldSeq;
+  htcStartInFlight = true;
+  htcPendingRelease = false;
   htcSitOutRound = "";
   htcLocalHolding = true;
   htcLocalStartBankMs = Number(mine.remainingMs) || 0;
@@ -130,10 +150,26 @@ async function htcStartHold() {
   const hint = document.getElementById("htc-hold-hint");
   if (hint) hint.textContent = htcTapMode ? "Tap again to release your bid." : "Keep holding, then release to stop your bid.";
   const res = await sendAction({ type: "htc_hold_start" });
+  htcStartInFlight = false;
+  const shouldReleaseNow = htcPendingRelease || seq !== htcHoldSeq || !htcLocalHolding;
+  htcPendingRelease = false;
   if (!res || !res.ok) {
     htcLocalHolding = false;
     stopHoldTheClockLoop();
     render();
+    return;
+  }
+  if (shouldReleaseNow) {
+    // Player released (or round changed/paused) while htc_hold_start was in flight.
+    htcLocalHolding = false;
+    stopHoldTheClockLoop();
+    const endRes = await sendAction({ type: "htc_hold_end" });
+    if (endRes && !endRes.resolved && endRes.myState) {
+      htcApplyPrivateState(endRes.myState);
+      render();
+    } else if (res.myState && (!endRes || !endRes.resolved)) {
+      render();
+    }
     return;
   }
   if (res.myState) {
@@ -143,10 +179,21 @@ async function htcStartHold() {
 }
 
 async function htcReleaseHold() {
-  if (!htcLocalHolding && !state.room?.holdTheClock?.myState?.isHolding) return;
+  if (!htcLocalHolding && !htcStartInFlight && !state.room?.holdTheClock?.myState?.isHolding) return;
   htcLocalHolding = false;
   htcActivePointerId = null;
   stopHoldTheClockLoop();
+  if (htcStartInFlight) {
+    // Defer htc_hold_end until htc_hold_start settles so end never races ahead of start.
+    htcPendingRelease = true;
+    const btn = document.getElementById("btn-htc-hold");
+    if (btn) {
+      btn.setAttribute("aria-pressed", "false");
+      btn.textContent = "Stopping bid…";
+      btn.disabled = true;
+    }
+    return;
+  }
   const res = await sendAction({ type: "htc_hold_end" });
   if (res && !res.resolved && res.myState) {
     htcApplyPrivateState(res.myState);
