@@ -121,6 +121,7 @@ function render() {
   lastScreen = screen;
   renderView(root);
   if (restore) restore();
+  syncTimerDisplay();
   if (newResult) window.scrollTo({ top: 0, behavior: "instant" });
 }
 

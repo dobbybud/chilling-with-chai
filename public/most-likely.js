@@ -65,11 +65,7 @@ function renderMostLikelyVote(room) {
   const votedCount = room.players.filter((p) => p.locked).length;
   return `
     <section class="stage-stack">
-      ${
-        room.roundEndsAt
-          ? `<div class="timer-wrap"><div class="timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div><div id="timer-num" class="timer-num">${room.settings.timerSeconds}s</div></div>`
-          : ""
-      }
+      ${renderTimerMarkup(room)}
       ${renderMostLikelyPrompt(room)}
       ${mine}
       <div class="status-strip">

@@ -591,10 +591,11 @@ function renderHiddenArtistTopRow(room, role) {
   } else if (room.phase !== "writing") {
     clueHtml = `<span class="ha-clue-word">The word was <strong>${esc(ha.result?.word || ha.secretWord || "")}</strong></span>`;
   }
-  const timerHtml =
-    room.roundEndsAt && isDraw
-      ? `<span id="timer-num" class="ha-timer-num">${room.settings.timerSeconds}s</span>`
-      : "";
+  const timerState = isDraw && typeof getTimerState === "function" ? getTimerState(room) : null;
+  const urg = timerState?.urgent ? " urgent" : "";
+  const timerHtml = timerState
+    ? `<span id="timer-num" class="ha-timer-num${urg}">${timerState.remainSec}s</span>`
+    : "";
   return `
     <div class="ha-top-row">
       <span class="ha-round-tag">R${room.round}/${total}</span>
@@ -602,8 +603,8 @@ function renderHiddenArtistTopRow(room, role) {
       ${timerHtml}
     </div>
     ${
-      room.roundEndsAt && isDraw
-        ? `<div class="timer-bar ha-timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div>`
+      timerState
+        ? `<div class="timer-bar ha-timer-bar"><div id="timer-fill" class="timer-fill${urg}" style="width:${timerState.pct}%"></div></div>`
         : ""
     }`;
 }

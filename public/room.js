@@ -560,14 +560,7 @@ function renderWriting(room) {
         <div class="blitz-hud">
           ${activeMeta ? `<span class="blitz-team tint-pill ${activeMeta.tint}"><span aria-hidden="true">${activeMeta.icon}</span> ${esc(activeMeta.label)} Team</span>` : ""}
           ${activeTeam ? `<span class="blitz-score">${activeScore} <span class="blitz-score-unit">pts</span></span>` : ""}
-          ${
-            room.roundEndsAt
-              ? `<div class="blitz-timer">
-                   <div class="timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div>
-                   <div id="timer-num" class="timer-num">${room.settings.timerSeconds}s</div>
-                 </div>`
-              : ""
-          }
+          ${renderTimerMarkup(room, "blitz-timer")}
         </div>
       `;
       if (lLog.length) {
@@ -662,11 +655,7 @@ function renderWriting(room) {
       ${
         isLightning
           ? blitzHudHtml
-          : `${room.teamScores ? renderTeamScoreBanner(room) : ""}${
-              room.roundEndsAt
-                ? `<div class="timer-wrap"><div class="timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div><div id="timer-num" class="timer-num">${room.settings.timerSeconds}s</div></div>`
-                : ""
-            }`
+          : `${room.teamScores ? renderTeamScoreBanner(room) : ""}${renderTimerMarkup(room)}`
       }
       ${promptHtml}
       ${inputHtml}
@@ -683,11 +672,7 @@ function renderVoting(room) {
   const myVoted = Boolean(me?.voted);
   return `
     <section class="stage-stack">
-      ${
-        room.roundEndsAt
-          ? `<div class="timer-wrap"><div class="timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div><div id="timer-num" class="timer-num">30s</div></div>`
-          : ""
-      }
+      ${renderTimerMarkup(room)}
       <div class="reveal-banner">
         <h2>Vote for your favorite!</h2>
         <p>${esc(room.currentPrompt?.text || "")} • ${votedCount}/${room.players.length} voted</p>
