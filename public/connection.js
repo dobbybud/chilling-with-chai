@@ -215,8 +215,21 @@ function sendHostAlive() {
     body: JSON.stringify({ type: "host_alive", code: state.roomCode, clientId: state.clientId }),
   }).catch(() => {});
 }
+// A proxy can keep the event stream open after the browser page closes.
+function reportHostPageClose() {
+  if (!state.roomCode || !state.room?.isHost) return;
+  fetch("/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "host_page_closed", code: state.roomCode, clientId: state.clientId }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
 if (typeof setInterval === "function") {
   setInterval(sendHostAlive, 15000);
+  window.addEventListener("pagehide", reportHostPageClose);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) sendHostAlive(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) sendHostAlive(); });
 }
 
