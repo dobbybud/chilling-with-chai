@@ -302,36 +302,64 @@ function launchConfetti(count = 100) {
 }
 
 // --- Timer updater ---
+function getTimerTotalSec(room) {
+  if (!room) return 45;
+  const s = room.settings || {};
+  if (room.template === "imposter" && room.phase === "voting") {
+    return Math.max(30, Number(s.votingTimerSeconds) || 45);
+  }
+  if (room.template === "prompt-vote" && room.phase === "voting") {
+    return Math.min(30, Number(s.timerSeconds) || 30);
+  }
+  return Number(s.timerSeconds) || 45;
+}
+
+function getTimerState(room, nowMs = Date.now()) {
+  if (!room || !["writing", "voting"].includes(room.phase) || !room.roundEndsAt) return null;
+  const nowServer = nowMs + (state.clockOffsetMs || 0);
+  const remainMs = Math.max(0, room.roundEndsAt - nowServer);
+  const remainSec = Math.ceil(remainMs / 1000);
+  const totalSec = getTimerTotalSec(room);
+  const totalMs = totalSec * 1000;
+  const pct = totalMs > 0 ? Math.max(0, Math.min(100, (remainMs / totalMs) * 100)) : 0;
+  return {
+    remainMs,
+    remainSec,
+    totalSec,
+    pct: Number(pct.toFixed(2)),
+    urgent: remainSec <= 10,
+  };
+}
+
+function renderTimerMarkup(room, wrapClass = "timer-wrap") {
+  const t = getTimerState(room);
+  if (!t) return "";
+  const urg = t.urgent ? " urgent" : "";
+  return `<div class="${wrapClass}"><div class="timer-bar"><div id="timer-fill" class="timer-fill${urg}" style="width:${t.pct}%"></div></div><div id="timer-num" class="timer-num${urg}">${t.remainSec}s</div></div>`;
+}
+
+function syncTimerDisplay() {
+  const t = getTimerState(state.room);
+  if (!t) return;
+  const fill = document.getElementById("timer-fill");
+  const num = document.getElementById("timer-num");
+  if (fill) {
+    fill.style.width = `${t.pct}%`;
+    fill.classList.toggle("urgent", t.urgent);
+  }
+  if (num) {
+    num.textContent = `${t.remainSec}s`;
+    num.classList.toggle("urgent", t.urgent);
+  }
+  if (t.remainSec <= 5 && t.remainSec > 0 && state.lastTickSec !== t.remainSec) {
+    state.lastTickSec = t.remainSec;
+    if (state.room.isHost || state.role === "display") window.soundFX.tick();
+  }
+}
+
 function startTimerLoop() {
   if (state.timerInterval) clearInterval(state.timerInterval);
-  state.timerInterval = setInterval(() => {
-    if (!state.room || !["writing", "voting"].includes(state.room.phase) || !state.room.roundEndsAt) return;
-    const nowServer = Date.now() + state.clockOffsetMs;
-    const remainMs = Math.max(0, state.room.roundEndsAt - nowServer);
-    const remainSec = Math.ceil(remainMs / 1000);
-    const totalSec =
-      state.room.template === "imposter" && state.room.phase === "voting"
-        ? state.room.settings.votingTimerSeconds || 45
-        : state.room.settings.timerSeconds || 45;
-    const totalMs = totalSec * 1000;
-    const pct = Math.max(0, Math.min(100, (remainMs / totalMs) * 100));
-
-    const fill = document.getElementById("timer-fill");
-    const num = document.getElementById("timer-num");
-    const urgent = remainSec <= 10;
-    if (fill) {
-      fill.style.width = `${pct}%`;
-      fill.classList.toggle("urgent", urgent);
-    }
-    if (num) {
-      num.textContent = `${remainSec}s`;
-      num.classList.toggle("urgent", urgent);
-    }
-    if (remainSec <= 5 && remainSec > 0 && state.lastTickSec !== remainSec) {
-      state.lastTickSec = remainSec;
-      if (state.room.isHost || state.role === "display") window.soundFX.tick();
-    }
-  }, 200);
+  state.timerInterval = setInterval(syncTimerDisplay, 200);
 }
 
 // --- Topbar ---

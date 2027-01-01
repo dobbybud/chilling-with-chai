@@ -199,11 +199,7 @@ function renderMindDialWriting(room) {
     body = `${renderMindDialClue(room)}${role === "dialer" && !waiting ? renderMindDialDialer(room) : renderMindDialSvg(room)}`;
   }
   return `
-    ${
-      room.roundEndsAt
-        ? `<div class="timer-wrap"><div class="timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div><div id="timer-num" class="timer-num">${room.settings.timerSeconds}s</div></div>`
-        : ""
-    }
+    ${renderTimerMarkup(room)}
     ${renderMindDialTurn(room)}
     ${body}`;
 }
