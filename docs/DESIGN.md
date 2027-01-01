@@ -77,6 +77,7 @@ flowchart LR
 
 - **Shared:** `core.js` (state, session, API calls, topbar), `connection.js` (SSE and reconnecting), `growth.js`, `dialogs.js` (rules, leave, switch game), `app.js` (URLs, which screen to show, page-wide events), `styles.css` (light and dark theme tokens with `html[data-theme="dark"]`, layout, shared screens) and `phone.css` (loaded last).
 - **Hub and rooms:** `hub.js`, `hub.css` and `join.css` (Arcade Hub, join links, invites), `room.js` (screens most games share), `winner.js`.
+- **Home-page news:** `news.js` supplies one dated link that the hub hides after 14 days. The New Year’s Eve link opens the holiday guide in `server/seo_pages.py`, where Hidden Artist is the first game and the guide points hosts to the Holiday theme in Quick Bluff and Trivia Showdown.
 - **Games:** `codenames.*`, `imposter.*`, `mind-dial.*`, `most-likely.*`, `trivia.*` (also Flag Quest and Melody Maestro), `starshot-view.js` with `starshot.css`, and `bubble-view.js` with `bubble-hop.css`.
 - **Other modules:** `public/starshot.js` (launch animation), `public/daily.js` (the `/daily` page, served by `server/daily.py`), `public/bubble-hop.js` (unpublished on Staging), `public/audio.js` (Web Audio SFX), `public/qr.js` (offline QR generator), `public/feedback.js` (Help Me Improve drawer), `public/admin.js` (Production owner dashboard).
 
@@ -96,7 +97,7 @@ All multiplayer state updates pass through `serialize_room_for_client(room, view
 | `mind-dial` | `mind-dial` | Only the clue giver receives `secretTarget`, and only while the round runs; a player's dial goes to nobody else until the reveal. The timer starts with the clue. Host-only (`403`) reveal and change of clue giver; the clue giver may also swap the card before the clue. Rules in `server/mind_dial.py`. |
 | `codenames` | `english-codenames`, `telugu-codenames` | 25 unique cards (`9/8/7/1`), `0/25` overlap on `next_round`; Operatives & TV Displays get `viewerCanSeeKey: false`, `hints: []`, `hintsLeft: 0`, and `role: "hidden"` for unrevealed cards; hints (max 2/game) never target the unrevealed assassin. |
 
-Quick Bluff shows the highest-voted answers first after each round, including the last round on the game winner screen. Tied answers appear together in a list that scrolls for large ties, keeping the host’s next action in reach. Players can expand the remaining answers to see each writer and vote total.
+Quick Bluff shows the highest-voted answers first after each round, including the last round on the game winner screen. On phones, the winners list uses the available height to show more of a tie. Large ties scroll within the list, keeping the host’s next action in reach. Players can expand the remaining answers to see each writer and vote total.
 
 ### Room Lifecycle & Zero-Downtime Handoff
 
