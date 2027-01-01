@@ -1,6 +1,7 @@
 // Most Likely To: secretly pick a player, see the totals, collect titles.
 
 let mostLikelyChangingVote = false;
+let mostLikelyShownVote = "";
 let mostLikelyCardKey = "";
 
 function renderMostLikelyRounds(room) {
@@ -32,20 +33,27 @@ function renderMostLikelyPrompt(room) {
 
 function renderMostLikelyVote(room) {
   const me = getMe();
-  const cardKey = `${room.code}:${room.round}:${room.currentPrompt?.id}`;
+  const cardKey = `${room.code}:${room.round}:${room.currentPrompt?.id}:${me?.id}`;
   if (cardKey !== mostLikelyCardKey) {
     mostLikelyCardKey = cardKey;
     mostLikelyChangingVote = false;
+    mostLikelyShownVote = "";
   }
-  const voted = Boolean(me && room.mostLikely?.myVote);
+  const vote = me && room.mostLikely?.myVote;
+  const pick = vote && !room.isHost && room.players.find((player) => player.id === vote);
+  if (!pick || mostLikelyShownVote !== vote) mostLikelyShownVote = "";
+  const showingPick = Boolean(mostLikelyShownVote);
   let mine = "";
-  if (voted && !mostLikelyChangingVote) {
-    // The pick itself stays off the screen: a neighbor, or the whole room on a TV, could read it.
+  if (vote && !mostLikelyChangingVote) {
     mine = `
       <div class="locked-card">
         <div class="pill pill-round" role="status">Vote saved ✓</div>
-        <p class="ml-note">Your pick stays secret. Waiting for everyone else…</p>
-        <button id="btn-ml-change" class="btn btn-ghost btn-sm">Change my vote</button>
+        <p class="ml-note">Waiting for everyone else…</p>
+        <div class="ml-vote-actions">
+          ${pick ? `<button id="btn-ml-show-pick" class="btn btn-ghost" aria-expanded="${showingPick}" aria-controls="ml-private-pick">${showingPick ? "Hide my pick" : "Show my pick"}</button>` : ""}
+          <button id="btn-ml-change" class="btn btn-ghost${pick ? "" : " btn-sm"}">Change my vote</button>
+        </div>
+        ${pick ? `<p id="ml-private-pick" class="ml-note" aria-live="polite"${showingPick ? "" : " hidden"}>${showingPick ? `You picked: <strong>${esc(pick.name)}</strong>` : ""}</p>` : ""}
       </div>`;
   } else if (me) {
     mine = `
@@ -188,6 +196,7 @@ function renderMostLikelyTitles(room) {
 
 function renderMostLikelyPlay(room) {
   if (room.phase === "writing") return renderMostLikelyVote(room);
+  mostLikelyShownVote = "";
   if (room.phase === "finished") return renderFinished(room);
   return renderMostLikelyResult(room);
 }
@@ -200,8 +209,13 @@ function bindMostLikelyEvents(room) {
       sendAction({ type: "submit_answer", answer: btn.dataset.mlPick });
     });
   });
+  document.getElementById("btn-ml-show-pick")?.addEventListener("click", () => {
+    mostLikelyShownVote = mostLikelyShownVote ? "" : room.mostLikely.myVote;
+    render();
+  });
   document.getElementById("btn-ml-change")?.addEventListener("click", () => {
     mostLikelyChangingVote = true;
+    mostLikelyShownVote = "";
     render();
   });
 }
