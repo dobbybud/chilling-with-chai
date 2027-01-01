@@ -78,9 +78,11 @@ function renderCubeReveal(room, puzzle, stack, me) {
 function mountCubeCount(root, room) {
   const me = getMe();
   const writing = room.phase === "writing";
-  const key = [room.code, room.round, room.phase, Boolean(me), Boolean(me?.locked), room.isHost].join(":");
+  const puzzle = room.currentPrompt;
+  const key = JSON.stringify([
+    room.code, room.round, room.phase, Boolean(me), Boolean(me?.locked), room.isHost, puzzle.faces,
+  ]);
   if (!writing || cubeCountViewKey !== key || !document.getElementById("cube-stage")) {
-    const puzzle = room.currentPrompt;
     const stack = renderCubeStack(puzzle.faces);
     cubeCountViewKey = key;
     root.innerHTML = `<section id="cube-stage" class="panel-card cube-stage ${me && writing ? "cube-player" : "cube-display"}">

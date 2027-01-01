@@ -2,7 +2,7 @@ import json
 import random
 import unittest
 
-from server import cube_count, game_logic
+from server import app, cube_count, game_logic
 from server.store import _default_games
 
 
@@ -52,6 +52,39 @@ class CubeCountTests(unittest.TestCase):
                          {"later": 3, "earlier": 4, "near": 1, "miss": 0, "absent": 0})
         self.assertTrue(players["earlier"]["lastSpeedBonus"])
         self.assertFalse(game_logic.finalize_round_scores(room))
+
+    def test_room_host_guards_reset_and_leave(self):
+        host = "qa-cube-host"
+        player = "qa-cube-player"
+        status, created = app.handle_action({
+            "type": "create_room", "gameId": "cube-count", "clientId": host,
+            "joinAsPlayer": True, "name": "Host", "testRoom": True,
+        })
+        self.assertEqual(status, 200)
+        code = created["code"]
+
+        def act(action, client, **extra):
+            return app.handle_action({"type": action, "code": code, "clientId": client, **extra})
+
+        self.addCleanup(act, "leave_room", host)
+        self.addCleanup(act, "leave_room", player)
+        self.assertEqual(act("join_room", player, name="Player")[0], 200)
+        self.assertEqual(act("start_game", player)[0], 403)
+        self.assertEqual(act("start_game", host)[0], 200)
+        self.assertEqual(act("reveal_now", player)[0], 403)
+        self.assertEqual(act("reset_game", player)[0], 403)
+        self.assertEqual(act("submit_answer", player, answer=12, round=1)[0], 200)
+        self.assertEqual(act("reset_game", host)[0], 200)
+        _, response = act("rejoin", host)
+        room = response["room"]
+        self.assertEqual((room["phase"], room["round"], room["currentPrompt"]), ("lobby", 0, None))
+        self.assertTrue(all(not p["locked"] and p["score"] == 0 for p in room["players"]))
+
+        self.assertEqual(act("leave_room", player), (200, {"type": "left"}))
+        self.assertEqual(act("rejoin", player)[1]["type"], "session_expired")
+        self.assertEqual([p["id"] for p in act("rejoin", host)[1]["room"]["players"]], [host])
+        self.assertEqual(act("leave_room", host), (200, {"type": "left"}))
+        self.assertNotIn(code, app.rooms)
 
     def test_rejects_out_of_range_and_non_integer_guesses(self):
         for value in (0, 126, -1, True, None, 1.0, "１２", "", "+1", "1e2", "1234"):
