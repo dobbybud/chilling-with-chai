@@ -743,7 +743,7 @@ def build_growth_report() -> Dict:
     }
 
 
-def push_message(q: "queue.Queue", message: Dict) -> None:
+def push_message(q: "queue.Queue", message: Optional[Dict]) -> None:
     """Queue a message for one browser. When its queue is full, drop the oldest message, never the newest.
 
     Every state message holds the whole room, so a browser that fell behind only needs the last one.
@@ -1158,40 +1158,60 @@ def ensure_room_host(room: Dict, leaving: str = "") -> None:
         name = _host_name(room)
         room["hostId"] = players[0] if players else next(iter(connected_ids))
         if not leaving:
+            host_page_closed.pop(room["code"], None)
             note_host_change(room, prev_host, name, "disconnected")
 
 
 # room code -> (the host who was last heard from, when). Not saved with the room.
 host_seen: Dict[str, Tuple[str, float]] = {}
+host_page_closed: Dict[str, Tuple[str, float]] = {}
+# A reload or quick return can reconnect before the room is handed on.
+HOST_PAGE_CLOSE_GRACE_SECONDS = 5
 
 
 def hear_from_host(room: Dict, client_id: str) -> None:
     player = next((p for p in room["players"] if p["id"] == client_id), None)
     if client_id == room.get("hostId"):
         host_seen[room["code"]] = (client_id, time.monotonic())
+        host_page_closed.pop(room["code"], None)
     if player and not player.get("connected", True) and not player.get("left"):
         player["connected"] = True
         broadcast_room(room)
 
 
 def drop_silent_host(room: Dict) -> None:
-    """Hand the room on when the host's page has not been heard from, though its stream is open.
+    """Hand the room on when the host's page closes or goes quiet but its stream stays open.
 
-    A phone that loses its signal keeps its stream open for many minutes. The wait has to ride out
-    a short drop or a glance at another app. Admin can change it.
+    A close notification can use a short grace period. Without it, honor the Admin inactivity
+    setting so a brief loss of signal or a glance at another app does not transfer the room.
     """
-    seen = host_seen.get(room["code"])
+    code = room["code"]
     host = room.get("hostId")
-    if not seen or seen[0] != host:
-        return
-    silent = time.monotonic() - seen[1]
-    if silent < store.host_silent_seconds():
-        return
+    closed_page = host_page_closed.get(code)
+    now = time.monotonic()
+    if closed_page and closed_page[0] == host:
+        if now < closed_page[1]:
+            return
+        reason, seconds = "disconnected", 0
+    else:
+        host_page_closed.pop(code, None)
+        seen = host_seen.get(code)
+        if not seen or seen[0] != host or now - seen[1] < store.host_silent_seconds():
+            return
+        reason, seconds = "silent", int(now - seen[1])
     name = _host_name(room)
     ensure_room_host(room, leaving=host)
     if room["hostId"] == host:
         return
-    note_host_change(room, host, name, "silent", int(silent))
+    host_page_closed.pop(code, None)
+    if reason == "disconnected":
+        # Retire the closed page's streams so another handoff cannot pick that host again.
+        live_streams = subscribers.get(code, [])
+        subscribers[code] = [(client, q) for client, q in live_streams if client != host]
+        for client, q in live_streams:
+            if client == host:
+                push_message(q, None)
+    note_host_change(room, host, name, reason, seconds)
     player = next((p for p in room["players"] if p["id"] == host), None)
     if player:
         player["connected"] = False
@@ -1300,6 +1320,8 @@ def cleanup_idle_rooms(now_ms: Optional[int] = None) -> int:
                     _maybe_record_room_dropoff(room)
                     rooms.pop(code, None)
                     subscribers.pop(code, None)
+                    host_seen.pop(code, None)
+                    host_page_closed.pop(code, None)
                     room_snapshots.mark_deleted(code)
                     evicted_codes.append(code)
                     evicted += 1
@@ -1386,6 +1408,18 @@ def handle_action(
             room = rooms.get(code)
             if room and _is_room_member(room, client_id):
                 hear_from_host(room, client_id)
+            return 200, {"type": "ok"}
+
+        if action_type == "host_page_closed":
+            room = rooms.get(code)
+            if room and room.get("hostId") == client_id:
+                closed_page = host_page_closed.get(code)
+                if not closed_page or closed_page[0] != client_id:
+                    host_page_closed[code] = (client_id, time.monotonic() + HOST_PAGE_CLOSE_GRACE_SECONDS)
+                    # Another tab can share the host's ID. Ask its page to answer before handing off.
+                    for subscriber, stream in subscribers.get(code, []):
+                        if subscriber == client_id:
+                            push_message(stream, {"type": "host_presence_check"})
             return 200, {"type": "ok"}
 
         if action_type == "create_room":
@@ -1505,6 +1539,8 @@ def handle_action(
         if action_type == "rejoin":
             if not _is_room_member(room, client_id):
                 return 200, {"type": "session_expired", "reason": "not_in_room"}
+            if client_id == room.get("hostId"):
+                host_page_closed.pop(code, None)
             player = next((p for p in room["players"] if p["id"] == client_id), None)
             if player:
                 player["connected"] = True
@@ -1540,6 +1576,8 @@ def handle_action(
                     room_snapshots.note_closed(room, int(time.time() * 1000) - ADMIN_RECENT_ROOMS_MS)
                 rooms.pop(room_code, None)
                 subscribers.pop(room_code, None)
+                host_seen.pop(room_code, None)
+                host_page_closed.pop(room_code, None)
                 room_snapshots.delete_room(room_code)
             else:
                 broadcast_room(room)
@@ -3007,6 +3045,8 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 while True:
                     try:
                         msg = q.get(timeout=SSE_PING_SECONDS)
+                        if msg is None:
+                            break
                         self.wfile.write(f"data: {json.dumps(msg)}\n\n".encode("utf-8"))
                         self.wfile.flush()
                         if msg.get("type") == "reconnect":

@@ -21,6 +21,8 @@ class HostHandoverTests(unittest.TestCase):
         self.code = created["code"]
         self.addCleanup(app_mod.rooms.pop, self.code, None)
         self.addCleanup(app_mod.subscribers.pop, self.code, None)
+        self.addCleanup(app_mod.host_seen.pop, self.code, None)
+        self.addCleanup(app_mod.host_page_closed.pop, self.code, None)
         for client, name in ((ASHA, "Asha"), (BEN, "Ben")):
             self._act("join_room", client, name=name)
         app_mod.subscribers[self.code] = [(c, queue.Queue()) for c in (HOST, ASHA, BEN)]
@@ -49,7 +51,6 @@ class HostHandoverTests(unittest.TestCase):
         self.assertEqual(self.room["hostId"], HOST)
 
     def test_a_silent_host_is_replaced_though_the_stream_is_open(self):
-        self.addCleanup(app_mod.host_seen.pop, self.code, None)
         with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
             self._act("host_alive", HOST)
         with mock.patch.object(app_mod.time, "monotonic", return_value=1059.0):
@@ -63,8 +64,75 @@ class HostHandoverTests(unittest.TestCase):
         # The screen that hosted can still come back.
         self.assertEqual(self._act("rejoin", HOST)[1]["type"], "state")
 
+    def test_the_host_page_closes_while_its_stream_is_still_open(self):
+        self._act("join_as_player", HOST, name="Hema")
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
+            self._act("host_alive", HOST)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1010.0):
+            self._act("host_page_closed", HOST)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1014.9):
+            self._act("host_page_closed", HOST)  # a duplicate does not extend the grace period
+            app_mod.drop_silent_host(self.room)
+        self.assertEqual(self.room["hostId"], HOST)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1015.0):
+            app_mod.drop_silent_host(self.room)
+        self.assertEqual(self.room["hostId"], ASHA)
+        self.assertEqual(self._change(BEN), {"name": "Hema", "reason": "disconnected", "seconds": 0, "wasYou": False})
+        former = next(p for p in self.room["players"] if p["id"] == HOST)
+        self.assertFalse(former["connected"])
+        self.assertNotIn(HOST, [client for client, _ in app_mod.subscribers[self.code]])
+        self._act("leave_room", ASHA)
+        self.assertEqual(self.room["hostId"], BEN)
+
+    def test_a_quick_reload_or_return_keeps_the_host(self):
+        for action in ("rejoin", "host_alive"):
+            with self.subTest(action=action):
+                with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
+                    self._act("host_alive", HOST)
+                    self._act("host_page_closed", HOST)
+                with mock.patch.object(app_mod.time, "monotonic", return_value=1002.0):
+                    self._act(action, HOST)
+                with mock.patch.object(app_mod.time, "monotonic", return_value=1010.0):
+                    app_mod.drop_silent_host(self.room)
+                self.assertEqual(self.room["hostId"], HOST)
+                self.assertIsNone(self._change(BEN))
+
+    def test_another_open_host_tab_answers_the_presence_check(self):
+        streams = app_mod.subscribers[self.code]
+        other_tab = queue.Queue()
+        streams.append((HOST, other_tab))
+        closing_tab = streams[0][1]
+        guest_tab = streams[1][1]
+
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
+            self._act("host_page_closed", HOST)
+        self.assertEqual(closing_tab.get_nowait(), {"type": "host_presence_check"})
+        self.assertEqual(other_tab.get_nowait(), {"type": "host_presence_check"})
+        self.assertTrue(guest_tab.empty())
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1001.0):
+            self._act("host_alive", HOST)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1006.0):
+            app_mod.drop_silent_host(self.room)
+        self.assertEqual(self.room["hostId"], HOST)
+        self.assertIsNone(self._change(BEN))
+
+        # A retained stream from the first tab cannot answer when the last tab closes.
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1007.0):
+            self._act("host_page_closed", HOST)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1013.0):
+            app_mod.drop_silent_host(self.room)
+        self.assertEqual(self.room["hostId"], ASHA)
+        self.assertEqual(self._change(BEN)["reason"], "disconnected")
+
+    def test_a_guest_cannot_report_that_the_host_page_closed(self):
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
+            self._act("host_alive", HOST)
+            self._act("host_page_closed", ASHA)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1010.0):
+            app_mod.drop_silent_host(self.room)
+        self.assertEqual(self.room["hostId"], HOST)
+
     def test_admin_sets_how_long_a_host_may_be_silent(self):
-        self.addCleanup(app_mod.host_seen.pop, self.code, None)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "arcade.json"
             saved = ArcadeStore(path)
@@ -83,7 +151,6 @@ class HostHandoverTests(unittest.TestCase):
                 self.assertNotEqual(self.room["hostId"], HOST)
 
     def test_a_former_host_who_is_heard_again_is_connected(self):
-        self.addCleanup(app_mod.host_seen.pop, self.code, None)
         self._act("join_as_player", HOST, name="Hema")
         with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
             self._act("host_alive", HOST)
