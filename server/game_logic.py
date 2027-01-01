@@ -577,7 +577,7 @@ def remove_player(room: Dict, player_id: str) -> None:
             enter_reveal(room)
     if hold_the_clock.is_hold_the_clock(room):
         hold_the_clock.forget_player(room, player_id)
-        if room["phase"] == Phases.WRITING and hold_the_clock.should_auto_resolve(room):
+        if room["phase"] == Phases.WRITING and not _short_of_players(room) and hold_the_clock.should_auto_resolve(room):
             enter_reveal(room)
     room["updatedAt"] = _now_ms()
 

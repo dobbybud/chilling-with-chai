@@ -21,6 +21,7 @@ from server.game_logic import (
     submit_answer,
     switch_room_game,
     unlock_answer,
+    update_waiting,
 )
 from server.room_persistence import RoomSnapshotStore
 from tests.frontend import PUBLIC
@@ -189,6 +190,29 @@ class TestHoldTheClockRules(unittest.TestCase):
         room["waitingForPlayers"] = True
         self.assertFalse(hold_the_clock.should_auto_resolve(room, now_ms=t0 + 5500))
         room.pop("waitingForPlayers", None)
+
+    def test_remove_player_below_min_players_does_not_score_before_update_waiting(self):
+        room = new_room(players=3, rounds=3, bank_seconds=60)
+        t0 = int(time.time() * 1000) - 6000
+        hold_the_clock.begin_round(room, now_ms=t0)
+        hold_the_clock.start_hold(room, "p0", now_ms=t0 + 500)
+        hold_the_clock.end_hold(room, "p0", now_ms=t0 + 2000)
+        hold_the_clock.start_hold(room, "p1", now_ms=t0 + 1000)
+
+        # Removing the last active holder drops below minPlayers (3): must NOT score before update_waiting.
+        remove_player(room, "p1")
+        self.assertEqual(room["phase"], Phases.WRITING)
+        self.assertEqual(room["holdTheClock"]["roundHistory"], [])
+        self.assertEqual(next(p for p in room["players"] if p["id"] == "p0")["score"], 0)
+
+        update_waiting(room)
+        self.assertTrue(room["waitingForPlayers"])
+        add_or_reconnect_player(room, "p3", "Newcomer")
+        update_waiting(room)
+        self.assertNotIn("waitingForPlayers", room)
+        self.assertEqual((room["phase"], room["round"]), (Phases.WRITING, 1))
+        self.assertEqual(room["holdTheClock"]["roundHistory"], [])
+        self.assertEqual({p["id"]: p["score"] for p in room["players"]}, {"p0": 0, "p2": 0, "p3": 0})
 
     def test_standard_guards_reset_switch_leave_snapshot_and_40_players(self):
         room = new_room(players=40, rounds=2, bank_seconds=60)
