@@ -395,9 +395,10 @@ class TestDeployScripts(unittest.TestCase):
                   '  *"--update-tags"*) exit "${MARK_CODE:-0}" ;;\n'
                   'esac\n')
         self.stub("docker", 'echo "docker $*" >> "$LOG"\n')
-        # The live site serves BEFORE until players are moved.
+        # The live site serves BEFORE until players are moved. A move is seen by --to-revisions, not
+        # by "=100": the log also holds the commit id, which may start with 100.
         self.stub("curl", f'sha="${{SERVED:-{self.sha}}}"\n'
-                  '[[ "$*" == *chillinwithchai.fun* ]] && ! grep -q "=100" "$LOG" && sha="${BEFORE:-older}"\n'
+                  '[[ "$*" == *chillinwithchai.fun* ]] && ! grep -q -- "--to-revisions" "$LOG" && sha="${BEFORE:-older}"\n'
                   'echo \'{"status": "ok", "gitSha": "\'"$sha"\'"}\'\n')
         self.stub("sleep", "exit 0\n")
         (self.bin / "python3").symlink_to(sys.executable)
@@ -477,13 +478,13 @@ class TestDeployScripts(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("ADMIN_EMAIL is not set", out)
         self.assertNotIn("run deploy", log)
-        self.assertNotIn("=100", log)
+        self.assertNotIn("--to-revisions", log)
 
     def test_a_failure_before_the_switch_never_moves_players(self):
         for env in ({"FAIL_ON": "green.test"}, {"SERVED": "another"}):
             code, log, _ = self.script("deploy_blue_green.sh", **env)
             self.assertNotIn(code, (0, 20, 21))
-            self.assertNotIn("=100", log)
+            self.assertNotIn("--to-revisions", log)
 
     def test_any_failure_after_the_switch_goes_back(self):
         for env, expected in (
@@ -509,7 +510,7 @@ class TestDeployScripts(unittest.TestCase):
                 code, log, out = self.script("deploy_blue_green.sh", "--rollback", **env)
                 self.assertEqual(code, 1)
                 self.assertIn(reason, out)
-                self.assertNotIn("=100", log)
+                self.assertNotIn("--to-revisions", log)
 
 
 class TestRequestApproval(unittest.TestCase):
