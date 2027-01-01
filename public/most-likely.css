@@ -15,6 +15,17 @@
   color: var(--ink-soft);
 }
 
+.ml-vote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ml-vote-actions .btn {
+  padding-inline: 12px;
+}
+
 .ml-pick-grid {
   width: 100%;
   max-width: 900px;

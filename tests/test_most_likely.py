@@ -2,6 +2,8 @@
 
 import copy
 import json
+import shutil
+import subprocess
 import unittest
 
 from server import most_likely, store as store_mod
@@ -24,6 +26,7 @@ from server.game_logic import (
 )
 from server.most_likely_bank import MOST_LIKELY_PACKS, MOST_LIKELY_PROMPTS
 from server.room_persistence import RoomSnapshotStore
+from tests.frontend import PUBLIC
 
 GAMES = {g["id"]: g["live"] for g in store_mod._default_games()}
 
@@ -131,6 +134,60 @@ class TestMostLikely(unittest.TestCase):
         self._vote(room, {f"p{i}": f"p{i % 3}" for i in range(40)})
         self.assertEqual(sum(t["votes"] for t in room["mostLikely"]["result"]["totals"]), 40)
         self.assertEqual(sum(self._scores(room)), 14)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_saved_pick_is_opt_in_and_player_only(self):
+        room = self._room()
+        self.assertTrue(submit_answer(room, "p0", "p2"))
+        self.assertTrue(submit_answer(room, "p1", "p2"))
+        views = {viewer: serialize_room_for_client(room, viewer) for viewer in ("p0", "p1", "tv")}
+        harness = r"""
+const assert = require("node:assert/strict");
+const views = JSON.parse(process.argv[1]);
+let clientId = "p1";
+let room = views[clientId];
+let toggle;
+const getMe = () => room.players.find((player) => player.id === clientId);
+const esc = (value) => String(value);
+const initials = (name) => name[0];
+const renderTimerMarkup = () => "";
+const render = () => {};
+const document = {
+  querySelectorAll: () => [],
+  getElementById: (id) => id === "btn-ml-show-pick"
+    ? { addEventListener: (_, handler) => { toggle = handler; } }
+    : null,
+};
+"""
+        checks = r"""
+assert.match(renderMostLikelyPlay(room), /Show my pick/);
+assert.doesNotMatch(renderMostLikelyPlay(room), /You picked:/);
+bindMostLikelyEvents(room);
+toggle();
+assert.match(renderMostLikelyPlay(room), /You picked: <strong>Player 02<\/strong>/);
+assert.match(renderMostLikelyPlay(room), /Hide my pick/);
+
+room.mostLikely.myVote = "p0";
+assert.doesNotMatch(renderMostLikelyPlay(room), /You picked:/);
+toggle();
+assert.match(renderMostLikelyPlay(room), /You picked: <strong>Player 00<\/strong>/);
+room.currentPrompt.id = "new-prompt";
+assert.doesNotMatch(renderMostLikelyPlay(room), /You picked:/);
+
+for (const viewer of ["p0", "tv"]) {
+  clientId = viewer;
+  room = views[viewer];
+  assert.doesNotMatch(renderMostLikelyPlay(room), /btn-ml-show-pick|You picked:/);
+}
+"""
+        source = (PUBLIC / "most-likely.js").read_text(encoding="utf-8")
+        run = subprocess.run(
+            ["node", "-e", harness + source + checks, json.dumps(views)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_new_name_shows_in_the_result(self):
         room = self._room(3)
