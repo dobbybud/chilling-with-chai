@@ -544,6 +544,7 @@ def _drop_left_players(room: Dict) -> None:
 
 
 def remove_player(room: Dict, player_id: str) -> None:
+    _remember_spymasters(room)  # before they go, so that leaving and joining again changes nothing
     room["players"] = [p for p in room["players"] if p["id"] != player_id]
     for g in room["groups"]:
         g["playerIds"] = [pid for pid in g["playerIds"] if pid != player_id]
@@ -2241,6 +2242,7 @@ def trivia_randomize_teams(room: Dict) -> bool:
     teams = get_trivia_teams(room)
     if not teams or not room["players"] or _mind_dial_teams_are_fixed(room):
         return False
+    _remember_spymasters(room)
     shuffled = list(room["players"])
     random.shuffle(shuffled)
     for i, p in enumerate(shuffled):
@@ -2365,6 +2367,20 @@ def codenames_validate_start(room: Dict) -> Tuple[bool, str]:
     return True, ""
 
 
+def _remember_spymasters(room: Dict) -> None:
+    """Before roles change in a game: whoever has seen the key may not guess in that game."""
+    cn = room.get("codenames")
+    if not cn or room.get("isPreview") or room.get("phase") in (Phases.LOBBY, Phases.FINISHED):
+        return
+    seen = set(cn.get("sawKey") or [])
+    seen.update(p["id"] for p in room["players"] if p.get("cnRole") == "spymaster")
+    cn["sawKey"] = sorted(seen)
+
+
+def _saw_key(room: Dict, player_id: str) -> bool:
+    return player_id in ((room.get("codenames") or {}).get("sawKey") or [])
+
+
 def codenames_assign_role(room: Dict, player_id: str, team: str, cn_role: str) -> bool:
     if room.get("template") != "codenames":
         return False
@@ -2377,6 +2393,7 @@ def codenames_assign_role(room: Dict, player_id: str, team: str, cn_role: str) -
         return False
     if clean_role not in ("operative", "spymaster"):
         clean_role = "operative"
+    _remember_spymasters(room)
     # Keep at most one active spymaster per team (in non-preview mode)
     if clean_role == "spymaster" and not room.get("isPreview"):
         for other in room["players"]:
@@ -2391,6 +2408,7 @@ def codenames_assign_role(room: Dict, player_id: str, team: str, cn_role: str) -
 def codenames_randomize_teams(room: Dict) -> bool:
     if room.get("template") != "codenames" or not room["players"]:
         return False
+    _remember_spymasters(room)
     shuffled = list(room["players"])
     random.shuffle(shuffled)
     for i, p in enumerate(shuffled):
@@ -2504,7 +2522,7 @@ def codenames_guess_card(room: Dict, player_id: str, card_index: int) -> Optiona
         (player and player.get("team") == cn["turn"] and player.get("cnRole") == "operative")
         or (is_host and (not player or player.get("cnRole") != "spymaster" or room.get("isPreview")))
     )
-    if not is_allowed:
+    if not is_allowed or _saw_key(room, player_id):
         return None
 
     team = cn["turn"]
