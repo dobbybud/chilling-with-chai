@@ -177,14 +177,7 @@ function renderImposterPlay(room) {
           <div class="imp-meta-pill">${imp.imposterCount === 2 ? "2 Imposters" : "1 Imposter"} hidden</div>
         </div>
 
-        ${
-          room.roundEndsAt
-            ? `<div class="timer-wrap">
-                 <div class="timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div>
-                 <div id="timer-num" class="timer-num">${room.settings.timerSeconds}s</div>
-               </div>`
-            : ""
-        }
+        ${renderTimerMarkup(room)}
 
         ${
           showPrivateCard
@@ -286,14 +279,7 @@ function renderImposterPlay(room) {
     const votingPlayers = room.players.filter((p) => !waitingSet.has(p.id));
     return `
       <section class="imp-stage">
-        ${
-          room.roundEndsAt
-            ? `<div class="timer-wrap">
-                 <div class="timer-bar"><div id="timer-fill" class="timer-fill" style="width:100%"></div></div>
-                 <div id="timer-num" class="timer-num">${votingTimerSec}s</div>
-               </div>`
-            : ""
-        }
+        ${renderTimerMarkup(room)}
         <div class="panel-card imp-vote-card">
           <div class="imp-vote-head">
             <div>

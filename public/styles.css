@@ -1684,6 +1684,12 @@ html[data-theme="dark"] .tint-indigo {
   transition: width 0.25s linear;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .timer-fill {
+    transition: none;
+  }
+}
+
 .timer-fill.urgent {
   background: linear-gradient(90deg, var(--coral), #f97316);
 }
