@@ -2,6 +2,7 @@
 
 let htcMountKey = "";
 let htcRoundKey = "";
+let htcRoundStartedAt = null;
 let htcTapMode = false;
 let htcSitOutRound = "";
 let htcLocalHolding = false;
@@ -9,6 +10,7 @@ let htcLocalStartClientMs = 0;
 let htcLocalStartBankMs = 0;
 let htcHoldInterval = null;
 let htcActivePointerId = null;
+let htcHeldKey = "";
 let htcHoldSeq = 0;
 let htcStartInFlight = false;
 let htcPendingRelease = false;
@@ -36,6 +38,8 @@ function resetHoldTheClockLocalState() {
   htcHoldSeq += 1;
   htcLocalHolding = false;
   htcActivePointerId = null;
+  htcHeldKey = "";
+  htcRoundStartedAt = null;
   htcMountKey = "";
   if (htcStartInFlight) {
     htcPendingRelease = true;
@@ -43,6 +47,19 @@ function resetHoldTheClockLocalState() {
     htcPendingRelease = false;
   }
   stopHoldTheClockLoop();
+}
+
+function htcOnWindowKeyUp(e) {
+  if (!htcHeldKey || e.key !== htcHeldKey) return;
+  htcHeldKey = "";
+  if (!htcTapMode && (htcLocalHolding || htcStartInFlight)) {
+    e.preventDefault();
+    htcReleaseHold();
+  }
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("keyup", htcOnWindowKeyUp);
 }
 
 function renderHoldTheClockSettings(room) {
@@ -116,6 +133,8 @@ function htcApplyPrivateState(myState) {
     startHoldTheClockLoop();
   } else {
     htcLocalHolding = false;
+    htcActivePointerId = null;
+    htcHeldKey = "";
     stopHoldTheClockLoop();
     if (bankEl && myState.remainingMs !== null && myState.remainingMs !== undefined) {
       bankEl.textContent = myState.remainingMs <= 0 ? "0:00 left" : `${formatClockMs(myState.remainingMs)} left`;
@@ -149,19 +168,27 @@ async function htcStartHold() {
   }
   const hint = document.getElementById("htc-hold-hint");
   if (hint) hint.textContent = htcTapMode ? "Tap again to release your bid." : "Keep holding, then release to stop your bid.";
+  const sitOutBtn = document.getElementById("btn-htc-sitout");
+  if (sitOutBtn) sitOutBtn.textContent = "Save my clock";
   const res = await sendAction({ type: "htc_hold_start" });
   htcStartInFlight = false;
   const shouldReleaseNow = htcPendingRelease || seq !== htcHoldSeq || !htcLocalHolding;
   htcPendingRelease = false;
   if (!res || !res.ok) {
     htcLocalHolding = false;
+    htcActivePointerId = null;
+    htcHeldKey = "";
     stopHoldTheClockLoop();
+    const curMine = state.room?.holdTheClock?.myState || {};
+    if (btn && !curMine.hasBid && !curMine.outOfTime) btn.disabled = false;
     render();
     return;
   }
   if (shouldReleaseNow) {
     // Player released (or round changed/paused) while htc_hold_start was in flight.
     htcLocalHolding = false;
+    htcActivePointerId = null;
+    htcHeldKey = "";
     stopHoldTheClockLoop();
     const endRes = await sendAction({ type: "htc_hold_end" });
     if (endRes && !endRes.resolved && endRes.myState) {
@@ -182,6 +209,7 @@ async function htcReleaseHold() {
   if (!htcLocalHolding && !htcStartInFlight && !state.room?.holdTheClock?.myState?.isHolding) return;
   htcLocalHolding = false;
   htcActivePointerId = null;
+  htcHeldKey = "";
   stopHoldTheClockLoop();
   if (htcStartInFlight) {
     // Defer htc_hold_end until htc_hold_start settles so end never races ahead of start.
@@ -386,11 +414,24 @@ function mountHoldTheClock(root, room) {
   const mine = htc.myState || {};
   const writing = room.phase === "writing";
   const roundKey = `${room.code}:${room.round}`;
+  const roundStartedAt = writing ? (htc.roundStartedAt ?? null) : null;
   if (htcRoundKey !== roundKey) {
     htcRoundKey = roundKey;
+    htcRoundStartedAt = roundStartedAt;
     htcLocalHolding = Boolean(writing && mine.isHolding);
     htcActivePointerId = null;
+    htcHeldKey = "";
     if (!htcLocalHolding) stopHoldTheClockLoop();
+  } else if (writing && htcRoundStartedAt !== null && roundStartedAt !== htcRoundStartedAt) {
+    // Same round number was dealt again after waiting for players.
+    htcRoundStartedAt = roundStartedAt;
+    htcSitOutRound = "";
+    htcLocalHolding = Boolean(mine.isHolding);
+    htcActivePointerId = null;
+    htcHeldKey = "";
+    if (!htcLocalHolding) stopHoldTheClockLoop();
+  } else {
+    htcRoundStartedAt = roundStartedAt;
   }
 
   if (writing && mine.isHolding && !htcLocalHolding) {
@@ -398,8 +439,13 @@ function mountHoldTheClock(root, room) {
     htcLocalStartClientMs = Date.now() - (Number(mine.currentBidMs) || 0);
     htcLocalStartBankMs = (Number(mine.remainingMs) || 0) + (Number(mine.currentBidMs) || 0);
     startHoldTheClockLoop();
-  } else if (!writing && htcLocalHolding) {
+  } else if (
+    htcLocalHolding &&
+    (!writing || (!htcStartInFlight && !mine.isHolding && (mine.hasBid || mine.outOfTime)))
+  ) {
     htcLocalHolding = false;
+    htcActivePointerId = null;
+    htcHeldKey = "";
     stopHoldTheClockLoop();
   }
 
@@ -411,8 +457,6 @@ function mountHoldTheClock(root, room) {
         Boolean(room.isHost),
         Boolean(mine.hasBid && !mine.isHolding && !htcLocalHolding),
         Boolean(mine.outOfTime),
-        htcSitOutRound === roundKey,
-        htcTapMode,
       ].join(":")
     : [
         roundKey,
@@ -425,11 +469,14 @@ function mountHoldTheClock(root, room) {
       ].join(":");
 
   if (htcMountKey === holdingKey && root.querySelector(".htc-stage")) {
-    // Keep active hold intact (do not destroy pointer capture/focus on SSE updates).
+    // Keep active hold and button DOM node intact across SSE updates, sit-out, and tap-mode toggles.
     if (writing && me) {
       const btn = document.getElementById("btn-htc-hold");
       const hint = document.getElementById("htc-hold-hint");
+      const modeBtn = document.getElementById("btn-htc-mode");
+      const sitOutBtn = document.getElementById("btn-htc-sitout");
       const isHolding = Boolean(htcLocalHolding || mine.isHolding);
+      const sittingOut = htcSitOutRound === roundKey && !mine.hasBid && !isHolding && !mine.outOfTime;
       if (btn && !btn.disabled) {
         btn.classList.toggle("btn-teal", isHolding);
         btn.classList.toggle("is-holding", isHolding);
@@ -437,14 +484,33 @@ function mountHoldTheClock(root, room) {
         btn.setAttribute("aria-pressed", isHolding ? "true" : "false");
         btn.textContent = isHolding ? "Release to Stop" : "Hold to Bid";
       }
-      if (hint && isHolding) {
-        hint.textContent = htcTapMode ? "Tap again to release your bid." : "Keep holding, then release to stop your bid.";
+      if (hint) {
+        hint.textContent = isHolding
+          ? htcTapMode
+            ? "Tap again to release your bid."
+            : "Keep holding, then release to stop your bid."
+          : sittingOut
+          ? "Saving your clock this round"
+          : htcTapMode
+          ? "Tap once to start holding, tap again to release — or wait to save time"
+          : "Tap and hold to bid, or wait to save time";
+      }
+      if (modeBtn) {
+        modeBtn.setAttribute("aria-pressed", htcTapMode ? "true" : "false");
+        modeBtn.textContent = htcTapMode ? "Switch to hold mode" : "Use tap-to-hold";
+      }
+      if (sitOutBtn) {
+        sitOutBtn.textContent = sittingOut ? "I might bid" : "Save my clock";
       }
       if (!isHolding) {
         const bankEl = document.getElementById("htc-bank-readout");
         if (bankEl && mine.remainingMs !== null && mine.remainingMs !== undefined) {
           bankEl.textContent = mine.remainingMs <= 0 ? "0:00 left" : `${formatClockMs(mine.remainingMs)} left`;
           bankEl.classList.toggle("is-empty", mine.remainingMs <= 0);
+        }
+        const liveEl = document.getElementById("htc-bid-live");
+        if (liveEl) {
+          liveEl.textContent = mine.hasBid ? `Bid saved: ${formatBidTenths(mine.currentBidMs || 0)}` : "";
         }
       }
     }
@@ -467,13 +533,12 @@ function bindHoldTheClockEvents(room) {
   });
   document.getElementById("btn-htc-mode")?.addEventListener("click", () => {
     htcTapMode = !htcTapMode;
-    htcMountKey = "";
     render();
   });
   document.getElementById("btn-htc-sitout")?.addEventListener("click", () => {
+    if (htcLocalHolding || state.room?.holdTheClock?.myState?.isHolding) return;
     const key = `${room.code}:${room.round}`;
     htcSitOutRound = htcSitOutRound === key ? "" : key;
-    htcMountKey = "";
     render();
   });
 
@@ -526,6 +591,7 @@ function bindHoldTheClockEvents(room) {
     }
     if (htcTapMode) return;
     e.preventDefault();
+    htcHeldKey = e.key;
     htcStartHold();
   });
 
@@ -533,10 +599,12 @@ function bindHoldTheClockEvents(room) {
     if (e.key !== " " && e.key !== "Enter") return;
     if (htcTapMode) return;
     e.preventDefault();
+    htcHeldKey = "";
     htcReleaseHold();
   });
 
   holdBtn.addEventListener("blur", () => {
+    htcHeldKey = "";
     if (!htcTapMode && htcLocalHolding) htcReleaseHold();
   });
 }

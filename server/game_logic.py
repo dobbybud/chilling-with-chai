@@ -503,6 +503,8 @@ def add_or_reconnect_player(room: Dict, player_id: str, name: str) -> Dict:
         _ensure_trivia_scribes(room)
     if room.get("template") == "imposter" and room.get("imposter"):
         _imposter_handle_late_join(room, player_id)
+    if room.get("template") == hold_the_clock.TEMPLATE and room.get("phase") != Phases.LOBBY:
+        hold_the_clock.ensure_player_bank(room, player_id)
     room["updatedAt"] = _now_ms()
     return player
 
@@ -638,9 +640,15 @@ def update_waiting(room: Dict) -> None:
     if _short_of_players(room):
         room["waitingForPlayers"] = True
         room["roundEndsAt"] = None
-        if hold_the_clock.is_hold_the_clock(room):
-            hold_the_clock.stop_all_active_holds(room)
+        if hold_the_clock.is_hold_the_clock(room) and room["phase"] == Phases.WRITING:
+            hold_the_clock.abort_round(room)
     elif room.pop("waitingForPlayers", False) and room["phase"] not in (Phases.LOBBY, Phases.FINISHED):
+        if (
+            hold_the_clock.is_hold_the_clock(room)
+            and room["phase"] in (Phases.SCORED, Phases.REVEAL)
+            and hold_the_clock.is_round_scored(room)
+        ):
+            return
         room["round"] -= 1
         if room.get("template") == "codenames":
             _fill_spymasters(room)

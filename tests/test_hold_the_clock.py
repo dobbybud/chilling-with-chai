@@ -287,6 +287,155 @@ class TestHoldTheClockRules(unittest.TestCase):
         self.assertTrue(rejoined["room"]["holdTheClock"]["myState"]["hasBid"])
         self.assertGreater(rejoined["room"]["holdTheClock"]["myState"]["remainingMs"], 0)
 
+    def test_late_joiner_gets_immediate_proportional_bank_independent_of_secrets(self):
+        t0 = 1_700_000_000_000
+        expected_r3_writing = (120_000 * 5) // 7
+        expected_r3_scored = (120_000 * 4) // 7
+
+        def build_r3_room(banks_override, phase=Phases.WRITING):
+            r = new_room(players=3, rounds=7, bank_seconds=120)
+            hold_the_clock.begin_round(r, now_ms=t0)
+            r["holdTheClock"]["roundHistory"] = [
+                {"round": 1, "winnerIds": ["p0"], "bids": {"p0": 1000, "p1": 0, "p2": 0}},
+                {"round": 2, "winnerIds": ["p1"], "bids": {"p0": 0, "p1": 1000, "p2": 0}},
+            ]
+            r["round"] = 3
+            r["phase"] = phase
+            r["holdTheClock"]["banks"].update(banks_override)
+            r["holdTheClock"]["roundStartBanks"] = dict(r["holdTheClock"]["banks"])
+            return r
+
+        # Room A has a player at 0ms and another at 15s; Room B has everyone near full bank.
+        room_a = build_r3_room({"p0": 0, "p1": 15_000, "p2": 30_000})
+        room_b = build_r3_room({"p0": 115_000, "p1": 110_000, "p2": 119_000})
+
+        add_or_reconnect_player(room_a, "late", "Newcomer")
+        add_or_reconnect_player(room_b, "late", "Newcomer")
+
+        # Immediately serialized before pressing Hold — matches exact stored bank and never leaks secrets.
+        view_a = serialize_room_for_client(room_a, "late")["holdTheClock"]["myState"]
+        view_b = serialize_room_for_client(room_b, "late")["holdTheClock"]["myState"]
+        self.assertEqual(view_a["remainingMs"], expected_r3_writing)
+        self.assertEqual(view_b["remainingMs"], expected_r3_writing)
+        self.assertFalse(view_a["outOfTime"])
+        self.assertEqual(room_a["holdTheClock"]["banks"]["late"], expected_r3_writing)
+
+        # Pressing hold starts from the exact same clock shown before holding.
+        ok, err = hold_the_clock.start_hold(room_a, "late", now_ms=t0 + 1000)
+        self.assertTrue(ok, err)
+        self.assertEqual(room_a["holdTheClock"]["holds"]["late"]["startRemainingMs"], expected_r3_writing)
+
+        # Joining during SCORED after round 3 gets share for remaining 4 rounds (4..7).
+        room_scored = build_r3_room({"p0": 5_000, "p1": 12_000, "p2": 1_000}, phase=Phases.SCORED)
+        add_or_reconnect_player(room_scored, "late2", "LateAfterScore")
+        view_scored = serialize_room_for_client(room_scored, "late2")["holdTheClock"]["myState"]
+        self.assertEqual(view_scored["remainingMs"], expected_r3_scored)
+
+    def test_waiting_in_round_2_refunds_all_bids_and_active_holds(self):
+        room = new_room(players=3, rounds=3, bank_seconds=60)
+        t0 = 1_700_000_000_000
+        hold_the_clock.begin_round(room, now_ms=t0)
+        # Round 1: p0 bids 4s, p1 bids 2s, p2 sits out.
+        hold_the_clock.start_hold(room, "p0", now_ms=t0)
+        hold_the_clock.end_hold(room, "p0", now_ms=t0 + 4000)
+        hold_the_clock.start_hold(room, "p1", now_ms=t0)
+        hold_the_clock.end_hold(room, "p1", now_ms=t0 + 2000)
+        hold_the_clock.score_round(room, now_ms=t0 + 5000)
+        room["phase"] = Phases.SCORED
+
+        # Round 2: p0 finishes a 3s bid, p1 is actively holding 2s, then p2 leaves -> pause!
+        start_round(room)
+        hold_the_clock.begin_round(room, now_ms=t0 + 10_000)
+        hold_the_clock.start_hold(room, "p0", now_ms=t0 + 10_000)
+        hold_the_clock.end_hold(room, "p0", now_ms=t0 + 13_000)
+        hold_the_clock.start_hold(room, "p1", now_ms=t0 + 10_500)
+        self.assertEqual(room["holdTheClock"]["banks"]["p0"], 53_000)
+
+        remove_player(room, "p2")
+        update_waiting(room)
+        self.assertTrue(room["waitingForPlayers"])
+        # Both finished bid (p0) and active hold (p1) are fully refunded to round-2 start banks.
+        self.assertEqual(room["holdTheClock"]["banks"]["p0"], 56_000)
+        self.assertEqual(room["holdTheClock"]["banks"]["p1"], 58_000)
+        self.assertEqual(room["holdTheClock"]["holds"], {})
+
+        # Newcomer p3 joins to resume round 2 (gets 2/3 of 60s = 40s).
+        add_or_reconnect_player(room, "p3", "Newcomer")
+        update_waiting(room)
+        self.assertNotIn("waitingForPlayers", room)
+        self.assertEqual((room["phase"], room["round"]), (Phases.WRITING, 2))
+        self.assertEqual(room["holdTheClock"]["banks"]["p0"], 56_000)
+        self.assertEqual(room["holdTheClock"]["banks"]["p1"], 58_000)
+        self.assertEqual(room["holdTheClock"]["banks"]["p3"], 40_000)
+
+        # Complete re-dealt round 2 and round 3, then check final accounting.
+        hold_the_clock.begin_round(room, now_ms=t0 + 20_000)
+        hold_the_clock.start_hold(room, "p0", now_ms=t0 + 20_000)
+        hold_the_clock.end_hold(room, "p0", now_ms=t0 + 21_500)
+        hold_the_clock.start_hold(room, "p3", now_ms=t0 + 20_000)
+        hold_the_clock.end_hold(room, "p3", now_ms=t0 + 22_000)
+        hold_the_clock.score_round(room, now_ms=t0 + 25_000)
+        room["phase"] = Phases.SCORED
+
+        start_round(room)
+        hold_the_clock.begin_round(room, now_ms=t0 + 30_000)
+        hold_the_clock.start_hold(room, "p1", now_ms=t0 + 30_000)
+        hold_the_clock.end_hold(room, "p1", now_ms=t0 + 33_000)
+        hold_the_clock.score_round(room, now_ms=t0 + 35_000)
+        room["phase"] = Phases.REVEAL
+        finalize_round_scores(room)
+
+        breakdown = {row["id"]: row for row in serialize_room_for_client(room, "tv")["holdTheClock"]["finalBreakdown"]}
+        self.assertEqual([e["round"] for e in room["holdTheClock"]["roundHistory"]], [1, 2, 3])
+        self.assertEqual(breakdown["p0"]["remainingMs"] + breakdown["p0"]["usedMs"], 60_000)
+        self.assertEqual(breakdown["p1"]["remainingMs"] + breakdown["p1"]["usedMs"], 60_000)
+        self.assertEqual(breakdown["p3"]["remainingMs"] + breakdown["p3"]["usedMs"], 40_000)
+
+    def test_waiting_during_scored_or_reveal_does_not_replay_or_duplicate_round(self):
+        room = new_room(players=3, rounds=2, bank_seconds=60)
+        t0 = 1_700_000_000_000
+        hold_the_clock.begin_round(room, now_ms=t0)
+        hold_the_clock.start_hold(room, "p0", now_ms=t0)
+        hold_the_clock.end_hold(room, "p0", now_ms=t0 + 3000)
+        enter_reveal(room)
+        self.assertEqual(room["phase"], Phases.SCORED)
+        self.assertEqual(len(room["holdTheClock"]["roundHistory"]), 1)
+
+        # Drop below min players during SCORED after round 1 was scored.
+        remove_player(room, "p2")
+        update_waiting(room)
+        self.assertTrue(room["waitingForPlayers"])
+        add_or_reconnect_player(room, "p3", "Newcomer")
+        update_waiting(room)
+        self.assertNotIn("waitingForPlayers", room)
+        # Round 1 stays scored (NOT replayed or refunded).
+        self.assertEqual((room["phase"], room["round"]), (Phases.SCORED, 1))
+        self.assertEqual(room["holdTheClock"]["banks"]["p0"], 57_000)
+        self.assertEqual([e["round"] for e in room["holdTheClock"]["roundHistory"]], [1])
+
+        # Play round 2 -> REVEAL (final round scored).
+        start_round(room)
+        hold_the_clock.begin_round(room, now_ms=t0 + 10_000)
+        hold_the_clock.start_hold(room, "p1", now_ms=t0 + 10_000)
+        hold_the_clock.end_hold(room, "p1", now_ms=t0 + 12_000)
+        enter_reveal(room)
+        self.assertEqual(room["phase"], Phases.REVEAL)
+        self.assertEqual([e["round"] for e in room["holdTheClock"]["roundHistory"]], [1, 2])
+
+        # Drop below min players during REVEAL after final round was scored.
+        remove_player(room, "p3")
+        update_waiting(room)
+        self.assertTrue(room["waitingForPlayers"])
+        add_or_reconnect_player(room, "p4", "LateFinal")
+        update_waiting(room)
+        self.assertNotIn("waitingForPlayers", room)
+        self.assertEqual((room["phase"], room["round"]), (Phases.REVEAL, 2))
+        self.assertEqual([e["round"] for e in room["holdTheClock"]["roundHistory"]], [1, 2])
+        self.assertEqual(room["holdTheClock"]["banks"]["p1"], 58_000)
+        self.assertEqual(room["holdTheClock"]["banks"]["p4"], 0)
+        self.assertTrue(finalize_round_scores(room))
+        self.assertEqual(room["phase"], Phases.FINISHED)
+
 
 class TestHoldTheClockFrontendContract(unittest.TestCase):
     def test_dark_theme_reduced_motion_and_no_tv_clock_leaks(self):
@@ -376,6 +525,224 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
   assert.equal(vm.runInContext("htcStartInFlight", ctx), false);
   assert.equal(vm.runInContext("htcPendingRelease", ctx), false);
   assert.equal(ctx.state.room.holdTheClock.myState.isHolding, false);
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", harness, str(PUBLIC / "hold-the-clock.js")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_reconnect_clears_local_hold_and_sitout_space_enter_keeps_button_dom(self):
+        import shutil
+        import subprocess
+
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        harness = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+class FakeEl {
+  constructor(id) {
+    this.id = id;
+    this.textContent = "";
+    this.disabled = false;
+    this.listeners = {};
+    this.attrs = {};
+    this.classes = new Set();
+    this.classList = {
+      add: (...cs) => cs.forEach((c) => this.classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => this.classes.delete(c)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (this.classes.has(c)) this.classes.delete(c);
+          else this.classes.add(c);
+        } else if (force) this.classes.add(c);
+        else this.classes.delete(c);
+      },
+      contains: (c) => this.classes.has(c),
+    };
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  dispatch(type, evt = {}) {
+    const e = { preventDefault() {}, ...evt };
+    for (const fn of this.listeners[type] || []) fn(e);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k]; }
+}
+
+const sent = [];
+const elements = {};
+let innerHtmlWrites = 0;
+let windowKeyup = null;
+
+function buildDom(html = "") {
+  for (const id of ["btn-htc-hold", "btn-htc-mode", "btn-htc-sitout", "htc-hold-hint", "htc-bank-readout", "htc-bid-live"]) {
+    elements[id] = new FakeEl(id);
+  }
+  const btnMatch = html.match(/id="btn-htc-hold"([\s\S]*?)>([^<]*)<\/button>/);
+  elements["btn-htc-hold"].textContent = btnMatch ? btnMatch[2].trim() : "Hold to Bid";
+  elements["btn-htc-hold"].disabled = Boolean(btnMatch && /\bdisabled\b/.test(btnMatch[1]));
+  const sitMatch = html.match(/id="btn-htc-sitout"[^>]*>([^<]*)<\/button>/);
+  elements["btn-htc-sitout"].textContent = sitMatch ? sitMatch[1].trim() : "Save my clock";
+  const modeMatch = html.match(/id="btn-htc-mode"[^>]*>([^<]*)<\/button>/);
+  elements["btn-htc-mode"].textContent = modeMatch ? modeMatch[1].trim() : "Use tap-to-hold";
+  const hintMatch = html.match(/id="htc-hold-hint"[^>]*>([^<]*)<\/p>/);
+  elements["htc-hold-hint"].textContent = hintMatch ? hintMatch[1].trim() : "";
+  const bankMatch = html.match(/id="htc-bank-readout"[^>]*>([^<]*)<\/div>/);
+  elements["htc-bank-readout"].textContent = bankMatch ? bankMatch[1].trim() : "1:00 left";
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+const root = {
+  _html: "",
+  set innerHTML(val) {
+    this._html = val;
+    innerHtmlWrites += 1;
+    buildDom(val);
+  },
+  get innerHTML() { return this._html; },
+  querySelector: (sel) => (sel === ".htc-stage" && innerHtmlWrites > 0 ? {} : null),
+};
+
+let resolveStart = null;
+const ctx = {
+  state: {
+    room: {
+      code: "CLCK", template: "hold-the-clock", phase: "writing", round: 2, isHost: false, players: [{ id: "p0", name: "Maya", score: 0 }],
+      holdTheClock: {
+        totalRounds: 7, timeBankSeconds: 60, roundStartedAt: 1000,
+        myState: { remainingMs: 60000, isHolding: false, currentBidMs: 0, hasBid: false, outOfTime: false },
+      },
+    },
+  },
+  getMe: () => ({ id: "p0", name: "Maya", score: 0 }),
+  esc: (s) => String(s),
+  initials: (s) => String(s).slice(0, 2),
+  renderTimerMarkup: () => "",
+  renderLeaderboard: () => "",
+  render: () => ctx.mountHoldTheClock(root, ctx.state.room),
+  window: {
+    addEventListener: (type, fn) => { if (type === "keyup") windowKeyup = fn; },
+  },
+  document: {
+    getElementById: (id) => elements[id] || null,
+    querySelectorAll: () => [],
+  },
+  sendAction: (payload) => {
+    sent.push(payload.type);
+    if (payload.type === "htc_hold_start") {
+      return new Promise((r) => { resolveStart = r; });
+    }
+    return Promise.resolve({
+      ok: true,
+      resolved: false,
+      myState: { remainingMs: 58000, isHolding: false, currentBidMs: 2000, hasBid: true, outOfTime: false },
+    });
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout,
+  Date, Math, Number, Boolean, String, Array, Object, Promise, Set,
+};
+
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+
+(async () => {
+  // 1. Mount and tap "Save my clock" — button DOM node stays intact.
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  assert.equal(innerHtmlWrites, 1);
+  const btnBefore = elements["btn-htc-hold"];
+  elements["btn-htc-sitout"].dispatch("click");
+  assert.equal(elements["htc-hold-hint"].textContent, "Saving your clock this round");
+  assert.equal(elements["btn-htc-sitout"].textContent, "I might bid");
+  assert.equal(elements["btn-htc-hold"], btnBefore);
+  assert.equal(innerHtmlWrites, 1);
+
+  // 2. Press & hold Space after "Save my clock": clears sit-out, SSE update keeps exact same <button>.
+  btnBefore.dispatch("keydown", { key: " " });
+  assert.equal(vm.runInContext("htcLocalHolding", ctx), true);
+  assert.equal(elements["btn-htc-sitout"].textContent, "Save my clock");
+  // Unrelated SSE while start is still in flight must NOT clear htcLocalHolding.
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  assert.equal(vm.runInContext("htcLocalHolding", ctx), true);
+  assert.equal(elements["btn-htc-hold"], btnBefore);
+
+  resolveStart({
+    ok: true,
+    myState: { remainingMs: 59900, isHolding: true, currentBidMs: 100, hasBid: true, outOfTime: false },
+  });
+  await flush();
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  assert.equal(elements["btn-htc-hold"], btnBefore);
+  assert.equal(innerHtmlWrites, 1);
+
+  // 3. Release Space on the preserved button -> sends htc_hold_end and locks in.
+  btnBefore.dispatch("keyup", { key: " " });
+  await flush();
+  assert.deepEqual(sent, ["htc_hold_start", "htc_hold_end"]);
+  assert.equal(vm.runInContext("htcLocalHolding", ctx), false);
+  assert.equal(elements["btn-htc-hold"].textContent, "Bid locked in");
+  assert.equal(elements["btn-htc-hold"].disabled, true);
+
+  // 4. Reconnect after server stopped an active hold: clears local holding immediately.
+  sent.length = 0;
+  ctx.state.room.round = 3;
+  ctx.state.room.holdTheClock.roundStartedAt = 2000;
+  ctx.state.room.holdTheClock.myState = { remainingMs: 50000, isHolding: false, currentBidMs: 0, hasBid: false, outOfTime: false };
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  const btnR3 = elements["btn-htc-hold"];
+  btnR3.dispatch("keydown", { key: "Enter" });
+  resolveStart({
+    ok: true,
+    myState: { remainingMs: 49900, isHolding: true, currentBidMs: 100, hasBid: true, outOfTime: false },
+  });
+  await flush();
+  assert.equal(vm.runInContext("htcLocalHolding", ctx), true);
+  // Server ended hold during disconnect -> sends isHolding: false, hasBid: true.
+  ctx.state.room.holdTheClock.myState = { remainingMs: 46500, isHolding: false, currentBidMs: 3500, hasBid: true, outOfTime: false };
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  assert.equal(vm.runInContext("htcLocalHolding", ctx), false);
+  assert.equal(elements["btn-htc-hold"].textContent, "Bid locked in");
+  assert.equal(elements["btn-htc-hold"].disabled, true);
+  assert.equal(elements["htc-bank-readout"].textContent, "0:47 left");
+
+  // 5. Window keyup fallback releases Enter even if button missed keyup.
+  sent.length = 0;
+  ctx.state.room.round = 4;
+  ctx.state.room.holdTheClock.roundStartedAt = 3000;
+  ctx.state.room.holdTheClock.myState = { remainingMs: 46500, isHolding: false, currentBidMs: 0, hasBid: false, outOfTime: false };
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  elements["btn-htc-hold"].dispatch("keydown", { key: "Enter" });
+  resolveStart({
+    ok: true,
+    myState: { remainingMs: 46400, isHolding: true, currentBidMs: 100, hasBid: true, outOfTime: false },
+  });
+  await flush();
+  assert.equal(typeof windowKeyup, "function");
+  windowKeyup({ key: "Enter", preventDefault() {} });
+  await flush();
+  assert.deepEqual(sent, ["htc_hold_start", "htc_hold_end"]);
+
+  // 6. Re-dealt same round (roundStartedAt changes) clears local holding and sit-out.
+  ctx.state.room.round = 5;
+  ctx.state.room.holdTheClock.roundStartedAt = 4000;
+  ctx.state.room.holdTheClock.myState = { remainingMs: 44000, isHolding: false, currentBidMs: 0, hasBid: false, outOfTime: false };
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  elements["btn-htc-sitout"].dispatch("click");
+  assert.equal(elements["btn-htc-sitout"].textContent, "I might bid");
+  ctx.state.room.holdTheClock.roundStartedAt = 5000;
+  ctx.mountHoldTheClock(root, ctx.state.room);
+  assert.equal(elements["btn-htc-sitout"].textContent, "Save my clock");
 })().catch((err) => { console.error(err); process.exit(1); });
 """
         proc = subprocess.run(

@@ -60,14 +60,36 @@ def is_last_round(room: Dict) -> bool:
     return int(room.get("round") or 0) >= total_rounds(room)
 
 
+def newcomer_bank_ms(room: Dict) -> int:
+    """Compute a newcomer's starting bank solely from public round/settings parameters."""
+    starting_ms = time_bank_ms(room)
+    phase = room.get("phase")
+    if phase == "lobby":
+        return starting_ms
+    if phase == "finished":
+        return 0
+    total = total_rounds(room)
+    round_num = max(0, int(room.get("round") or 0))
+    if round_num <= 1 and phase == "writing":
+        return starting_ms
+    # During writing the current round is still playable; after scoring it has already passed.
+    if phase == "writing":
+        remaining_rounds = max(1, min(total, total - round_num + 1))
+    else:
+        remaining_rounds = max(0, min(total, total - round_num))
+    return (starting_ms * remaining_rounds) // total
+
+
 def new_state(room: Dict) -> Dict:
     starting_ms = time_bank_ms(room)
+    banks = {p["id"]: starting_ms for p in room.get("players", [])}
     return {
         "roundStartedAt": None,
         "entryWindowEndsAt": None,
         "totalRounds": total_rounds(room),
         "timeBankSeconds": time_bank_seconds(room),
-        "banks": {p["id"]: starting_ms for p in room.get("players", [])},
+        "banks": banks,
+        "roundStartBanks": dict(banks),
         "holds": {},
         "lastResult": None,
         "roundHistory": [],
@@ -80,24 +102,32 @@ def _ensure_state(room: Dict) -> Dict:
         state = new_state(room)
         room["holdTheClock"] = state
     state.setdefault("banks", {})
+    state.setdefault("roundStartBanks", {})
     state.setdefault("holds", {})
     state.setdefault("roundHistory", [])
     return state
 
 
 def ensure_player_bank(room: Dict, player_id: str) -> int:
-    """Return a player's bank, initializing newcomers conservatively after round 1."""
+    """Return a player's bank, initializing newcomers from public round parameters only."""
     state = _ensure_state(room)
     banks = state["banks"]
     if player_id in banks:
         return max(0, int(banks[player_id]))
-    starting_ms = time_bank_ms(room)
-    if int(room.get("round") or 0) > 1 and banks:
-        initial = max(0, min(starting_ms, min(int(v) for v in banks.values())))
-    else:
-        initial = starting_ms
+    initial = newcomer_bank_ms(room)
     banks[player_id] = initial
+    if room.get("phase") == "writing" and player_id not in state["roundStartBanks"]:
+        state["roundStartBanks"][player_id] = initial
     return initial
+
+
+def is_round_scored(room: Dict) -> bool:
+    """Return True if the current round already has a scored entry in roundHistory."""
+    state = room.get("holdTheClock")
+    if not isinstance(state, dict):
+        return False
+    round_num = int(room.get("round") or 0)
+    return any(int(entry.get("round") or 0) == round_num for entry in (state.get("roundHistory") or []))
 
 
 def begin_round(room: Dict, now_ms: Optional[int] = None) -> None:
@@ -111,6 +141,7 @@ def begin_round(room: Dict, now_ms: Optional[int] = None) -> None:
     else:
         for p in room.get("players", []):
             ensure_player_bank(room, p["id"])
+    state["roundStartBanks"] = {pid: max(0, int(val)) for pid, val in state["banks"].items()}
     state["roundStartedAt"] = now
     state["entryWindowEndsAt"] = now + ENTRY_WINDOW_MS
     state["holds"] = {}
@@ -229,17 +260,29 @@ def stop_active_hold(room: Dict, player_id: str, now_ms: Optional[int] = None) -
     return stopped
 
 
-def stop_all_active_holds(room: Dict, now_ms: Optional[int] = None) -> bool:
-    """Stop all active holds (e.g. when pausing because the room dropped below min players)."""
-    if not is_hold_the_clock(room):
+def abort_round(room: Dict) -> bool:
+    """Refund all bids and active holds in an interrupted writing round before it is dealt again."""
+    if not is_hold_the_clock(room) or room.get("phase") != "writing":
         return False
-    now = _now_ms() if now_ms is None else int(now_ms)
     state = _ensure_state(room)
     changed = False
-    for pid, hold in list(state["holds"].items()):
-        if hold.get("active"):
-            _finalize_hold_record(state, pid, hold, now)
+    start_banks = state.get("roundStartBanks") or {}
+    for pid, val in start_banks.items():
+        restored = max(0, int(val))
+        if state["banks"].get(pid) != restored:
+            state["banks"][pid] = restored
             changed = True
+    for pid, hold in list(state["holds"].items()):
+        if pid not in start_banks and "startRemainingMs" in hold:
+            restored = max(0, int(hold["startRemainingMs"]))
+            if state["banks"].get(pid) != restored:
+                state["banks"][pid] = restored
+                changed = True
+    if state["holds"]:
+        state["holds"] = {}
+        changed = True
+    if changed:
+        room["updatedAt"] = _now_ms()
     return changed
 
 
@@ -345,7 +388,10 @@ def pick_winners(room: Dict) -> List[Dict]:
 
 def _live_player_values(room: Dict, state: Dict, pid: str, writing: bool, now: int) -> Tuple[int, bool, int, bool]:
     """Return (remaining_ms, is_holding, current_bid_ms, has_bid) for one player."""
-    bank = max(0, int(state["banks"].get(pid, time_bank_ms(room))))
+    if pid in state["banks"]:
+        bank = max(0, int(state["banks"][pid]))
+    else:
+        bank = newcomer_bank_ms(room)
     hold = state["holds"].get(pid) or {}
     if writing and hold.get("active") and hold.get("startedAt") is not None:
         start_remaining = max(0, int(hold.get("startRemainingMs", bank)))
@@ -392,7 +438,7 @@ def _build_final_breakdown(room: Dict, state: Dict) -> List[Dict]:
     rows: List[Dict] = []
     for p in room.get("players", []):
         pid = p["id"]
-        rem_ms = max(0, int(state["banks"].get(pid, starting_ms)))
+        rem_ms = max(0, int(state["banks"].get(pid, newcomer_bank_ms(room))))
         rounds = [
             {
                 "round": int(entry["round"]),
