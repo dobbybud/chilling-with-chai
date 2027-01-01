@@ -23,7 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from server.claims import (
     PENDING_LABEL,
@@ -38,7 +38,6 @@ from server.store import SAME_ANSWER_TITLE
 DEFAULT_GITHUB_REPO = "sivaedupuganti/chilling-with-chai"
 GITHUB_API_BASE = "https://api.github.com"
 CACHE_TTL_SEC = 45.0
-MAX_STAGING_COMMENT_PAGES = 20
 
 # Patterns scrubbed from any user text or context before sending to GitHub
 _SECRET_SCRUB_RE = re.compile(
@@ -866,9 +865,8 @@ class GitHubFeedbackService:
         self._merged_pr_cache_at: float = 0.0
         self._merged_pr_cache_valid: bool = False
         self._merged_pr_cache_repo: str = ""
-        self._staging_checks_cache: Tuple[float, List[Dict]] = (0.0, [])
-        self._staging_checks_cache_repo: str = ""
-        self._issue_comments_cache: Dict[Tuple[str, int], Tuple[float, List[Dict]]] = {}
+        self._staging_checks_cache: Tuple[float, str, str, List[Dict]] = (0.0, "", "", [])
+        self._staging_checks_issue_cache: Dict[Tuple[str, int], Tuple[float, str, List[Dict]]] = {}
         self._release_runs_cache: List[Dict[str, str]] = []
         self._release_runs_cache_at: float = 0.0
         self._closed_issues_cache: List[Dict] = []
@@ -937,10 +935,9 @@ class GitHubFeedbackService:
             self._pr_cache_at = 0.0
             self._merged_pr_cache_valid = False
             self._merged_pr_cache_at = 0.0
-            self._staging_checks_cache = (0.0, [])
-            self._staging_checks_cache_repo = ""
-            self._issue_comments_cache.clear()
             self._release_runs_cache_at = 0.0
+            self._staging_checks_cache = (0.0, "", "", [])
+            self._staging_checks_issue_cache = {}
             self._closed_issues_cache_valid = False
             self._closed_issues_cache_at = 0.0
 
@@ -1170,110 +1167,138 @@ class GitHubFeedbackService:
             self._release_runs_cache_at = time.time()
         return list(runs)
 
-    def _fetch_paginated_comments(
-        self, base_path: str, max_pages: int = MAX_STAGING_COMMENT_PAGES
+    @staticmethod
+    def _parse_staging_check(
+        raw: Dict, staging_sha: str, default_issue: str = ""
+    ) -> Optional[Tuple[str, Dict[str, str]]]:
+        """Parse a single GitHub comment into (issue_number_str, check_entry) if valid for staging_sha."""
+        found = STAGING_CHECK_LINE.match(str(raw.get("body") or ""))
+        if not found or str(raw.get("author_association") or "") not in WRITE_ASSOCIATIONS:
+            return None
+        version, result = found[1], found[2].lower()
+        if not staging_sha.startswith(version[:7]):
+            return None
+        issue = str(raw.get("issue_url") or "").rsplit("/", 1)[-1] or default_issue
+        if not issue:
+            return None
+        text = str(raw["body"]).partition("\n")[2].replace("_Team Masala_", "").strip()
+        return issue, {"result": result, "url": str(raw.get("html_url") or ""), "text": text[:4000]}
+
+    def _fetch_comment_pages(
+        self, path_template: str, max_pages: int, allow_partial: bool
     ) -> Tuple[bool, List[Dict]]:
-        """Fetch paginated GitHub comments (100 per page) until the last page or max_pages."""
-        collected: List[Dict] = []
-        sep = "&" if "?" in base_path else "?"
+        """Paginate a GitHub comments endpoint, stopping on short or repeated pages."""
+        comments: List[Dict] = []
+        prev_batch: Optional[List[Dict]] = None
         for page in range(1, max_pages + 1):
             status, data = self._github_request(
                 "GET",
-                f"{base_path}{sep}per_page=100&page={page}",
+                path_template.format(page=page),
                 timeout=6.0,
             )
             if status != 200 or not isinstance(data, list):
-                return False, collected
-            collected.extend(data)
+                if allow_partial and page > 1:
+                    return True, comments
+                return False, []
+            if prev_batch is not None and data == prev_batch:
+                break
+            comments.extend(data)
             if len(data) < 100:
-                return True, collected
-        return True, collected
-
-    @staticmethod
-    def _collect_staging_checks(
-        comments: Iterable[Dict],
-        staging_sha: str,
-        checks: Dict[str, Dict[str, str]],
-        default_issue: Optional[int] = None,
-    ) -> None:
-        """Record the first (newest) matching Staging check per issue from newest-first comments."""
-        for raw in comments:
-            if not isinstance(raw, dict):
-                continue
-            found = STAGING_CHECK_LINE.match(str(raw.get("body") or ""))
-            if not found or str(raw.get("author_association") or "") not in WRITE_ASSOCIATIONS:
-                continue
-            version, result = found[1], found[2].lower()
-            issue = str(raw.get("issue_url") or "").rsplit("/", 1)[-1]
-            if not issue and default_issue:
-                issue = str(default_issue)
-            if issue and issue not in checks and staging_sha.startswith(version[:7]):
-                text = str(raw["body"]).partition("\n")[2].replace("_Team Masala_", "").strip()
-                checks[issue] = {"result": result, "url": str(raw.get("html_url") or ""), "text": text[:4000]}
+                break
+            prev_batch = data
+        return True, comments
 
     def list_staging_checks(
         self,
         staging_sha: str,
         force_refresh: bool = False,
-        issue_numbers: Optional[Iterable[int]] = None,
+        issue_numbers: Optional[Sequence[int]] = None,
     ) -> Dict[str, Dict[str, str]]:
         """The Staging tester's result for each issue, with what was tried, for the version on Staging.
 
         Anyone can comment on a public repository, so only comments of people with write access count.
+        When ``issue_numbers`` is given, reads each issue's own comments so newer comments on other
+        issues never push results out of view.
         """
         if not staging_sha:
             return {}
         repo = get_github_repo()
+        now = time.time()
         checks: Dict[str, Dict[str, str]] = {}
 
         if issue_numbers is not None:
-            target_issues: List[int] = []
-            seen_issues = set()
+            nums: List[int] = []
+            seen = set()
             for raw_num in issue_numbers:
                 try:
                     num = int(raw_num)
                 except (TypeError, ValueError):
                     continue
-                if num > 0 and num not in seen_issues:
-                    seen_issues.add(num)
-                    target_issues.append(num)
-            if not target_issues:
+                if num > 0 and num not in seen:
+                    seen.add(num)
+                    nums.append(num)
+            if not nums:
                 return {}
-            for num in target_issues:
+
+            for num in nums:
                 with self._lock:
-                    cached_at, cached_comments = self._issue_comments_cache.get((repo, num), (0.0, []))
-                    fresh = (repo, num) in self._issue_comments_cache and (time.time() - cached_at) < CACHE_TTL_SEC
-                issue_comments = cached_comments
-                if force_refresh or not fresh:
-                    ok, fetched = self._fetch_paginated_comments(f"/repos/{repo}/issues/{num}/comments")
+                    cached_at, cached_sha, cached_comments = self._staging_checks_issue_cache.get(
+                        (repo, num), (0.0, "", [])
+                    )
+                    fresh = (
+                        not force_refresh
+                        and cached_sha == staging_sha
+                        and (now - cached_at) < CACHE_TTL_SEC
+                    )
+                if fresh:
+                    issue_comments = cached_comments
+                else:
+                    ok, fetched = self._fetch_comment_pages(
+                        f"/repos/{repo}/issues/{num}/comments?per_page=100&page={{page}}",
+                        max_pages=20,
+                        allow_partial=False,
+                    )
                     if ok:
                         issue_comments = fetched
                         with self._lock:
-                            self._issue_comments_cache[(repo, num)] = (time.time(), fetched)
-                    elif not cached_comments:
-                        issue_comments = fetched
-                # Per-issue GitHub comments are oldest-first, so scan reversed to prefer newest.
-                self._collect_staging_checks(reversed(issue_comments), staging_sha, checks, default_issue=num)
+                            if len(self._staging_checks_issue_cache) > 200:
+                                self._staging_checks_issue_cache.clear()
+                            self._staging_checks_issue_cache[(repo, num)] = (time.time(), staging_sha, fetched)
+                    else:
+                        issue_comments = cached_comments
+                for raw in reversed(issue_comments):  # GitHub issue comments are oldest-first
+                    parsed = self._parse_staging_check(raw, staging_sha, default_issue=str(num))
+                    if parsed:
+                        issue_key, entry = parsed
+                        checks[issue_key] = entry
+                        break
             return checks
 
         with self._lock:
+            cached_at, cached_repo, cached_sha, cached_comments = self._staging_checks_cache
             fresh = (
-                self._staging_checks_cache_repo == repo
-                and (time.time() - self._staging_checks_cache[0]) < CACHE_TTL_SEC
+                not force_refresh
+                and cached_repo == repo
+                and cached_sha == staging_sha
+                and (now - cached_at) < CACHE_TTL_SEC
             )
-            comments = self._staging_checks_cache[1] if self._staging_checks_cache_repo == repo else []
+            comments = cached_comments if cached_repo == repo else []
         if force_refresh or not fresh:
-            ok, fetched = self._fetch_paginated_comments(
-                f"/repos/{repo}/issues/comments?sort=created&direction=desc"
+            ok, fetched = self._fetch_comment_pages(
+                f"/repos/{repo}/issues/comments?sort=created&direction=desc&per_page=100&page={{page}}",
+                max_pages=5,
+                allow_partial=True,
             )
             if ok:
                 comments = fetched
                 with self._lock:
-                    self._staging_checks_cache = (time.time(), fetched)
-                    self._staging_checks_cache_repo = repo
-            elif not comments:
-                comments = fetched
-        self._collect_staging_checks(comments, staging_sha, checks)
+                    self._staging_checks_cache = (time.time(), repo, staging_sha, fetched)
+        for raw in comments:  # newest first
+            parsed = self._parse_staging_check(raw, staging_sha)
+            if parsed:
+                issue_key, entry = parsed
+                if issue_key not in checks:
+                    checks[issue_key] = entry
         return checks
 
     def list_closed_issues(self, limit: int = 20, force_refresh: bool = False) -> Dict[str, Any]:
