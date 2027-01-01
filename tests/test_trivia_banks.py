@@ -73,7 +73,7 @@ class TestTriviaBanks(unittest.TestCase):
             self.assertNotIn(url, urls, f"Duplicate audioUrl in {q['id']}")
             urls.add(url)
 
-    def test_store_seeds_8_published_games_stages_bubble_hop_and_upgrades_decks(self):
+    def test_store_seeds_published_games_stages_bubble_hop_and_upgrades_decks(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "arcade.json"
             fresh = ArcadeStore(p)
@@ -92,9 +92,10 @@ class TestTriviaBanks(unittest.TestCase):
                 "most-likely-to",
                 "mind-dial",
                 "hidden-artist",
+                "cube-count",
             }
             self.assertEqual(ids, expected)
-            self.assertEqual(len(public_games), 12)
+            self.assertEqual(len(public_games), 13)
             for g in public_games:
                 self.assertEqual(g["maxPlayers"], 40, f"{g['id']} should support 40 players")
 
@@ -125,7 +126,7 @@ class TestTriviaBanks(unittest.TestCase):
             reloaded = ArcadeStore(p)
             self.assertIsNone(reloaded.get_game("trivia-pulse"))
             self.assertIsNone(reloaded.get_game("cosmic-creature-quiz"))
-            self.assertEqual(len(reloaded.list_public_games()), 12)
+            self.assertEqual({g["id"] for g in reloaded.list_public_games()}, expected)
             self.assertFalse(reloaded.get_game("bubble-hop")["published"])
             self.assertEqual(reloaded.get_game("bubble-hop").get("stage"), "staging")
             self.assertEqual(len(reloaded.get_game("trivia-showdown")["live"]["content"]["questions"]), len(TRIVIA_QUESTIONS))

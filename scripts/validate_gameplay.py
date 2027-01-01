@@ -68,6 +68,7 @@ PUBLISHED_EXPECTED_GAMES = [
     "most-likely-to",
     "mind-dial",
     "hidden-artist",
+    "cube-count",
 ]
 
 DEFAULT_GAME_RETRIES = 2
@@ -1887,6 +1888,84 @@ def validate_hidden_artist(client: ArcadeClient, report: ValidationReport, timeo
         sess.cleanup()
 
 
+def validate_cube_count(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
+    gid = "cube-count"
+    sess = RoomSession(client, report, gid, timeout)
+
+    def play() -> str:
+        host, _ = sess.create("host", "", join_as_player=False)
+        a = sess.join("a", "QA-Counter A")
+        b = sess.join("b", "QA-Counter B")
+        tv = sess.join_display()
+        sess.connect_sse([host, a, b, tv])
+        for action in ("start_game", "next_round", "reveal_now", "lock_scores", "reset_game"):
+            status, _ = sess.act(a, action)
+            require(status == 403, f"non-host {action} returned {status}")
+
+        require(sess.act(host, "start_game")[0] == 200, "start failed")
+        totals = {a: 0, b: 0}
+        for number, size in enumerate((3, 3, 4, 4, 4, 5, 5, 5), start=1):
+            live = sess.sse[tv].wait_for(
+                lambda room, _event: room["phase"] == "writing" and room["round"] == number,
+                desc=f"Cube Count round {number}",
+            )
+            require(live["currentPrompt"].get("faces"), "Writing view is missing the puzzle faces")
+            require(sess.act(host, "next_round")[0] == 409, "Skipped the current round")
+            guesses = {a: size * size, b: size * size + 1}
+            require(sess.act(a, "submit_answer", answer=guesses[a], round=number)[0] == 200, "First count failed")
+            observed = sess.sse[tv].wait_for(
+                lambda room, _event: room["round"] == number and any(p["id"] == a and p["locked"] for p in room["players"]),
+                desc="public lock-in progress",
+            )
+            require(all(not p["answer"] for p in observed["players"]), "TV saw an unrevealed count")
+            for viewer in (host, a, b, tv):
+                view = sess.state(viewer)
+                require(set(view["currentPrompt"]) == {"faces", "difficulty"}, "Writing exposed the answer key")
+                for player in view["players"]:
+                    mine = str(guesses[a]) if viewer == a and player["id"] == a else ""
+                    require(player["answer"] == mine and "answeredAtMs" not in player, "Private count or timing exposed")
+            require(sess.act(a, "submit_answer", answer=1, round=number)[0] == 400, "Second count accepted")
+            require(sess.act(b, "submit_answer", answer=0, round=number)[0] == 400, "Invalid count accepted")
+            require(sess.act(b, "submit_answer", answer=1, round=number - 1)[0] == 409, "Stale count accepted")
+            if number == 2:
+                require(sess.act(host, "reveal_now")[0] == 200, "Host reveal failed")
+                guesses.pop(b)
+            else:
+                require(sess.act(b, "submit_answer", answer=guesses[b], round=number)[0] == 200, "Second count failed")
+            phase = "reveal" if number == 8 else "scored"
+            reveal = sess.sse[tv].wait_for(
+                lambda room, _event: room["phase"] == phase and room["round"] == number,
+                desc=f"Cube Count reveal {number}",
+            )
+            answer = reveal["currentPrompt"]
+            grid = answer["columnHeights"]
+            total = answer["exactTotal"]
+            require(len(grid) == size and all(len(row) == size for row in grid), "Wrong reveal grid size")
+            require(total == sum(map(sum, grid)), "The height grid did not add up")
+            for player in reveal["players"]:
+                guess = guesses.get(player["id"])
+                delta = 4 if guess == total else int(guess is not None and abs(guess - total) == 1)
+                require(player["answer"] == (str(guess) if guess else ""), "Guess missing from reveal")
+                totals[player["id"]] += delta
+                require(player["lastDelta"] == delta and player["score"] == totals[player["id"]], "Wrong score")
+            if number < 8:
+                require(sess.act(host, "next_round")[0] == 200, "Next round failed")
+        require(sess.act(host, "lock_scores")[0] == 200, "Final scores failed")
+        final = sess.sse[tv].wait_for(lambda room, _event: room["phase"] == "finished", desc="Cube Count winners")
+        winners = {pid for pid, points in totals.items() if points == max(totals.values())}
+        require({p["id"] for p in final["winners"]} == winners, "Incorrect winners")
+        require(sess.act(host, "reset_game")[0] == 200, "Reset failed")
+        reset = sess.sse[tv].wait_for(lambda room, _event: room["phase"] == "lobby", desc="Cube Count reset")
+        require(reset["round"] == 0 and reset["currentPrompt"] is None, "Reset left a puzzle active")
+        require(all(p["score"] == 0 and not p["locked"] for p in reset["players"]), "Reset left player state")
+        return "8 rounds with two players and TV, private lock-in, host guards, scoring, winners and reset"
+
+    try:
+        run_check(report, gid, "full game: projected puzzle, private guesses and scoring", play, verbose)
+    finally:
+        sess.cleanup()
+
+
 def validate_mind_dial(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
     gid = "mind-dial"
     sess = RoomSession(client, report, gid, timeout)
@@ -2419,6 +2498,7 @@ GAME_VALIDATORS: Dict[str, Tuple[str, Callable[[ArcadeClient, ValidationReport, 
     "most-likely-to": ("most-likely", validate_most_likely),
     "mind-dial": ("mind-dial", validate_mind_dial),
     "hidden-artist": ("hidden-artist", validate_hidden_artist),
+    "cube-count": ("cube-count", validate_cube_count),
     "bubble-hop": ("bubble-pop", validate_bubble_hop),
 }
 

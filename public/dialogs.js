@@ -174,6 +174,22 @@ const GAME_RULES_CATALOG = [
     ],
   },
   {
+    key: "cube-count",
+    match: (id, tpl) => id === "cube-count" || tpl === "cube-count",
+    icon: "🧊",
+    badgeClass: "badge-card",
+    title: "Cube Count",
+    summary: "Count every cube in the stack and lock in your number on your phone.",
+    details: [
+      "<strong>Look closely:</strong> Include the hidden cubes that hold up the stack.",
+      "<strong>Scoring:</strong> Exact is +3, fastest exact gets +1 extra, and one away is +1.",
+      "<strong>Check the answer:</strong> The reveal shows the height of every column.",
+    ],
+    host: [
+      "Reveal early once everyone has had time to count, then advance through all eight rounds.",
+    ],
+  },
+  {
     key: "hidden-artist",
     match: (id, tpl) => id === "hidden-artist" || tpl === "hidden-artist",
     icon: "🎨",

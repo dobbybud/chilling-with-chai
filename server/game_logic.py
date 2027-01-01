@@ -16,6 +16,7 @@ import time
 from typing import Dict, List, Optional, Set, Tuple
 
 from server.identity import public_id
+from server import cube_count
 from server import hidden_artist
 from server import mind_dial
 from server import most_likely
@@ -265,6 +266,8 @@ def _build_deck_for_game(game_config: Optional[Dict], custom_prompts: Optional[L
         items = list(content.get("questions") or [])
         random.shuffle(items)
         return items
+    if template == cube_count.TEMPLATE:
+        return []
     if template == hidden_artist.TEMPLATE:
         items = [dict(c) for c in (content.get("words") or []) if isinstance(c, dict) and c.get("word")]
         random.shuffle(items)
@@ -752,6 +755,12 @@ def auto_play_bots_for_phase(room: Dict) -> None:
             for bot in bots:
                 if not bot.get("locked"):
                     submit_answer(room, bot["id"], str(random.randint(0, 100)))
+        elif template == cube_count.TEMPLATE:
+            for bot in bots:
+                if not bot["locked"]:
+                    total = room["currentPrompt"]["exactTotal"]
+                    guess = max(1, min(cube_count.MAX_COUNT, total + random.randint(-2, 2)))
+                    submit_answer(room, bot["id"], str(guess))
         elif template == hidden_artist.TEMPLATE:
             hidden_artist.bot_step(room)
         elif template == "imposter":
@@ -846,7 +855,10 @@ def start_round(room: Dict) -> None:
         p["lastSpeedBonus"] = False
         p["lastStreakBonus"] = False
         p["answeredAtMs"] = 0
-    draw_next_prompt(room)
+    if template == cube_count.TEMPLATE:
+        room["currentPrompt"] = cube_count.make_puzzle(room["round"])
+    else:
+        draw_next_prompt(room)
     if template == "trivia" and (
         room.get("settings", {}).get("alternatingTurns") or room.get("settings", {}).get("lightningMode")
     ):
@@ -1000,6 +1012,17 @@ def submit_answer(room: Dict, player_id: str, raw_answer: str) -> bool:
             return False
         room["updatedAt"] = _now_ms()
         return True
+    if cube_count.TEMPLATE == room.get("template"):
+        guess = cube_count.parse_guess(raw_answer)
+        if guess is None or player["locked"]:
+            return False
+        player["answer"] = str(guess)
+        player["locked"] = True
+        now = _now_ms()
+        previous = max((p.get("answeredAtMs", 0) for p in room["players"]), default=0)
+        player["answeredAtMs"] = max(now, previous + 1)
+        room["updatedAt"] = now
+        return True
     if hidden_artist.is_hidden_artist(room):
         ok, _outcome, _pub = hidden_artist.submit_guess(room, player, raw_answer)
         return ok
@@ -1077,7 +1100,7 @@ def unlock_answer(room: Dict, player_id: str) -> bool:
     if room["phase"] != Phases.WRITING:
         return False
     player = next((p for p in room["players"] if p["id"] == player_id), None)
-    if not player or mind_dial.is_mind_dial(room) or hidden_artist.is_hidden_artist(room):
+    if not player or room.get("template") in (cube_count.TEMPLATE, mind_dial.TEMPLATE, hidden_artist.TEMPLATE):
         return False
     player["locked"] = False
     room["updatedAt"] = _now_ms()
@@ -1143,6 +1166,12 @@ def all_voters_done(room: Dict) -> bool:
 
 def enter_reveal(room: Dict) -> None:
     template = room.get("template", "blank-slate")
+    if template == cube_count.TEMPLATE:
+        cube_count.score_round(room)
+        room["roundEndsAt"] = None
+        room["phase"] = Phases.REVEAL if room["round"] >= cube_count.ROUNDS else Phases.SCORED
+        room["updatedAt"] = _now_ms()
+        return
     if template == mind_dial.TEMPLATE:
         if room["mindDial"]["step"] != mind_dial.STEP_DIAL:
             return  # No clue yet, so there is nothing to show.
@@ -1518,6 +1547,17 @@ def finalize_round_scores(room: Dict) -> bool:
         room["phase"] = Phases.FINISHED
         room["updatedAt"] = _now_ms()
         return True
+    if template == cube_count.TEMPLATE:
+        if room["round"] != cube_count.ROUNDS:
+            return False
+        highest = max((p["score"] for p in room["players"]), default=0)
+        room["winners"] = [
+            {key: p[key] for key in ("id", "name", "color", "score")}
+            for p in room["players"] if p["score"] == highest
+        ]
+        room["phase"] = Phases.FINISHED
+        room["updatedAt"] = _now_ms()
+        return True
     if template == hidden_artist.TEMPLATE:
         room["winners"] = hidden_artist.pick_winners(room)
         room["phase"] = Phases.FINISHED
@@ -1768,6 +1808,8 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
             "text": prompt_out.get("text", ""),
             "hint": prompt_out.get("hint", ""),
         }
+    elif template == cube_count.TEMPLATE:
+        prompt_out = cube_count.public_puzzle(prompt_out, is_writing)
     elif template == hidden_artist.TEMPLATE:
         # All Hidden Artist clues/words are strictly scoped inside `hiddenArtist`.
         prompt_out = None

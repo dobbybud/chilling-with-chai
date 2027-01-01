@@ -258,6 +258,10 @@ function renderView(root) {
       bindImposterEvents(state.room);
       return;
     }
+    if (state.room.template === "cube-count" && phase !== "lobby" && phase !== "finished") {
+      mountCubeCount(root, state.room);
+      return;
+    }
     if (state.room.template === "mind-dial" && phase !== "lobby" && phase !== "finished") {
       mountMindDial(root, state.room);
       return;

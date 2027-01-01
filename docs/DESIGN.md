@@ -14,6 +14,8 @@ This document is the up-to-date architecture reference for **Chilling with Chai*
 
 ---
 
+Cube Count generates gravity-supported stacks in `server/cube_count.py`. During play the room sends projected cube faces and each player's own count. At reveal it sends the total, column heights, and scores. The phone keypad and shared display live in `public/cube-count.js`.
+
 ## High-Level Architecture
 
 ```mermaid

@@ -24,6 +24,7 @@ from server.flag_bank import FLAG_QUESTIONS
 from server.imposter_bank import get_all_imposter_words
 from server import places
 from server.melody_bank import MELODY_QUESTIONS
+from server import cube_count
 from server.hidden_artist_bank import HIDDEN_ARTIST_WORDS
 from server.mind_dial_bank import MIND_DIAL_CARDS
 from server.prompts import RAW_PROMPTS
@@ -45,7 +46,7 @@ THEMES: Dict[str, Dict[str, str]] = {
     "ocean": {"name": "Sky Teal", "accent": "#0284c7", "secondary": "#4f46e5", "cardBg": "#f0f9ff"},
 }
 
-TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "mind-dial", "hidden-artist", "custom-code")
+TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "mind-dial", "hidden-artist", cube_count.TEMPLATE, "custom-code")
 
 SAME_ANSWER_TITLE = "Think Alike"
 SAME_ANSWER_TAGLINE = "Fill in the blank. Earn 1 point for each other player who matches your answer."
@@ -78,6 +79,7 @@ INITIAL_GAME_RANK_ORDER: List[Tuple[str, ...]] = [
     ("most-likely-to", "most likely to"),
     ("mind-dial", "mind dial"),
     ("hidden-artist", "hidden artist"),
+    (cube_count.TEMPLATE, "cube count"),
 ]
 
 RANKING_WINDOW_DAYS = 14
@@ -668,6 +670,20 @@ def _default_games() -> List[Dict]:
         },
     }
 
+    cube_count_live = {
+        "id": cube_count.TEMPLATE,
+        "slug": cube_count.TEMPLATE,
+        "title": "Cube Count",
+        "tagline": "Count every cube, including the ones holding up the stack.",
+        "icon": "🧊",
+        "template": cube_count.TEMPLATE,
+        "theme": "ocean",
+        "minPlayers": 2,
+        "maxPlayers": 40,
+        "settings": {"roundCount": cube_count.ROUNDS, "timerSeconds": cube_count.TIMER_SECONDS},
+        "content": {},
+    }
+
     hidden_artist_live = {
         "id": "hidden-artist",
         "slug": "hidden-artist",
@@ -703,6 +719,7 @@ def _default_games() -> List[Dict]:
         wrap(most_likely_live, featured=True),
         wrap(mind_dial_live, featured=True),
         wrap(hidden_artist_live, featured=True),
+        wrap(cube_count_live, featured=True),
     ]
 
 

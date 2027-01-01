@@ -278,7 +278,9 @@ function renderTeamLobby(room, me) {
 }
 
 function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
-  const timerOptions = room.template === "hidden-artist"
+  const timerOptions = room.template === "cube-count"
+    ? [25, 30, 45, 60, 0].map((v) => ({ v, label: v ? `${v}s` : "Off" }))
+    : room.template === "hidden-artist"
     ? [
         { v: 0, label: "Off" },
         { v: 45, label: "45s" },
@@ -349,6 +351,8 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
           ? renderMindDialSettings(room)
           : room.template === "hidden-artist"
           ? renderHiddenArtistSettings(room)
+          : room.template === "cube-count"
+          ? ""
           : `<div class="seg-group">
                <span class="field-label">${
                  room.template === "bubble-pop"

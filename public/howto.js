@@ -93,6 +93,11 @@ function howtoSteps(key, gameId = "") {
       [tv(text(100, 40, "Cold  ↔  Hot", "soft", 12) + chip(52, 52, 96, "Clue: “Soup”", "primary", 28, 12)), "They give a clue for that spot."],
       [tv(dial(112, 120) + text(26, 94, "Cold", "ink", 9) + text(175, 94, "Hot", "ink", 9)), "Turn your dial. Closer scores more."],
     ],
+    "cube-count": () => [
+      [tv('<polygon class="hp-card" points="100,21 126,34 100,47 74,34"/><polygon class="hp-primary" points="74,34 100,47 100,73 74,60"/><polygon class="hp-teal" points="100,47 126,34 126,60 100,73"/>' + text(100, 90, "Count every cube", "ink")), "Count the cubes, including hidden supports."],
+      [phone(text(100, 24, "Your count", "soft") + chip(58, 36, 84, "12", "card", 24, 13) + chip(58, 70, 84, "Lock In Count", "primary", 22) + tap(130, 86)), "Lock in your number on your phone."],
+      [tv(text(100, 33, "Exact Count: 12", "ink", 14) + chip(30, 47, 140, "Exact +3   Fastest +1", "teal", 22) + text(100, 88, "One away +1", "soft", 11)), "Check the column heights and see who scored."],
+    ],
     "hidden-artist": () => [
       [phone(text(100, 22, "Pick a secret word", "soft", 9) + howtoChoices(["Cat", "Rocket", "Teapot"], 1)), "One player picks a word in secret."],
       [phone(text(100, 20, "Draw it live", "soft", 9) + box(58, 28, 84, 58, "card") + `<path class="hp-needle" fill="none" stroke-linecap="round" stroke-linejoin="round" d="M76 70 Q94 38 118 66 T130 44"/>` + chip(60, 92, 34, "Undo", "card", 16, 8) + chip(106, 92, 34, "Clear", "coral", 16, 8)), "Draw on your phone for everyone to see."],

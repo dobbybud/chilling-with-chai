@@ -28,7 +28,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from server import daily, geo, hidden_artist, insights as insights_mod, mind_dial, most_likely
+from server import cube_count, daily, geo, hidden_artist, insights as insights_mod, mind_dial, most_likely
 from server.identity import hide_keys, keys_from_ids
 from server.auth import (
     ADMIN_INVITE_CODE,
@@ -1713,6 +1713,9 @@ def handle_action(
         if action_type in ("start_game", "next_round"):
             if client_id != room["hostId"]:
                 return 403, {"type": "error", "message": "Only the host can start the game."}
+            if (room.get("template") == cube_count.TEMPLATE and action_type == "next_round"
+                    and room["phase"] != Phases.SCORED):
+                return 409, {"type": "error", "message": "Finish this round first."}
             if room.get("template") == "codenames":
                 ok_start, start_err = codenames_validate_start(room)
                 if not ok_start:
@@ -1899,6 +1902,8 @@ def handle_action(
             return 200, {"ok": True}
 
         if action_type == "skip_prompt":
+            if room.get("template") == cube_count.TEMPLATE:
+                return 409, {"type": "error", "message": "Reveal the current stack to move on."}
             if skip_prompt(room):
                 auto_play_bots_for_phase(room)
                 broadcast_room(room, event="prompt_skipped")
@@ -1922,6 +1927,9 @@ def handle_action(
                         # and put this phone back on the drawing screen.
                         return 200, {"ok": True, "outcome": outcome}
                 return 200, {"ok": False}
+            is_cube_count = room.get("template") == cube_count.TEMPLATE
+            if is_cube_count and data.get("round") != room["round"]:
+                return 409, {"type": "error", "message": "This stack has changed."}
             if submit_answer(room, client_id, data.get("answer", "")):
                 if all_active_players_locked(room):
                     enter_reveal(room)
@@ -1936,6 +1944,8 @@ def handle_action(
                     if room.get("template") == "starshot":
                         trigger_starshot_live_validation(room, client_id)
                     broadcast_room(room, event="answer_locked")
+            elif is_cube_count:
+                return 400, {"type": "error", "message": "A guess must be 1 to 125 and can only be locked once."}
             return 200, {"ok": True}
 
         if action_type == "submit_vote":
