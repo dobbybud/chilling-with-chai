@@ -23,6 +23,12 @@ class TestReleaseTrain(unittest.TestCase):
     def test_cuts_when_nothing_waits(self):
         self.assertTrue(cut([publish(LIVE)]))
 
+    def test_the_version_is_found_after_a_title_somebody_typed(self):
+        # publish.yml adds the full version to every title.
+        back = publish(LIVE, minute=9)
+        back["display_title"] = f"Going back, scores broken · {LIVE}"
+        self.assertFalse(cut([publish(LIVE), publish("b" * 7, minute=5), back]))
+
     def test_a_waiting_or_running_release_locks_staging(self):
         self.assertFalse(cut([publish("b" * 7, "waiting", None)]))
         self.assertFalse(cut([publish("b" * 7, "in_progress", None)]))
@@ -81,6 +87,17 @@ class TestReleaseTrain(unittest.TestCase):
         self.assertEqual(withdrawn("b" * 40, "a" * 7), [])
         self.assertEqual(withdrawn(LIVE, HEAD), [])
         self.assertEqual(train.replaced([publish("b" * 7, "waiting", None)], "", HEAD, older), [])
+
+    def test_a_failed_update_puts_the_waiting_version_back(self):
+        def back(live, publishes=(), tests=()):
+            return train.put_back([*publishes, publish(live)], tests, live, older)[:1]
+
+        waiting = publish("b" * 7, "waiting", None, 5)
+        self.assertEqual(back(LIVE, [waiting]), "b")
+        self.assertEqual(back(LIVE, tests=[{"head_sha": "b" * 40, "status": "in_progress"}]), "b")  # its results are due
+        self.assertEqual(back(LIVE), "")
+        self.assertEqual(back("b" * 40, [publish("a" * 7, "waiting", None, 5)]), "")  # going back is not tried on Staging
+        self.assertEqual(train.put_back([waiting], [], "", older), "")
 
 
 if __name__ == "__main__":

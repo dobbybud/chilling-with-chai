@@ -10,6 +10,7 @@ Supports three real-time party-game templates on one shared room/QR/SSE engine:
 """
 
 import random
+import secrets
 import re
 import time
 from typing import Dict, List, Optional, Set, Tuple
@@ -543,6 +544,7 @@ def _drop_left_players(room: Dict) -> None:
 
 
 def remove_player(room: Dict, player_id: str) -> None:
+    _remember_spymasters(room)  # before they go, so that leaving and joining again changes nothing
     room["players"] = [p for p in room["players"] if p["id"] != player_id]
     for g in room["groups"]:
         g["playerIds"] = [pid for pid in g["playerIds"] if pid != player_id]
@@ -1093,11 +1095,11 @@ def all_active_players_locked(room: Dict) -> bool:
 
 def enter_voting(room: Dict) -> None:
     entries = []
-    for idx, p in enumerate(room["players"]):
+    for p in room["players"]:
         ans = (p.get("answer") or "").strip()
         if not ans:
             continue
-        entries.append({"id": f"v-{idx + 1}", "playerId": p["id"], "text": ans, "votes": []})
+        entries.append({"id": f"v-{secrets.token_hex(4)}", "playerId": p["id"], "text": ans, "votes": []})
     random.shuffle(entries)
     room["voteEntries"] = entries
     for p in room["players"]:
@@ -1790,8 +1792,10 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
             )
             if template == "bubble-pop"
             else 0,
-            # Never leak other players' answers while writing!
-            "answer": p["answer"] if (not is_writing or p["id"] == viewer_id) else "",
+            # Never leak other players' answers while writing, or who wrote what while voting.
+            "answer": p["answer"]
+            if p["id"] == viewer_id or not (is_writing or (is_voting and template == "prompt-vote"))
+            else "",
         }
         for p in room["players"]
     ]
@@ -2238,6 +2242,7 @@ def trivia_randomize_teams(room: Dict) -> bool:
     teams = get_trivia_teams(room)
     if not teams or not room["players"] or _mind_dial_teams_are_fixed(room):
         return False
+    _remember_spymasters(room)
     shuffled = list(room["players"])
     random.shuffle(shuffled)
     for i, p in enumerate(shuffled):
@@ -2362,6 +2367,20 @@ def codenames_validate_start(room: Dict) -> Tuple[bool, str]:
     return True, ""
 
 
+def _remember_spymasters(room: Dict) -> None:
+    """Before roles change in a game: whoever has seen the key may not guess in that game."""
+    cn = room.get("codenames")
+    if not cn or room.get("isPreview") or room.get("phase") in (Phases.LOBBY, Phases.FINISHED):
+        return
+    seen = set(cn.get("sawKey") or [])
+    seen.update(p["id"] for p in room["players"] if p.get("cnRole") == "spymaster")
+    cn["sawKey"] = sorted(seen)
+
+
+def _saw_key(room: Dict, player_id: str) -> bool:
+    return player_id in ((room.get("codenames") or {}).get("sawKey") or [])
+
+
 def codenames_assign_role(room: Dict, player_id: str, team: str, cn_role: str) -> bool:
     if room.get("template") != "codenames":
         return False
@@ -2374,6 +2393,7 @@ def codenames_assign_role(room: Dict, player_id: str, team: str, cn_role: str) -
         return False
     if clean_role not in ("operative", "spymaster"):
         clean_role = "operative"
+    _remember_spymasters(room)
     # Keep at most one active spymaster per team (in non-preview mode)
     if clean_role == "spymaster" and not room.get("isPreview"):
         for other in room["players"]:
@@ -2388,6 +2408,7 @@ def codenames_assign_role(room: Dict, player_id: str, team: str, cn_role: str) -
 def codenames_randomize_teams(room: Dict) -> bool:
     if room.get("template") != "codenames" or not room["players"]:
         return False
+    _remember_spymasters(room)
     shuffled = list(room["players"])
     random.shuffle(shuffled)
     for i, p in enumerate(shuffled):
@@ -2501,7 +2522,7 @@ def codenames_guess_card(room: Dict, player_id: str, card_index: int) -> Optiona
         (player and player.get("team") == cn["turn"] and player.get("cnRole") == "operative")
         or (is_host and (not player or player.get("cnRole") != "spymaster" or room.get("isPreview")))
     )
-    if not is_allowed:
+    if not is_allowed or _saw_key(room, player_id):
         return None
 
     team = cn["turn"]
@@ -2734,13 +2755,12 @@ def _imposter_waiting_ids(imp: Dict) -> set:
 
 
 def _imposter_handle_late_join(room: Dict, player_id: str) -> None:
-    """Place a mid-round joiner at the end of the clue order, or hold them until the next round."""
+    """Somebody who joins mid-round waits for the next one, without the word."""
     imp = room.get("imposter")
     if not imp:
         return
-    order = imp.setdefault("speakingOrder", [])
     # Players already in this round who left and rejoined stay active instead of waiting.
-    if player_id in order:
+    if player_id in (imp.get("speakingOrder") or []):
         clues = imp.get("clues") or {}
         votes = imp.get("votes") or {}
         for p in room["players"]:
@@ -2751,19 +2771,9 @@ def _imposter_handle_late_join(room: Dict, player_id: str) -> None:
                     p["vote"] = votes[player_id]
                 break
         return
-    if room.get("phase") == Phases.WRITING and imp.get("subPhase") == "clues":
-        clues = imp.get("clues") or {}
-        all_previous_posted = bool(order) and all(pid in clues for pid in order)
-        order.append(player_id)
-        if all_previous_posted:
-            imp["speakerIndex"] = len(order) - 1
-        late = imp.setdefault("lateJoinerIds", [])
-        if player_id not in late:
-            late.append(player_id)
-    else:
-        waiting = imp.setdefault("waitingPlayerIds", [])
-        if player_id not in waiting:
-            waiting.append(player_id)
+    waiting = imp.setdefault("waitingPlayerIds", [])
+    if player_id not in waiting:
+        waiting.append(player_id)
 
 
 def imposter_submit_clue(room: Dict, player_id: str, raw_clue: str) -> bool:
@@ -3031,9 +3041,7 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
     imposter_ids = list(imp.get("imposterIds") or [])
     waiting_ids = list(imp.get("waitingPlayerIds") or [])
     waiting_set = set(waiting_ids)
-    late_joiner_ids = list(imp.get("lateJoinerIds") or [])
     is_waiting_viewer = viewer_id in waiting_set
-    is_late_clue_viewer = viewer_id in late_joiner_ids
 
     viewer_role = "spectator"
     viewer_word = ""
@@ -3086,7 +3094,6 @@ def _serialize_imposter_for_client(room: Dict, viewer_id: str) -> Dict:
         "myVote": my_vote,
         "waitingPlayerIds": waiting_ids,
         "viewerWaiting": is_waiting_viewer,
-        "viewerJoinedLate": is_late_clue_viewer,
         # Strictly scoped private viewer fields
         "viewerRole": viewer_role,
         "secretWord": imp.get("secretWord", "") if is_round_over else viewer_word,

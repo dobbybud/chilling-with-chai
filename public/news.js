@@ -2,7 +2,7 @@
 // new thing: the day it ships, a few words, and the page it opens. The line hides
 // itself after 14 days.
 const CHAI_NEWS = {
-  date: "2026-12-27",
-  text: "Sankranti party games",
-  href: "/sankranti-games",
+  date: "2026-12-31",
+  text: "Hidden Artist",
+  href: "/holiday-party-games",
 };

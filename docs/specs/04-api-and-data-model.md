@@ -86,7 +86,7 @@ Every request sends `{ type, clientId, code?, ... }`:
 | `kick_player` | `playerId` | Host removes a player from the room |
 | `add_bots` | `count?` | Adds simulated bots (`isPreview` rooms only) |
 | `start_game` / `next_round` | — | Starts a round (auto-adds bots if `< 2` players) and triggers bot actions |
-| `skip_prompt` | — | Draws a fresh prompt during `writing` and resets timer |
+| `skip_prompt` | — | Draws a fresh prompt during `writing` and resets timer. Host only; in Mind Dial the clue giver may also use it |
 | `submit_answer` | `answer` | Submits/locks answer (or immediately scores + advances in Trivia Lightning mode) |
 | `unlock_answer` | — | Unlocks caller's answer during `writing` |
 | `submit_vote` | `entryId` | Casts anonymous vote in `prompt-vote` (blocks self-vote) |
@@ -95,15 +95,17 @@ Every request sends `{ type, clientId, code?, ... }`:
 | `split_player` | `groupId`, `playerId` | Host splits a player out of a `blank-slate` group on Reveal |
 | `lock_scores` | — | Applies round points and transitions to `scored` or `finished` |
 | `reset_game` | — | Returns room to `lobby`, resets scores (keeps remaining deck so Play Again avoids repeats) |
+| `end_game` | — | Host ends a game partway from the room menu: back to `lobby` with scores cleared, not counted as a replay |
+| `host_alive` | — | Sent by the host's page, and by a player shown as away, so that a former host is shown as connected again |
 | `bubble_pop` | `bonus?` | Records popped word, awards `(10 + bonus) * streakMult`, checks 25-word win |
 | `bubble_burst` | — | Deducts 1 life, eliminates at 0, checks last-stick-standing win |
 | `trivia_set_team` | `playerId?`, `team` | Moves player to `red`/`blue`/`green`/`amber` |
 | `trivia_set_scribe` | `playerId?` | Assigns single Scribe for a Trivia team |
 | `trivia_randomize_teams` | — | Host randomly balances players across configured teams |
-| `cn_set_role` | `playerId?`, `team`, `cnRole` | Assigns Codenames team (`red`/`blue`) and role (`spymaster`/`operative`) |
+| `cn_set_role` | `playerId?`, `team`, `cnRole` | Assigns Codenames team (`red`/`blue`) and role (`spymaster`/`operative`). Players set their own in the lobby; during a game only the Host may change roles |
 | `cn_randomize_teams` | — | Host shuffles teams and assigns 1 Spymaster per team |
 | `cn_give_clue` | `word`, `count` | Active Spymaster submits clue + count (`0..9`) |
-| `cn_guess` | `index` | Active Operative (or Host) reveals card `0..24` |
+| `cn_guess` | `index` | Active Operative (or Host) reveals card `0..24`. Nobody who was a Spymaster in this game |
 | `cn_end_turn` | — | Active Operative (or Host) passes remaining guesses |
 | `cn_request_hint` | — | Active Spymaster spends 1 of 2 game hints for safe AI/curated theme suggestions |
 

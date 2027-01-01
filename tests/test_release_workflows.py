@@ -16,6 +16,7 @@ class TestReleaseWorkflows(unittest.TestCase):
         self.assertIn("\njobs:\n  tests:", text)  # the rule that protects main requires this name
         self.assertNotIn(": write", text)
         self.assertNotIn("${{ secrets", text)
+        self.assertIn("run: python3 scripts/check_saved_data.py\n", text)
 
     def test_a_ready_pr_only_starts_our_own_workflow_on_main(self):
         text = read("check.yml")
@@ -32,6 +33,23 @@ class TestReleaseWorkflows(unittest.TestCase):
         self.assertNotIn("pull_request:", text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertNotIn("ref: ${{", text)
+
+    def test_a_release_that_failed_is_reported_at_once(self):
+        for name in ("publish.yml", "stage.yml"):
+            job = read(name).split("\n  tell-admin:\n")[1]
+            self.assertIn("    if: ${{ failure() }}\n", job)
+            self.assertIn('pending.yml/dispatches" -f ref=main -f "inputs[failed_run]=$GITHUB_RUN_ID"', job)
+            self.assertNotIn("id-token", job)
+        text = read("pending.yml")
+        self.assertIn("          FAILED_RUN: ${{ inputs.failed_run }}\n", text)
+        self.assertIn("fetch-depth: 0", text)  # without the history, going back is not noticed
+
+    def test_a_failed_version_gets_one_more_try_and_then_makes_room_for_the_waiting_one(self):
+        stage_job = read("stage.yml").split("\n  stage:\n")[1].split("\n  wait-for-results:\n")[0]
+        self.assertEqual(stage_job.count("./scripts/deploy_staging.sh\n") + stage_job.count("./scripts/deploy_staging.sh ||"), 2)
+        # In the same job, so that no newer version is put on Staging in between.
+        self.assertLess(stage_job.index("id: deploy\n"), stage_job.index("release_train.py put-back"))
+        self.assertIn("always() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled')", stage_job)
 
     def test_the_cut_only_starts_staging_and_itself(self):
         text = read("cut.yml")
@@ -81,6 +99,8 @@ class TestReleaseWorkflows(unittest.TestCase):
     def test_only_the_job_that_waits_for_the_owner_can_sign_in_to_production(self):
         text = read("publish.yml")
         self.assertIn("\non:\n  workflow_dispatch:\n", text)
+        # Without the version at the end of the title, going back would not pause the cut.
+        self.assertIn("\nrun-name: ${{ format('{0} · {1}', inputs.title || 'Publish', inputs.version) }}\n", text)
         request_job, publish_job = text.split("\n  publish:\n")
         self.assertIn("    needs: request\n", publish_job)
         self.assertIn("    environment:\n      name: production\n", publish_job)
