@@ -437,12 +437,14 @@ function updateTopbar() {
         const limit = state.room.tippingPoint?.limit || 13;
         label += ` of ${count} · Limit: ${limit}`;
         compact += `/${count} · Lim ${limit}`;
-      } else if (template === "most-likely" || template === "mind-dial" || template === "hidden-artist") {
+      } else if (template === "most-likely" || template === "keep-one" || template === "mind-dial" || template === "hidden-artist") {
         const defaultCount =
           template === "hidden-artist"
             ? state.room.hiddenArtist?.totalRounds || Math.max(1, state.room.players.length)
             : template === "most-likely"
             ? 10
+            : template === "keep-one"
+            ? 7
             : 8;
         const count = Math.max(round, settings.roundCount || defaultCount);
         label += ` of ${count}`;
