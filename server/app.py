@@ -176,6 +176,28 @@ def release_paused(merged_prs: List[Dict], runs: List[Dict]) -> bool:
     return bool(released[0]) and any(at > released[0] for at in released[1:])
 
 
+def waiting_version_not_on_staging(merged_prs: List[Dict], live_sha: str, staging_sha: str, runs: List[Dict]) -> str:
+    """The version that Admin is asked to approve, if Staging shows another one. Otherwise empty.
+
+    A request to go back to an older version is never on Staging, so it does not count. A version that is
+    not among the latest merged PRs is older than all of them, so it is such a request too.
+    """
+    waiting = [run for run in runs if run["workflow"] == "publish" and run["status"] == "waiting"]
+    waiting.sort(key=lambda run: run["createdAt"], reverse=True)
+
+    def merged_at(sha: str) -> str:
+        return next((pr["mergedAt"] for pr in merged_prs if sha and str(pr.get("sha") or "").startswith(sha)), "")
+
+    live_at = merged_at(live_sha)
+    for run in waiting:
+        sha, at = run["sha"], merged_at(run["sha"])
+        if not at or (live_at and at <= live_at):
+            continue
+        same = bool(sha and staging_sha) and (sha.startswith(staging_sha) or staging_sha.startswith(sha))
+        return "" if same or not staging_sha else sha
+    return ""
+
+
 def with_release_state(merged_prs: List[Dict], live_sha: str, staging_sha: str, runs: List[Dict]) -> List[Dict]:
     """Say for each merged PR if it is live, if Staging has it, and what its release is waiting for.
 
@@ -617,6 +639,9 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
             "stagingChecks": staging_checks,
             "stagingReportUrl": store.staging_report_url(),
             "releasePaused": release_paused(merged_prs, release_runs),
+            "waitingShaNotOnStaging": waiting_version_not_on_staging(
+                merged_prs, get_deploy_git_info()["gitSha"], staging["gitSha"], release_runs
+            ),
             "openPrs": open_prs,
             "mergedPrs": with_release_state(
                 merged_prs, get_deploy_git_info()["gitSha"], staging["gitSha"], release_runs
@@ -1642,15 +1667,9 @@ def handle_action(
             broadcast_room(room, event="round_started")
             return 200, {"ok": True}
 
-        if (
-            action_type in ("skip_prompt", "reveal_now")
-            and most_likely.is_most_likely(room)
-            and client_id != room["hostId"]
-        ):
-            return 403, {"type": "error", "message": "Only the host can skip a card or show the votes early."}
-
-        if mind_dial.is_mind_dial(room) and action_type in ("skip_prompt", "reveal_now", "md_pass_clue"):
-            if client_id != room["hostId"] and not (action_type == "skip_prompt" and mind_dial.may_change_card(room, client_id)):
+        # One place for every game. In Mind Dial the clue giver may also change their card.
+        if action_type in ("skip_prompt", "reveal_now", "md_pass_clue") and client_id != room["hostId"]:
+            if not (action_type == "skip_prompt" and mind_dial.is_mind_dial(room) and mind_dial.may_change_card(room, client_id)):
                 return 403, {"type": "error", "message": "Only the host can do that."}
 
         if hidden_artist.is_hidden_artist(room) and action_type in ("skip_prompt", "reveal_now", "ha_pass_artist"):
@@ -1884,6 +1903,9 @@ def handle_action(
             target_id = str(data.get("playerId") or client_id).strip()
             if target_id != client_id and client_id != room["hostId"]:
                 return 403, {"type": "error", "message": "Only the host can assign other players' roles."}
+            playing = room["phase"] not in (Phases.LOBBY, Phases.FINISHED) and not room.get("isPreview")
+            if playing and client_id != room["hostId"]:
+                return 403, {"type": "error", "message": "Only the host can change roles during a game."}
             if codenames_assign_role(room, target_id, data.get("team", ""), data.get("cnRole", "operative")):
                 broadcast_room(room, event="cn_updated")
             return 200, {"ok": True}
@@ -2353,6 +2375,23 @@ def render_seo_index_html(
 class GreatMindsHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        # With a body, the connection is kept only when _read_json has read all of it.
+        self._keep_alive_if_read = None
+        lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding") or [v.strip() for v in lengths] not in ([], ["0"]):
+            if self.command == "POST" and len(lengths) == 1 and not self.headers.get("Transfer-Encoding"):
+                self._keep_alive_if_read = self.close_connection
+            self.close_connection = True
+        return True
+
+    def end_headers(self) -> None:
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
+        super().end_headers()
+
     def address_string(self) -> str:
         return "-"  # the app's logs never hold an address
 
@@ -2410,7 +2449,10 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > 512 * 1024:
             return None
         try:
-            parsed = json.loads(self.rfile.read(length).decode("utf-8"))
+            raw = self.rfile.read(length)
+            if len(raw) == length and getattr(self, "_keep_alive_if_read", None) is not None:
+                self.close_connection = self._keep_alive_if_read
+            parsed = json.loads(raw.decode("utf-8"))
             return parsed if isinstance(parsed, dict) else None
         except (ValueError, UnicodeDecodeError):
             return None

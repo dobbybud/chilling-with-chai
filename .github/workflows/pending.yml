@@ -1,7 +1,8 @@
 name: Pending work
 
 # Keeps the public page of pending work up to date (docs/JOIN_WITH_AGENTS.md), frees claims that have had no PR
-# for 6 hours, and starts the full check of each PR that is ready.
+# for 6 hours, and starts the full check of each PR that is ready. It also tells Admin, in a comment on that page, when
+# releases are paused, a version failed on Staging or its results are late.
 on:
   schedule:
     - cron: "7,37 * * * *"
@@ -12,6 +13,10 @@ on:
   issue_comment:
     types: [created]
   workflow_dispatch:
+    inputs:
+      failed_run:
+        description: "The run of publish.yml or stage.yml that has just failed, so that Admin hears about it at once"
+        required: false
 
 permissions: {}
 
@@ -30,17 +35,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: read # releases that wait for approval
+      actions: read # releases that wait for approval, or stopped
       contents: read
       issues: write
       pull-requests: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0 # tells whether the live site was taken back to an older version
           persist-credentials: false
       - name: Update the page
         env:
           GH_TOKEN: ${{ github.token }}
+          FAILED_RUN: ${{ inputs.failed_run }}
         run: python3 scripts/release_pipeline.py --repo "$GITHUB_REPOSITORY" update-pending
       - name: Start the checks that are due
         env:

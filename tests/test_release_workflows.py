@@ -34,6 +34,23 @@ class TestReleaseWorkflows(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertNotIn("ref: ${{", text)
 
+    def test_a_release_that_failed_is_reported_at_once(self):
+        for name in ("publish.yml", "stage.yml"):
+            job = read(name).split("\n  tell-admin:\n")[1]
+            self.assertIn("    if: ${{ failure() }}\n", job)
+            self.assertIn('pending.yml/dispatches" -f ref=main -f "inputs[failed_run]=$GITHUB_RUN_ID"', job)
+            self.assertNotIn("id-token", job)
+        text = read("pending.yml")
+        self.assertIn("          FAILED_RUN: ${{ inputs.failed_run }}\n", text)
+        self.assertIn("fetch-depth: 0", text)  # without the history, going back is not noticed
+
+    def test_a_failed_version_gets_one_more_try_and_then_makes_room_for_the_waiting_one(self):
+        stage_job = read("stage.yml").split("\n  stage:\n")[1].split("\n  wait-for-results:\n")[0]
+        self.assertEqual(stage_job.count("./scripts/deploy_staging.sh\n") + stage_job.count("./scripts/deploy_staging.sh ||"), 2)
+        # In the same job, so that no newer version is put on Staging in between.
+        self.assertLess(stage_job.index("id: deploy\n"), stage_job.index("release_train.py put-back"))
+        self.assertIn("always() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled')", stage_job)
+
     def test_the_cut_only_starts_staging_and_itself(self):
         text = read("cut.yml")
         self.assertIn("\n  schedule:\n", text)

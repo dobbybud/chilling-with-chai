@@ -621,24 +621,23 @@ OCCASION_PAGES: Dict[str, Dict[str, Any]] = {
         "title": "Free Holiday Party Games on Phones & TV",
         "seoTitle": "Free Holiday Party Games on Phones & TV (Up to 40 Players) | Chilling with Chai",
         "description": (
-            "Host unforgettable holiday party games free in your browser — Think Alike, Code Rush, "
-            "Shooting Stars, Melody Maestro, Trivia Showdown, Flag Quest & Quick Bluff. No downloads!"
+            "Play free party games on New Year’s Eve and other holidays. Draw and guess in "
+            "Hidden Artist, or pick Holiday cards in Quick Bluff and Trivia Showdown."
         ),
         "intro": (
-            "Gather everyone around the living-room TV with just their phones. Every Chilling with Chai "
-            "game is free, browser-based, supports up to 40 players, and starts in under 10 seconds with "
-            "no accounts or downloads."
+            "Get the group playing before the New Year’s Eve countdown. Try Hidden Artist, our newest "
+            "draw-and-guess game, or choose Holiday under Theme in Quick Bluff or Trivia Showdown."
         ),
         "accent": "#d97706",
         "gameSlugs": [
+            "hidden-artist",
+            "quick-bluff",
+            "trivia-showdown",
             "great-minds",
             "code-rush",
             "shooting-stars",
             "melody-maestro",
-            "trivia-showdown",
             "mind-dial",
-            "hidden-artist",
-            "quick-bluff",
             "most-likely-to",
             "imposter-word",
             "flag-quest",
