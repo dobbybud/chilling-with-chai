@@ -266,9 +266,12 @@ function renderView(root) {
       mountHiddenArtist(root, state.room);
       return;
     }
-    if (state.room.template === "tipping-point" && phase !== "lobby" && phase !== "finished") {
-      mountTippingPoint(root, state.room);
-      return;
+    if (state.room.template === "tipping-point") {
+      if (phase !== "lobby" && phase !== "finished" && state.room.round) {
+        mountTippingPoint(root, state.room);
+        return;
+      }
+      resetTippingPointState();
     }
     if (state.room.template === "most-likely" && phase !== "lobby") root.innerHTML = renderMostLikelyPlay(state.room);
     else if (state.room.template === "keep-one" && phase !== "lobby") root.innerHTML = renderKeepOnePlay(state.room);

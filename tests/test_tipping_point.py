@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server import room_persistence, store as store_mod, tipping_point
+from server import app as app_mod, room_persistence, store as store_mod, tipping_point
 from server.game_logic import (
     Phases,
     add_or_reconnect_player,
@@ -19,6 +19,7 @@ from server.game_logic import (
     start_round,
     submit_answer,
     switch_room_game,
+    unlock_answer,
 )
 from server.store import ArcadeStore
 
@@ -154,6 +155,86 @@ class TestTippingPointLogic(unittest.TestCase):
         switch_room_game(room, copy.deepcopy(GAMES["great-minds"]))
         self.assertIsNone(serialize_room_for_client(room, "p0")["tippingPoint"])
 
+    def test_unlock_answer_clears_secret_load_during_writing(self):
+        room = make_room(3)
+        start_round(room)
+        self.assertTrue(submit_answer(room, "p0", {"platform": "B", "weight": 4}))
+        self.assertIn("p0", room["tippingPoint"]["loads"])
+        self.assertTrue(unlock_answer(room, "p0"))
+        self.assertNotIn("p0", room["tippingPoint"]["loads"])
+        p0 = next(p for p in room["players"] if p["id"] == "p0")
+        self.assertFalse(p0["locked"])
+        view = serialize_room_for_client(room, "p0")["tippingPoint"]
+        self.assertIsNone(view["myLoad"])
+        sub = next(s for s in view["submissions"] if s["playerId"] == "p0")
+        self.assertFalse(sub["submitted"])
+        self.assertIsNone(sub["platform"])
+        self.assertIsNone(sub["weight"])
+        # Unlocking outside writing fails
+        enter_reveal(room)
+        self.assertFalse(unlock_answer(room, "p1"))
+
+    def test_handle_action_host_only_403_guards_for_player_and_tv(self):
+        h_id, p2_id, p3_id, tv_id = "tp-guard-h", "tp-guard-p2", "tp-guard-p3", "tp-guard-tv"
+        st, created = app_mod.handle_action({
+            "type": "create_room",
+            "clientId": h_id,
+            "gameId": "tipping-point",
+            "joinAsPlayer": True,
+            "name": "Host",
+            "testRoom": True,
+        })
+        self.assertEqual(st, 200)
+        code = created["code"]
+        try:
+            for cid, name in ((p2_id, "Player2"), (p3_id, "Player3")):
+                st_j, _ = app_mod.handle_action({"type": "join_room", "code": code, "clientId": cid, "name": name})
+                self.assertEqual(st_j, 200)
+            st_tv, res_tv = app_mod.handle_action({"type": "join_room", "code": code, "clientId": tv_id, "asDisplay": True})
+            self.assertEqual((st_tv, res_tv.get("role")), (200, "display"))
+
+            # Lobby host-only guards
+            for action, extra in (
+                ("update_settings", {"roundCount": 4, "timerSeconds": 0}),
+                ("start_game", {}),
+                ("reset_game", {}),
+            ):
+                for cid in (p2_id, tv_id):
+                    st_g, _ = app_mod.handle_action({"type": action, "code": code, "clientId": cid, **extra})
+                    self.assertEqual(st_g, 403, f"Expected 403 for {cid} on {action} in lobby")
+
+            # Host configures 1-round game with no timer and starts
+            st_u, _ = app_mod.handle_action({
+                "type": "update_settings", "code": code, "clientId": h_id, "roundCount": 4, "timerSeconds": 0,
+            })
+            self.assertEqual(st_u, 200)
+            st_s, _ = app_mod.handle_action({"type": "start_game", "code": code, "clientId": h_id})
+            self.assertEqual(st_s, 200)
+
+            # Writing host-only guards
+            for action in ("skip_prompt", "reveal_now", "reset_game"):
+                for cid in (p2_id, tv_id):
+                    st_g, _ = app_mod.handle_action({"type": action, "code": code, "clientId": cid})
+                    self.assertEqual(st_g, 403, f"Expected 403 for {cid} on {action} in writing")
+
+            # Scored phase guard on next_round
+            st_r, _ = app_mod.handle_action({"type": "reveal_now", "code": code, "clientId": h_id})
+            self.assertEqual(st_r, 200)
+            self.assertEqual(app_mod.rooms[code]["phase"], Phases.SCORED)
+            for cid in (p2_id, tv_id):
+                st_g, _ = app_mod.handle_action({"type": "next_round", "code": code, "clientId": cid})
+                self.assertEqual(st_g, 403, f"Expected 403 for {cid} on next_round in scored")
+
+            # Advance to final round reveal phase and verify lock_scores guard
+            app_mod.rooms[code]["round"] = 4
+            app_mod.rooms[code]["phase"] = Phases.REVEAL
+            for cid in (p2_id, tv_id):
+                st_g, _ = app_mod.handle_action({"type": "lock_scores", "code": code, "clientId": cid})
+                self.assertEqual(st_g, 403, f"Expected 403 for {cid} on lock_scores in reveal")
+        finally:
+            for cid in (p2_id, p3_id, tv_id, h_id):
+                app_mod.handle_action({"type": "leave_room", "code": code, "clientId": cid})
+
 
 class TestTippingPointCatalogAndUI(unittest.TestCase):
     def test_catalog_entry_and_frontend_contracts(self):
@@ -176,6 +257,7 @@ class TestTippingPointCatalogAndUI(unittest.TestCase):
         self.assertIn("Reveal Platforms", js)
         self.assertIn("Next Round", js)
         self.assertIn("renderTimerMarkup(", js)
+        self.assertIn("resetTippingPointState(", js)
         self.assertIn("prefers-reduced-motion: reduce", css)
         self.assertIn('html[data-theme="dark"]', css)
 

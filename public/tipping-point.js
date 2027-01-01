@@ -310,7 +310,20 @@ function renderTippingPointRevealSide(room) {
     </div>`;
 }
 
+function resetTippingPointState() {
+  tpRenderKey = "";
+  tpRoundKey = "";
+  tpDraftPlatform = "";
+  tpDraftWeight = 0;
+  tpChanging = false;
+  tpExpandedPlatforms.clear();
+}
+
 function mountTippingPoint(root, room) {
+  if (!room || room.phase === "lobby" || !room.round) {
+    resetTippingPointState();
+    return;
+  }
   const me = getMe();
   const tp = room.tippingPoint || {};
   const writing = room.phase === "writing";
@@ -339,6 +352,7 @@ function mountTippingPoint(root, room) {
     room.isHost,
     room.roundEndsAt || "",
     writing ? "" : (tp.result?.submittedCount ?? ""),
+    writing ? "" : (room.players || []).map((p) => `${p.id}=${p.name}`).join(","),
   ].join(":");
 
   if (tpRenderKey !== key || !document.getElementById("tp-main")) {

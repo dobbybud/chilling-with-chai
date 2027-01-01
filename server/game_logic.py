@@ -1141,6 +1141,8 @@ def unlock_answer(room: Dict, player_id: str) -> bool:
     player = next((p for p in room["players"] if p["id"] == player_id), None)
     if not player or mind_dial.is_mind_dial(room) or hidden_artist.is_hidden_artist(room):
         return False
+    if tipping_point.is_tipping_point(room):
+        tipping_point.forget_player(room, player_id, writing=True)
     player["locked"] = False
     room["updatedAt"] = _now_ms()
     return True
