@@ -14,6 +14,7 @@ const HUB_GAME_CARD_DETAILS = {
   "most-likely-to": { description: "Vote for the friend who fits each prompt.", minutes: 5 },
   "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 10 },
   "hidden-artist": { description: "Draw a secret word while friends guess live.", minutes: 10 },
+  "tipping-point": { description: "Load shared platforms without tipping them.", minutes: 6 },
 };
 
 function extractRoomCodeFromInput(raw) {

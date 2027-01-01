@@ -98,6 +98,11 @@ function howtoSteps(key, gameId = "") {
       [phone(text(100, 20, "Draw it live", "soft", 9) + box(58, 28, 84, 58, "card") + `<path class="hp-needle" fill="none" stroke-linecap="round" stroke-linejoin="round" d="M76 70 Q94 38 118 66 T130 44"/>` + chip(60, 92, 34, "Undo", "card", 16, 8) + chip(106, 92, 34, "Clear", "coral", 16, 8)), "Draw on your phone for everyone to see."],
       [tv(chip(28, 24, 144, "Maya  fast  +10", "teal", 22) + chip(28, 52, 144, "Ravi  +7", "card", 22) + text(100, 92, "Artist earns points too", "soft", 9)), "Guess fast to score more points."],
     ],
+    "tipping-point": () => [
+      [phone(text(100, 22, "Limit: 13", "soft", 10) + howtoChoices(["▲ A", "● B", "■ C"], 1) + text(100, 94, "Weight: 4", "ink", 10)), "Secretly pick a platform and weight (1–5)."],
+      [tv(chip(24, 24, 152, "▲ A  11/13  SAFE ✓", "teal", 22, 10) + chip(24, 54, 152, "● B  15/13  TIPPED ✕", "coral", 22, 10) + text(100, 94, "Scores never drop below 0", "soft", 9)), "Safe platforms add your weight; tipped ones subtract it."],
+      [tv(chip(36, 30, 128, "Highest total wins", "gold", 28, 11) + text(100, 76, "6 quick rounds · 3–40 players", "soft", 10)), "Play it safe or risk a 5 to win!"],
+    ],
   };
   return (steps[key]?.() || []).map(([art, line]) => ({ art, line }));
 }

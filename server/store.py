@@ -45,7 +45,7 @@ THEMES: Dict[str, Dict[str, str]] = {
     "ocean": {"name": "Sky Teal", "accent": "#0284c7", "secondary": "#4f46e5", "cardBg": "#f0f9ff"},
 }
 
-TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "mind-dial", "hidden-artist", "custom-code")
+TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "mind-dial", "hidden-artist", "tipping-point", "custom-code")
 
 SAME_ANSWER_TITLE = "Think Alike"
 SAME_ANSWER_TAGLINE = "Fill in the blank. Earn 1 point for each other player who matches your answer."
@@ -78,6 +78,7 @@ INITIAL_GAME_RANK_ORDER: List[Tuple[str, ...]] = [
     ("most-likely-to", "most likely to"),
     ("mind-dial", "mind dial"),
     ("hidden-artist", "hidden artist"),
+    ("tipping-point", "tipping point"),
 ]
 
 RANKING_WINDOW_DAYS = 14
@@ -689,6 +690,23 @@ def _default_games() -> List[Dict]:
         },
     }
 
+    tipping_point_live = {
+        "id": "tipping-point",
+        "slug": "tipping-point",
+        "title": "Tipping Point",
+        "tagline": "Secretly drop weights onto three platforms. Safe platforms pay out—overload one and everyone on it tips!",
+        "icon": "⚖️",
+        "template": "tipping-point",
+        "theme": "midnight",
+        "minPlayers": 3,
+        "maxPlayers": 40,
+        "settings": {
+            "roundCount": 6,
+            "timerSeconds": 25,
+        },
+        "content": {},
+    }
+
     return [
         wrap(imposter_word_live, featured=True),
         wrap(starshot_live, featured=True),
@@ -703,6 +721,7 @@ def _default_games() -> List[Dict]:
         wrap(most_likely_live, featured=True),
         wrap(mind_dial_live, featured=True),
         wrap(hidden_artist_live, featured=True),
+        wrap(tipping_point_live, featured=True),
     ]
 
 

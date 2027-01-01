@@ -44,6 +44,7 @@ KNOWN_GAME_SLUGS: Set[str] = {
     "most-likely-to",
     "mind-dial",
     "hidden-artist",
+    "tipping-point",
     "bubble-hop",
 }
 

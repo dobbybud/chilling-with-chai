@@ -68,6 +68,7 @@ PUBLISHED_EXPECTED_GAMES = [
     "most-likely-to",
     "mind-dial",
     "hidden-artist",
+    "tipping-point",
 ]
 
 DEFAULT_GAME_RETRIES = 2
@@ -2156,6 +2157,162 @@ def validate_most_likely(client: ArcadeClient, report: ValidationReport, timeout
         sess.cleanup()
 
 
+def validate_tipping_point(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
+    gid = "tipping-point"
+    sess = RoomSession(client, report, gid, timeout)
+    ids: List[str] = []
+    tv = ""
+
+    def assert_loads_private(room: Dict[str, Any], viewer: str, label: str, expected_mine: Optional[Dict[str, Any]]) -> None:
+        tp = room["tippingPoint"]
+        require(tp is not None, f"Missing tippingPoint payload for {viewer} ({label})")
+        for p in room["players"]:
+            require(not p.get("answer"), f"LEAKED answer field in tipping-point to {viewer} ({label}): {p}")
+        if room["phase"] == "writing":
+            require(tp["result"] is None, f"LEAKED result during writing to {viewer} ({label})")
+            require(tp["myLoad"] == expected_mine, f"myLoad mismatch for {viewer} ({label}): {tp['myLoad']} != {expected_mine}")
+            for sub in tp["submissions"]:
+                if sub["playerId"] == viewer:
+                    if expected_mine is None:
+                        require(sub["platform"] is None and sub["weight"] is None, f"Unexpected self load for {viewer}: {sub}")
+                    else:
+                        require(
+                            sub["platform"] == expected_mine["platform"] and sub["weight"] == expected_mine["weight"],
+                            f"Self submission mismatch for {viewer}: {sub}",
+                        )
+                else:
+                    require(
+                        sub["platform"] is None and sub["weight"] is None,
+                        f"LEAKED platform/weight to {viewer} ({label}): {sub}",
+                    )
+
+    def submit_and_wait_round(
+        picks: Dict[str, Tuple[str, int]],
+        round_no: int,
+        expected_phase: str,
+        use_reveal_now: bool = False,
+    ) -> Dict[str, Any]:
+        sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing" and rm["round"] == round_no, desc=f"round {round_no}")
+        pickers = list(picks)
+        for cid in pickers[:-1]:
+            plat, wt = picks[cid]
+            st, _ = sess.act(cid, "submit_answer", answer={"platform": plat, "weight": wt})
+            require(st == 200, f"drop weight failed: {st}")
+        sess.sse[tv].wait_for(
+            lambda rm, _e: sum(p["locked"] for p in rm["players"]) == len(pickers) - 1,
+            desc="wait for locked players",
+        )
+        for viewer in ids + [tv]:
+            expected = {"platform": picks[viewer][0], "weight": picks[viewer][1]} if viewer in pickers[:-1] else None
+            assert_loads_private(sess.state(viewer), viewer, f"r{round_no}-writing", expected)
+        last_cid = pickers[-1]
+        st, _ = sess.act(last_cid, "submit_answer", answer={"platform": picks[last_cid][0], "weight": picks[last_cid][1]})
+        require(st == 200, f"final drop failed: {st}")
+        if use_reveal_now:
+            sess.sse[tv].wait_for(
+                lambda rm, _e: sum(p["locked"] for p in rm["players"]) == len(pickers),
+                desc="partial lock-in before reveal_now",
+            )
+            st, _ = sess.act(ids[0], "reveal_now")
+            require(st == 200, f"host reveal_now failed: {st}")
+        return sess.sse[tv].wait_for(
+            lambda rm, _e: rm["phase"] == expected_phase and rm["round"] == round_no,
+            desc=f"{expected_phase} round {round_no}",
+        )
+
+    try:
+        def step_setup_and_guards() -> str:
+            nonlocal tv
+            h, code = sess.create("h1", "QA-Tip1")
+            ids.append(h)
+            ids.append(sess.join("p2", "QA-Tip2"))
+            st, _ = sess.act(h, "start_game")
+            if st == 200:
+                sess.act(h, "reset_game")
+                for p in sess.state(h)["players"]:
+                    if p["id"] not in ids:
+                        sess.act(h, "kick_player", playerId=p["id"])
+            else:
+                require(st == 400, f"start with 2 players returned {st}")
+            ids.append(sess.join("p3", "QA-Tip3"))
+            ids.append(sess.join("p4", "QA-Tip4"))
+            tv = sess.join_display()
+            sess.connect_sse(ids + [tv])
+            for action in ("start_game", "update_settings", "reset_game"):
+                st, _ = sess.act(ids[1], action, roundCount=4)
+                require(st == 403, f"non-host {action} should return 403, got {st}")
+            st, _ = sess.act(h, "update_settings", roundCount=4, timerSeconds=0)
+            require(st == 200 and sess.state(h)["settings"]["roundCount"] == 4, "roundCount was not saved")
+            return f"room={code}, 4 players + TV, 3-player minimum & host guards OK"
+
+        def step_full_game() -> str:
+            h, p2, p3, p4 = ids
+            sess.act(h, "start_game")
+            opened = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing" and rm["round"] == 1, desc="round 1")
+            require(opened["tippingPoint"]["limit"] == 13, f"Expected limit 13, got {opened['tippingPoint']['limit']}")
+            for action in ("skip_prompt", "reveal_now"):
+                for cid in (p2, tv):
+                    st, _ = sess.act(cid, action)
+                    require(st == 403, f"non-host {action} should return 403, got {st}")
+
+            # Invalid payloads must not lock the player
+            for bad in (
+                {"platform": "D", "weight": 3},
+                {"platform": "A", "weight": 0},
+                {"platform": "A", "weight": 6},
+                {"platform": "A", "weight": True},
+                {"platform": "A", "weight": 2.5},
+            ):
+                sess.act(p2, "submit_answer", answer=bad)
+            require(not any(p["locked"] for p in sess.state(h)["players"]), "Invalid load was accepted")
+
+            # Round 1: exact boundary (A = 5 + 5 + 3 = 13 == limit -> SAFE!)
+            r1 = submit_and_wait_round({h: ("A", 5), p2: ("A", 5), p3: ("A", 3), p4: ("B", 4)}, 1, "scored")
+            plat_a = next(pl for pl in r1["tippingPoint"]["result"]["platforms"] if pl["id"] == "A")
+            require(plat_a["total"] == 13 and not plat_a["tipped"] and plat_a["status"] == "safe", f"Boundary safe mismatch: {plat_a}")
+            scores_r1 = {p["id"]: p["score"] for p in r1["players"]}
+            require(scores_r1 == {h: 5, p2: 5, p3: 3, p4: 4}, f"Round 1 scores mismatch: {scores_r1}")
+
+            st, _ = sess.act(p2, "next_round")
+            require(st == 403, f"non-host next_round should return 403, got {st}")
+            sess.act(h, "next_round")
+
+            # Round 2: tipped boundary (A = 5 + 5 + 4 = 14 == limit + 1 -> TIPPED, p3 floored at 0!)
+            r2 = submit_and_wait_round({h: ("A", 5), p2: ("A", 5), p3: ("A", 4), p4: ("C", 2)}, 2, "scored")
+            plat_a2 = next(pl for pl in r2["tippingPoint"]["result"]["platforms"] if pl["id"] == "A")
+            require(plat_a2["total"] == 14 and plat_a2["tipped"] and plat_a2["status"] == "tipped", f"Boundary tip mismatch: {plat_a2}")
+            scores_r2 = {p["id"]: p["score"] for p in r2["players"]}
+            require(scores_r2 == {h: 0, p2: 0, p3: 0, p4: 6}, f"Round 2 floored scores mismatch: {scores_r2}")
+
+            sess.act(h, "next_round")
+            # Round 3: partial lock-in + host reveal_now -> unsubmitted players sit out (0 delta)
+            r3 = submit_and_wait_round({h: ("C", 4), p2: ("C", 3)}, 3, "scored", use_reveal_now=True)
+            scores_r3 = {p["id"]: p["score"] for p in r3["players"]}
+            require(scores_r3 == {h: 4, p2: 3, p3: 0, p4: 6}, f"Round 3 sit-out scores mismatch: {scores_r3}")
+
+            sess.act(h, "next_round")
+            # Round 4 (last round): enters REVEAL, then host lock_scores finishes match
+            r4 = submit_and_wait_round({h: ("B", 5), p2: ("B", 1), p3: ("C", 2), p4: ("C", 3)}, 4, "reveal")
+            require(r4["tippingPoint"]["isLastRound"], "Expected isLastRound on final round")
+            st, _ = sess.act(p2, "lock_scores")
+            require(st == 403, f"non-host lock_scores should return 403, got {st}")
+            sess.act(h, "lock_scores")
+            fin = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "finished", desc="finished")
+            final_scores = {p["id"]: p["score"] for p in fin["players"]}
+            require(final_scores == {h: 9, p2: 4, p3: 2, p4: 9}, f"Final scores mismatch: {final_scores}")
+            require({w["id"] for w in fin["winners"]} == {h, p4}, f"Winners mismatch: {fin['winners']}")
+
+            sess.act(h, "reset_game")
+            again = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "lobby", desc="reset")
+            require(again["round"] == 0 and again["tippingPoint"]["result"] is None, "reset kept Tipping Point state")
+            return "privacy, limit boundaries, score floor 0, sit-out, co-winners & reset OK"
+
+        run_check(report, gid, "room setup, minimum players & host guards", step_setup_and_guards, verbose)
+        run_check(report, gid, "privacy, scoring boundaries, floor 0 & full match", step_full_game, verbose)
+    finally:
+        sess.cleanup()
+
+
 class InProcessSSEListener:
     """In-process equivalent of SSEListener subscribed directly to server.app.subscribers."""
 
@@ -2419,6 +2576,7 @@ GAME_VALIDATORS: Dict[str, Tuple[str, Callable[[ArcadeClient, ValidationReport, 
     "most-likely-to": ("most-likely", validate_most_likely),
     "mind-dial": ("mind-dial", validate_mind_dial),
     "hidden-artist": ("hidden-artist", validate_hidden_artist),
+    "tipping-point": ("tipping-point", validate_tipping_point),
     "bubble-hop": ("bubble-pop", validate_bubble_hop),
 }
 

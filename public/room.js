@@ -21,7 +21,7 @@ function renderCueCard(prompt, previewWord = "") {
 function renderLeaderboard(room) {
   const topScore = room.players.length ? room.players[0].score : 0;
   const isLightning = room.template === "trivia" && Boolean(room.settings?.lightningMode);
-  const target = room.template === "most-likely" ? room.round || 1 : room.template === "mind-dial" ? Math.max(8, topScore) : room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
+  const target = room.template === "most-likely" ? room.round || 1 : room.template === "mind-dial" ? Math.max(8, topScore) : room.template === "tipping-point" ? Math.max(10, topScore) : room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
   return `
     ${renderTeamScoreBanner(room)}
     <div class="leaderboard">
@@ -278,7 +278,15 @@ function renderTeamLobby(room, me) {
 }
 
 function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
-  const timerOptions = room.template === "hidden-artist"
+  const timerOptions = room.template === "tipping-point"
+    ? [
+        { v: 0, label: "Off" },
+        { v: 20, label: "20s" },
+        { v: 25, label: "25s" },
+        { v: 30, label: "30s" },
+        { v: 45, label: "45s" },
+      ]
+    : room.template === "hidden-artist"
     ? [
         { v: 0, label: "Off" },
         { v: 45, label: "45s" },
@@ -349,6 +357,8 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
           ? renderMindDialSettings(room)
           : room.template === "hidden-artist"
           ? renderHiddenArtistSettings(room)
+          : room.template === "tipping-point"
+          ? renderTippingPointSettings(room)
           : `<div class="seg-group">
                <span class="field-label">${
                  room.template === "bubble-pop"
@@ -413,6 +423,7 @@ function lobbySettingsLabel(room, isTriviaModeSwitch) {
   const summary = isTriviaModeSwitch ? (s.teamMode ? "Team Blitz" : "Solo Sprint") :
     room.template === "mind-dial" ? (s.teamMode ? "2 teams" : "Free-for-All") :
     room.template === "hidden-artist" ? hiddenArtistSettingsLabel(room) :
+    room.template === "tipping-point" ? `${s.roundCount || 6} rounds · Limit ${tpLimitForRoom(room)}` :
     theme || (s.roundCount ? `${s.roundCount} rounds` :
     s.targetScore ? `${s.targetScore} points to win` : "");
   return room.template === "hidden-artist" ? summary : [timer, summary].filter(Boolean).join(", ");
