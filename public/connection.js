@@ -45,6 +45,10 @@ function connectSSE(opts = {}) {
     }
     try {
       const msg = JSON.parse(evt.data);
+      if (msg.type === "host_presence_check") {
+        if (state.eventSource === es) sendHostAlive();
+        return;
+      }
       if (msg.type === "reconnect") {
         // Graceful Blue/Green handoff: silently reconnect SSE with tiny jitter
         if (state.eventSource === es) {
@@ -207,8 +211,10 @@ function disconnectRoom() {
 
 // While this page hosts a room it says so, or the server passes the room on after a while (Admin sets how long).
 // A player marked as away says so too, so that a former host is shown as connected again.
+let hostPageClosing = false;
+
 function sendHostAlive() {
-  if (!state.roomCode || !(state.room?.isHost || getMe()?.connected === false)) return;
+  if (hostPageClosing || !state.roomCode || !(state.room?.isHost || getMe()?.connected === false)) return;
   fetch("/api/action", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -217,6 +223,7 @@ function sendHostAlive() {
 }
 // A proxy can keep the event stream open after the browser page closes.
 function reportHostPageClose() {
+  hostPageClosing = true;
   if (!state.roomCode || !state.room?.isHost) return;
   fetch("/api/action", {
     method: "POST",
@@ -229,7 +236,10 @@ function reportHostPageClose() {
 if (typeof setInterval === "function") {
   setInterval(sendHostAlive, 15000);
   window.addEventListener("pagehide", reportHostPageClose);
-  window.addEventListener("pageshow", (event) => { if (event.persisted) sendHostAlive(); });
+  window.addEventListener("pageshow", (event) => {
+    hostPageClosing = false;
+    if (event.persisted) sendHostAlive();
+  });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) sendHostAlive(); });
 }
 

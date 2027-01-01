@@ -1416,6 +1416,10 @@ def handle_action(
                 closed_page = host_page_closed.get(code)
                 if not closed_page or closed_page[0] != client_id:
                     host_page_closed[code] = (client_id, time.monotonic() + HOST_PAGE_CLOSE_GRACE_SECONDS)
+                    # Another tab can share the host's ID. Ask its page to answer before handing off.
+                    for subscriber, stream in subscribers.get(code, []):
+                        if subscriber == client_id:
+                            push_message(stream, {"type": "host_presence_check"})
             return 200, {"type": "ok"}
 
         if action_type == "create_room":

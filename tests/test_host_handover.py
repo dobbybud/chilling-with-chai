@@ -97,6 +97,33 @@ class HostHandoverTests(unittest.TestCase):
                 self.assertEqual(self.room["hostId"], HOST)
                 self.assertIsNone(self._change(BEN))
 
+    def test_another_open_host_tab_answers_the_presence_check(self):
+        streams = app_mod.subscribers[self.code]
+        other_tab = queue.Queue()
+        streams.append((HOST, other_tab))
+        closing_tab = streams[0][1]
+        guest_tab = streams[1][1]
+
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
+            self._act("host_page_closed", HOST)
+        self.assertEqual(closing_tab.get_nowait(), {"type": "host_presence_check"})
+        self.assertEqual(other_tab.get_nowait(), {"type": "host_presence_check"})
+        self.assertTrue(guest_tab.empty())
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1001.0):
+            self._act("host_alive", HOST)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1006.0):
+            app_mod.drop_silent_host(self.room)
+        self.assertEqual(self.room["hostId"], HOST)
+        self.assertIsNone(self._change(BEN))
+
+        # A retained stream from the first tab cannot answer when the last tab closes.
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1007.0):
+            self._act("host_page_closed", HOST)
+        with mock.patch.object(app_mod.time, "monotonic", return_value=1013.0):
+            app_mod.drop_silent_host(self.room)
+        self.assertEqual(self.room["hostId"], ASHA)
+        self.assertEqual(self._change(BEN)["reason"], "disconnected")
+
     def test_a_guest_cannot_report_that_the_host_page_closed(self):
         with mock.patch.object(app_mod.time, "monotonic", return_value=1000.0):
             self._act("host_alive", HOST)
