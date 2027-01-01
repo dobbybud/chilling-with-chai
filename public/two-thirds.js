@@ -2,7 +2,6 @@
 
 let twoThirdsDraft = 50;
 let twoThirdsDraftKey = "";
-let twoThirdsChanging = false;
 
 function renderTwoThirdsRounds(room) {
   return `
@@ -50,7 +49,7 @@ function twoThirdsStatus(room) {
 }
 
 function twoThirdsPicker(me) {
-  if (me.locked && !twoThirdsChanging) {
+  if (me.locked) {
     return `
       <div class="locked-card">
         <div class="pill pill-round" role="status">Locked in: ${esc(me.answer)} — waiting for others…</div>
@@ -190,7 +189,6 @@ function renderTwoThirdsAwards(room) {
 
 function mountTwoThirds(root, room) {
   if (room.phase !== "writing") {
-    twoThirdsChanging = false;
     root.innerHTML = renderTwoThirdsResult(room);
     document.getElementById("btn-tt-next")?.addEventListener("click", () =>
       sendAction({ type: room.phase === "reveal" ? "lock_scores" : "next_round" })
@@ -201,10 +199,9 @@ function mountTwoThirds(root, room) {
   const draftKey = `${room.code}:${room.round}:${me?.id}`;
   if (draftKey !== twoThirdsDraftKey) {
     twoThirdsDraftKey = draftKey;
-    twoThirdsDraft = me?.locked ? Number(me.answer) : 50;
-    twoThirdsChanging = false;
+    twoThirdsDraft = me?.answer ? Number(me.answer) : 50;
   }
-  const view = !me ? "watch" : me.locked && !twoThirdsChanging ? `locked${me.answer}` : "pick";
+  const view = !me ? "watch" : me.locked ? `locked${me.answer}` : "pick";
   const key = `${draftKey}:${view}:${room.isHost}:${room.players.length > 12}`;
   // While someone is picking, other players' lock-ins must not rebuild the slider under their finger.
   if (root.querySelector("[data-tt-key]")?.dataset.ttKey === key) {
@@ -223,12 +220,9 @@ function mountTwoThirds(root, room) {
     btn.addEventListener("click", () => setDraft(twoThirdsDraft + Number(btn.dataset.ttStep)))
   );
   document.getElementById("btn-tt-lock")?.addEventListener("click", () => {
-    twoThirdsChanging = false;
     sendAction({ type: "submit_answer", answer: String(twoThirdsDraft) });
   });
-  document.getElementById("btn-tt-change")?.addEventListener("click", () => {
-    twoThirdsChanging = true;
-    render();
-  });
+  // Unlocking on the server keeps the round open while this player chooses again.
+  document.getElementById("btn-tt-change")?.addEventListener("click", () => sendAction({ type: "unlock_answer" }));
   document.getElementById("btn-tt-reveal")?.addEventListener("click", () => sendAction({ type: "reveal_now" }));
 }

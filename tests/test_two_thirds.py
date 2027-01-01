@@ -178,9 +178,16 @@ class TestTwoThirdsActions(unittest.TestCase):
         self.assertEqual(self._act("tt-host", "start_game")[0], 200)
         for action in ("reveal_now", "next_round", "lock_scores", "reset_game"):
             self.assertEqual(self._act("tt-a", action)[0], 403, action)
+        # Changing a number holds the round open, and the old number stays until a new one is sent.
+        self.assertEqual(self._act("tt-host", "submit_answer", answer="40")[0], 200)
+        self.assertEqual(self._act("tt-host", "unlock_answer")[0], 200)
+        self.assertEqual(self._act("tt-b", "submit_answer", answer="50")[0], 200)
         # Zero is a number like any other.
         self.assertEqual(self._act("tt-a", "submit_answer", answer=0)[0], 200)
         self.assertEqual(next(p for p in app_mod.rooms[self.code]["players"] if p["id"] == "tt-a")["answer"], "0")
+        self.assertEqual(app_mod.rooms[self.code]["phase"], Phases.WRITING)
+        self.assertEqual(self._act("tt-host", "submit_answer", answer="30")[0], 200)
+        self.assertEqual(app_mod.rooms[self.code]["phase"], Phases.SCORED)
 
 
 if __name__ == "__main__":
