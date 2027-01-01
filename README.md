@@ -19,7 +19,7 @@ Play live at **[chillinwithchai.fun](https://chillinwithchai.fun)**.
 
 ## Built-In Arcade Games
 
-All **13 published games** support **up to 40 simultaneous players** and are ranked daily on the Arcade Hub based on live room activity:
+All **14 published games** support **up to 40 simultaneous players** and are ranked daily on the Arcade Hub based on live room activity:
 
 | Game | Mode | Players | Bank Size | Description |
 | --- | --- | :---: | :---: | --- |
@@ -32,6 +32,7 @@ All **13 published games** support **up to 40 simultaneous players** and are ran
 | **🏁 Flag Quest** | World Flag Trivia (`trivia`) | 1–40 | **155** country flags | Identify flags from 155 countries around the globe — `+3` for every right answer and `0` for wrong (lose nothing!). |
 | **🎭 Quick Bluff** | Prompt & Vote (`prompt-vote`) | 3–40 | **12** prompts | Secretly write the funniest answer to a party prompt, then vote anonymously for your favorite (`+2` per vote received). |
 | **🏆 Most Likely To** | Secret Vote (`most-likely`) | 3–40 | **178** questions | Secretly pick the player each kind, kid-safe question fits best. Picking the most-voted player earns `+1`, and everyone takes home friendly titles. Players can check their own pick while voting. The room sees only totals. |
+| **🃏 Keep One** | Lowest Unique Number (`keep-one`) | 3–40 | Numbers 1–20 | Show two numbers, then secretly keep one. The lowest number nobody else kept earns `+1`. |
 | **🎯 Mind Dial** | Guess the Spot (`mind-dial`) | 2–40 | **170** cards | One player sees a secret spot between two opposites and gives a clue. Everyone else turns a dial on their phone: bullseye `+4`, close `+3`, near `+2`, and the clue giver earns the average. Free-for-all or 2 teams. |
 | **⏱️ Hold the Clock** | Time-Bank Bidding (`hold-the-clock`) | 3–40 | Zero-trivia | Every player starts with a secret 2-minute time bank and holds to bid each round. Longest hold wins `+1` point (ties within 100 ms share the win); remaining clocks stay secret until the final screen. |
 
@@ -114,7 +115,7 @@ Before an issue is prioritized, an agent checks that a bug is real, or mocks up 
 1. **Claim.** The owner prioritizes an issue in the [admin view](https://chillinwithchai.fun/admin#releases), and a team or contributor claims it.
 2. **PR.** GitHub runs the unit tests and plays every game.
 3. **Check and merge.** An agent that did not write the change confirms that it does what the issue asked for, and merges it.
-4. **Staging.** When no release waits for the owner, a merge that changes the app goes to [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) straight away, and every game is played there. What is merged while a release waits is cut at the end of that release. An agent then records before and after for each issue in the release.
+4. **Staging.** When no release waits for the owner, every merge goes to [Staging](https://great-minds-staging-4tmq3f3fcq-uc.a.run.app) straight away, and every game is played there. What is merged while a release waits is cut at the end of that release. An agent then records before and after for each issue in the release.
 5. **Approve.** GitHub names the issues in that version. The owner reads that evidence, tries it on Staging if they want, then approves or rejects it on GitHub.
 6. **Production.** The same build goes live. If a check fails after the switch, the previous version comes back.
 
@@ -124,7 +125,7 @@ The rules, and what happens when a step fails, are in [`docs/RELEASE_PROCESS.md`
 | --- | --- | --- |
 | [`tests.yml`](./.github/workflows/tests.yml) | Runs the unit tests and plays every game | On every PR |
 | [`stage.yml`](./.github/workflows/stage.yml) | Puts `main` on Staging, plays every game (with one more try if that fails), waits for the Staging tester and asks for approval | Started by the cut, or by hand to update the waiting release |
-| [`cut.yml`](./.github/workflows/cut.yml) | Starts `stage.yml` when no release waits and the app has changed | On every merge, after each release, and hourly |
+| [`cut.yml`](./.github/workflows/cut.yml) | Starts `stage.yml` when no release waits and something was merged | On every merge, after each release, and hourly |
 | [`publish.yml`](./.github/workflows/publish.yml) | Waits for the owner's approval, then releases that version | After Staging passes, or by hand to go back to an older version |
 | [`check.yml`](./.github/workflows/check.yml) | Puts a ready PR on the page of pending work at once | When a PR is ready |
 | [`pending.yml`](./.github/workflows/pending.yml) | Updates the [page of pending work](https://github.com/sivaedupuganti/chilling-with-chai/issues?q=is%3Aopen+label%3Apending-work), frees old claims, starts due PR checks, and tells Admin when releases stopped | Every 30 minutes, on changes, and when a release or Staging run fails |
