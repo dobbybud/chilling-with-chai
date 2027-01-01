@@ -65,6 +65,17 @@ function getWinnerCardSummary(room) {
       : "Nobody scored this time, but there are titles for all";
   }
 
+  if (room.template === "hold-the-clock") {
+    const rounds = Number(room.round || 1);
+    const topScore = room.winners?.[0]?.score || 0;
+    if (!topScore) {
+      winnerHeading = "No Bids Placed!";
+      funStat = `Nobody held the clock in ${rounds} ${rounds === 1 ? "round" : "rounds"}`;
+    } else {
+      funStat = `Won ${topScore} of ${rounds} ${rounds === 1 ? "round" : "rounds"} — all clocks revealed below`;
+    }
+  }
+
   if (room.template === "codenames") {
     winnerHeading = `${room.codenames?.winner === "blue" ? "Blue" : "Red"} Team Wins!`;
     funStat = codenamesWinnerLine(room);
@@ -537,6 +548,7 @@ function renderFinished(room) {
       ${voteResults?.others || ""}
       ${voteResults ? renderShare(room) : ""}
       ${room.template === "most-likely" ? renderMostLikelyTitles(room) : ""}
+      ${room.template === "hold-the-clock" ? renderHoldTheClockBreakdown(room) : ""}
       <details id="all-scores" class="all-scores" ${state.allScores === moreShareKey(room) ? "open" : ""}>
         <summary>All scores</summary>
         ${renderLeaderboard(room)}

@@ -191,6 +191,23 @@ const GAME_RULES_CATALOG = [
     ],
   },
   {
+    key: "hold-the-clock",
+    match: (id, tpl) => id === "hold-the-clock" || tpl === "hold-the-clock",
+    icon: "⏱️",
+    badgeClass: "badge-teal",
+    title: "Hold the Clock",
+    summary: "Every player starts with a secret time bank. Hold to bid each round — longest hold wins +1 point.",
+    details: [
+      "<strong>Secret clocks:</strong> Only you see how much time you have left and whether you are holding. Clocks stay hidden on the TV until the final screen.",
+      "<strong>Bidding:</strong> Press and hold <strong>Hold to Bid</strong> (or use tap-to-hold mode, Space, or Enter). Release to stop — or sit out to save your clock.",
+      "<strong>Scoring:</strong> Everyone loses the exact time they held. The longest hold (&gt; 0s) earns <strong>+1</strong> point. Ties within 100 ms share the win.",
+    ],
+    host: [
+      "Pick the number of rounds (5, 7, or 9), starting time bank (1:00–3:00), and bidding window in the lobby.",
+      "Use <strong>End Round</strong> to resolve early, or let the round close automatically after everyone who started holding releases past the 5-second entry window.",
+    ],
+  },
+  {
     key: "bubble-hop",
     match: (id, tpl) => id === "bubble-hop" || tpl === "bubble-pop",
     icon: "🫧",

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Where each of these games keeps its round. Without it, the server shows an empty one instead of failing.
 STATE = {
-    "english-codenames": "codenames", "mind-dial": "mindDial", "hidden-artist": "hiddenArtist", "most-likely-to": "mostLikely",
+    "english-codenames": "codenames", "mind-dial": "mindDial", "hidden-artist": "hiddenArtist", "most-likely-to": "mostLikely", "hold-the-clock": "holdTheClock",
 }
 
 

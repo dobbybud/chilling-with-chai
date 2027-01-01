@@ -98,6 +98,11 @@ function howtoSteps(key, gameId = "") {
       [phone(text(100, 20, "Draw it live", "soft", 9) + box(58, 28, 84, 58, "card") + `<path class="hp-needle" fill="none" stroke-linecap="round" stroke-linejoin="round" d="M76 70 Q94 38 118 66 T130 44"/>` + chip(60, 92, 34, "Undo", "card", 16, 8) + chip(106, 92, 34, "Clear", "coral", 16, 8)), "Draw on your phone for everyone to see."],
       [tv(chip(28, 24, 144, "Maya  fast  +10", "teal", 22) + chip(28, 52, 144, "Ravi  +7", "card", 22) + text(100, 92, "Artist earns points too", "soft", 9)), "Guess fast to score more points."],
     ],
+    "hold-the-clock": () => [
+      [phone(text(100, 26, "Your secret clock", "soft", 9) + text(100, 50, "2:00", "ink", 18) + chip(58, 66, 84, "Hold to Bid", "primary", 24, 10) + tap(126, 80)), "Hold to spend time from your secret bank."],
+      [tv(text(100, 44, "Round 3 of 7", "soft", 11) + text(100, 68, "Bidding Live", "ink", 15)), "Clocks and holds stay hidden on the TV."],
+      [tv(chip(28, 26, 144, "Maya won Round 3!", "teal", 24) + chip(28, 58, 144, "Maya 2 · Ravi 1", "card", 22) + text(100, 95, "Banks unlock at the end", "soft", 9)), "Longest hold wins +1 point."],
+    ],
   };
   return (steps[key]?.() || []).map(([art, line]) => ({ art, line }));
 }

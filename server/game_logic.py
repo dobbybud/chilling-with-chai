@@ -7,6 +7,7 @@ Supports three real-time party-game templates on one shared room/QR/SSE engine:
   - 'hidden-artist': Draw a secret word live while everyone guesses (rules in server/hidden_artist.py)
   - 'trivia':      4-choice quick-fire trivia (+2 per correct answer)
   - 'most-likely': Secretly pick a player for a prompt (rules in server/most_likely.py)
+  - 'hold-the-clock': Secret time-bank bidding (rules in server/hold_the_clock.py)
 """
 
 import random
@@ -17,6 +18,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from server.identity import public_id
 from server import hidden_artist
+from server import hold_the_clock
 from server import mind_dial
 from server import most_likely
 from server.live_validator import verified_cache
@@ -269,6 +271,8 @@ def _build_deck_for_game(game_config: Optional[Dict], custom_prompts: Optional[L
         items = [dict(c) for c in (content.get("words") or []) if isinstance(c, dict) and c.get("word")]
         random.shuffle(items)
         return items
+    if template == hold_the_clock.TEMPLATE:
+        return []
     if template in ("prompt-vote", most_likely.TEMPLATE, mind_dial.TEMPLATE):
         items = list(content.get("prompts") or [])
         random.shuffle(items)
@@ -394,6 +398,7 @@ def create_room(code: str, host_id: str, game_config: Optional[Dict] = None) -> 
             "difficulty": str(cfg_settings.get("difficulty", "all") or "all"),
             "turnsPerPlayer": 2 if int(cfg_settings.get("turnsPerPlayer", 1) or 1) == 2 else 1,
             "roundCount": int(cfg_settings.get("roundCount") or 0),
+            "timeBankSeconds": int(cfg_settings.get("timeBankSeconds") or hold_the_clock.DEFAULT_TIME_BANK_SECONDS),
             "allowModeSwitch": bool(cfg_settings.get("allowModeSwitch", False)),
             "lightningMode": bool(cfg_settings.get("lightningMode", False)),
             "scribeMode": bool(cfg_settings.get("scribeMode", False)),
@@ -430,6 +435,7 @@ def create_room(code: str, host_id: str, game_config: Optional[Dict] = None) -> 
         "imposterUsedWords": [],
         "mindDial": None,  # For mind-dial: { step, target, clue, clueGiverId, teamScores, result, ... }
         "hiddenArtist": None,  # For hidden-artist: { step, artistId, wordChoices, secretWord, strokes, ... }
+        "holdTheClock": None,  # For hold-the-clock: { banks, holds, lastResult, roundHistory, ... }
         "imposterLastIds": [],
         "mostLikely": None,  # For most-likely: { result, titles }, never who voted for whom
         "history": [],
@@ -569,6 +575,10 @@ def remove_player(room: Dict, player_id: str) -> None:
     if hidden_artist.is_hidden_artist(room):
         if hidden_artist.forget_player(room, player_id, writing=room["phase"] == Phases.WRITING):
             enter_reveal(room)
+    if hold_the_clock.is_hold_the_clock(room):
+        hold_the_clock.forget_player(room, player_id)
+        if room["phase"] == Phases.WRITING and hold_the_clock.should_auto_resolve(room):
+            enter_reveal(room)
     room["updatedAt"] = _now_ms()
 
 
@@ -624,6 +634,8 @@ def update_waiting(room: Dict) -> None:
     if _short_of_players(room):
         room["waitingForPlayers"] = True
         room["roundEndsAt"] = None
+        if hold_the_clock.is_hold_the_clock(room):
+            hold_the_clock.stop_all_active_holds(room)
     elif room.pop("waitingForPlayers", False) and room["phase"] not in (Phases.LOBBY, Phases.FINISHED):
         room["round"] -= 1
         if room.get("template") == "codenames":
@@ -754,6 +766,13 @@ def auto_play_bots_for_phase(room: Dict) -> None:
                     submit_answer(room, bot["id"], str(random.randint(0, 100)))
         elif template == hidden_artist.TEMPLATE:
             hidden_artist.bot_step(room)
+        elif template == hold_the_clock.TEMPLATE:
+            now_ms = _now_ms()
+            for bot in bots:
+                bid_ms = random.randint(800, 3500)
+                ok, _err = hold_the_clock.start_hold(room, bot["id"], now_ms=now_ms - bid_ms)
+                if ok:
+                    hold_the_clock.end_hold(room, bot["id"], now_ms=now_ms)
         elif template == "imposter":
             imp = room.get("imposter") or {}
             waiting_ids = _imposter_waiting_ids(imp)
@@ -838,6 +857,25 @@ def start_round(room: Dict) -> None:
 
     if template == most_likely.TEMPLATE:
         room["mostLikely"] = {**(room.get("mostLikely") or most_likely.new_state()), "result": None}
+    if template == hold_the_clock.TEMPLATE:
+        for p in room["players"]:
+            p["answer"] = ""
+            p["vote"] = ""
+            p["locked"] = False
+            p["lastDelta"] = 0
+            p["lastSpeedBonus"] = False
+            p["lastStreakBonus"] = False
+            p["answeredAtMs"] = 0
+        room["currentPrompt"] = None
+        room["activeTurnTeam"] = ""
+        room["lightningActiveTeams"] = []
+        room["lightningTurnStats"] = None
+        room["lightningLog"] = []
+        _start_round_timer(room)
+        room["lastRoundEndsAt"] = None
+        hold_the_clock.begin_round(room)
+        room["updatedAt"] = _now_ms()
+        return
     for p in room["players"]:
         p["answer"] = ""
         p["vote"] = ""
@@ -970,6 +1008,8 @@ def skip_prompt(room: Dict) -> bool:
         return False
     if hidden_artist.is_hidden_artist(room):
         return hidden_artist.skip_word(room)
+    if hold_the_clock.is_hold_the_clock(room):
+        return False
     draw_next_prompt(room)
     for p in room["players"]:
         p["answer"] = ""
@@ -1003,6 +1043,8 @@ def submit_answer(room: Dict, player_id: str, raw_answer: str) -> bool:
     if hidden_artist.is_hidden_artist(room):
         ok, _outcome, _pub = hidden_artist.submit_guess(room, player, raw_answer)
         return ok
+    if hold_the_clock.is_hold_the_clock(room):
+        return False
     max_len = 90 if room.get("template") == "prompt-vote" else (48 if room.get("template") == "starshot" else 32)
     cleaned = sanitize_display_answer(raw_answer, max_len=max_len)
     if not cleaned:
@@ -1077,7 +1119,7 @@ def unlock_answer(room: Dict, player_id: str) -> bool:
     if room["phase"] != Phases.WRITING:
         return False
     player = next((p for p in room["players"] if p["id"] == player_id), None)
-    if not player or mind_dial.is_mind_dial(room) or hidden_artist.is_hidden_artist(room):
+    if not player or mind_dial.is_mind_dial(room) or hidden_artist.is_hidden_artist(room) or hold_the_clock.is_hold_the_clock(room):
         return False
     player["locked"] = False
     room["updatedAt"] = _now_ms()
@@ -1087,6 +1129,8 @@ def unlock_answer(room: Dict, player_id: str) -> bool:
 def all_active_players_locked(room: Dict) -> bool:
     if room.get("template") == hidden_artist.TEMPLATE:
         return hidden_artist.all_guessers_solved(room)
+    if room.get("template") == hold_the_clock.TEMPLATE:
+        return False
     if room.get("template") == "trivia" and room.get("settings", {}).get("lightningMode"):
         # Lightning turns end when the countdown timer expires (or host clicks End Turn).
         return False
@@ -1157,6 +1201,15 @@ def enter_reveal(room: Dict) -> None:
         if not hidden_artist.finish_round(room):
             return
         room["phase"] = Phases.REVEAL if hidden_artist.is_last_round(room) else Phases.SCORED
+        room["updatedAt"] = _now_ms()
+        return
+    if template == hold_the_clock.TEMPLATE:
+        if room["phase"] != Phases.WRITING:
+            return
+        hold_the_clock.score_round(room)
+        room["lastRoundEndsAt"] = room.get("roundEndsAt")
+        room["roundEndsAt"] = None
+        room["phase"] = Phases.REVEAL if hold_the_clock.is_last_round(room) else Phases.SCORED
         room["updatedAt"] = _now_ms()
         return
     room["lastRoundEndsAt"] = room.get("roundEndsAt")
@@ -1523,6 +1576,11 @@ def finalize_round_scores(room: Dict) -> bool:
         room["phase"] = Phases.FINISHED
         room["updatedAt"] = _now_ms()
         return True
+    if template == hold_the_clock.TEMPLATE:
+        room["winners"] = hold_the_clock.pick_winners(room)
+        room["phase"] = Phases.FINISHED
+        room["updatedAt"] = _now_ms()
+        return True
     for p in room["players"]:
         p["lastDelta"] = 0
         p["lastSpeedBonus"] = False
@@ -1632,6 +1690,7 @@ def reset_game(room: Dict) -> None:
     room["mostLikely"] = None
     room["mindDial"] = None
     room["hiddenArtist"] = None
+    room["holdTheClock"] = None
     room["winners"] = []
     room["history"] = []
     # Only reshuffle when near the end of the deck so Play Again won't repeat questions!
@@ -1688,6 +1747,7 @@ def switch_room_game(room: Dict, game_config: Dict) -> None:
         "mostLikely",
         "mindDial",
         "hiddenArtist",
+        "holdTheClock",
         "history",
         "winners",
         "updatedAt",
@@ -1770,6 +1830,8 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         }
     elif template == hidden_artist.TEMPLATE:
         # All Hidden Artist clues/words are strictly scoped inside `hiddenArtist`.
+        prompt_out = None
+    elif template == hold_the_clock.TEMPLATE:
         prompt_out = None
 
     players_out = [
@@ -1985,6 +2047,13 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         "hiddenArtist": (
             hidden_artist.serialize_for_client(room, viewer_id, writing=is_writing)
             if template == hidden_artist.TEMPLATE
+            else None
+        ),
+        "holdTheClock": (
+            hold_the_clock.serialize_for_client(
+                room, viewer_id, writing=is_writing, finished=room["phase"] == Phases.FINISHED
+            )
+            if template == hold_the_clock.TEMPLATE and room["phase"] != Phases.LOBBY
             else None
         ),
     }

@@ -263,9 +263,15 @@ function renderView(root) {
       return;
     }
     if (state.room.template === "hidden-artist" && phase !== "lobby" && phase !== "finished") {
+      stopHoldTheClockLoop();
       mountHiddenArtist(root, state.room);
       return;
     }
+    if (state.room.template === "hold-the-clock" && phase !== "lobby" && phase !== "finished") {
+      mountHoldTheClock(root, state.room);
+      return;
+    }
+    stopHoldTheClockLoop();
     if (state.room.template === "most-likely" && phase !== "lobby") root.innerHTML = renderMostLikelyPlay(state.room);
     else if (phase === "lobby") root.innerHTML = renderLobby(state.room);
     else if (phase === "writing") root.innerHTML = renderWriting(state.room);
