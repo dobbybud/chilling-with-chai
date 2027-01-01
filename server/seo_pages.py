@@ -520,6 +520,45 @@ GAME_LANDING_PAGES: Dict[str, Dict[str, Any]] = {
         ],
         "occasions": ["holiday-party-games", "family-game-night", "indian-family-party-games"],
     },
+    "two-thirds": {
+        "slug": "two-thirds",
+        "gameId": "two-thirds",
+        "icon": "🔢",
+        "title": "Two Thirds",
+        "seoTitle": "Play Two Thirds Online Free — Guess ⅔ of the Average | Chilling with Chai",
+        "description": (
+            "Play Two Thirds free online! Everyone secretly picks a number from 0 to 100, and the "
+            "closest to two thirds of the room average wins. Phones plus TV, up to 40 players."
+        ),
+        "tagline": "Out-think the room: pick the number closest to two thirds of everyone's average.",
+        "players": "3–40 players",
+        "duration": "5 min",
+        "genre": "Number party game",
+        "badge": "One-sentence rules",
+        "accent": "#0284c7",
+        "highlights": [
+            "One rule to explain, and a new argument at the table every round.",
+            "A number line on the TV shows every pick, the average and the target.",
+            "In the second half, a number that two players picked cannot win.",
+        ],
+        "rules": [
+            "Launch a free room on the TV and have at least 3 players join on their own phones.",
+            "Everyone secretly picks a whole number from 0 to 100.",
+            "The target is two thirds of the average. The closest pick scores 2 points, or 3 for hitting it.",
+            "The most points after 6 rounds wins.",
+        ],
+        "faqs": [
+            {
+                "q": "What number should I pick?",
+                "a": "Less than you first think. If everyone picked at random the target would be about 33, and others may be thinking the same.",
+            },
+            {
+                "q": "Is Two Thirds free?",
+                "a": "Yes, completely free with no accounts required.",
+            },
+        ],
+        "occasions": ["holiday-party-games", "family-game-night"],
+    },
     "most-likely-to": {
         "slug": "most-likely-to",
         "gameId": "most-likely-to",

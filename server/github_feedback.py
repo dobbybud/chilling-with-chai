@@ -255,6 +255,7 @@ _KNOWN_GAMES = (
     ("flag quest", "Flag Quest"),
     ("melody maestro", "Melody Maestro"),
     ("mind dial", "Mind Dial"),
+    ("two thirds", "Two Thirds"),
     ("bubble hop", "Bubble Hop"),
 )
 
