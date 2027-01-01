@@ -16,7 +16,7 @@ def closed_pr(number):
 
 
 class MergedSinceLiveTests(unittest.TestCase):
-    def fetch(self, count, **kwargs):
+    def fetch(self, count, failing_page=0, **kwargs):
         prs = [closed_pr(n) for n in range(count, 0, -1)]
         requests = []
 
@@ -24,6 +24,8 @@ class MergedSinceLiveTests(unittest.TestCase):
             requests.append(path)
             per_page = int(path.split("per_page=")[1].split("&")[0])
             page = int(path.split("&page=")[1]) if "&page=" in path else 1
+            if page == failing_page:
+                return 502, {}
             return 200, prs[(page - 1) * per_page : page * per_page]
 
         service = GitHubFeedbackService()
@@ -45,6 +47,11 @@ class MergedSinceLiveTests(unittest.TestCase):
         numbers, requests = self.fetch(400, since_sha="f" * 40)
         self.assertEqual(len(numbers), 20)
         self.assertEqual(len(requests), 5)
+
+    def test_a_failing_later_page_keeps_the_pages_already_fetched(self):
+        numbers, requests = self.fetch(200, failing_page=2, since_sha=f"{140:040x}")
+        self.assertEqual(numbers, list(range(200, 180, -1)))
+        self.assertEqual(len(requests), 2)
 
 
 if __name__ == "__main__":

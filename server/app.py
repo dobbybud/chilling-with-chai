@@ -179,7 +179,8 @@ def release_paused(merged_prs: List[Dict], runs: List[Dict]) -> bool:
 def waiting_version_not_on_staging(merged_prs: List[Dict], live_sha: str, staging_sha: str, runs: List[Dict]) -> str:
     """The version that Admin is asked to approve, if Staging shows another one. Otherwise empty.
 
-    A request to go back to an older version is never on Staging, so it does not count.
+    A request to go back to an older version is never on Staging, so it does not count. A version that is
+    not among the latest merged PRs is older than all of them, so it is such a request too.
     """
     waiting = [run for run in runs if run["workflow"] == "publish" and run["status"] == "waiting"]
     waiting.sort(key=lambda run: run["createdAt"], reverse=True)
@@ -190,11 +191,39 @@ def waiting_version_not_on_staging(merged_prs: List[Dict], live_sha: str, stagin
     live_at = merged_at(live_sha)
     for run in waiting:
         sha, at = run["sha"], merged_at(run["sha"])
-        if at and live_at and at <= live_at:
+        if not at or (live_at and at <= live_at):
             continue
         same = bool(sha and staging_sha) and (sha.startswith(staging_sha) or staging_sha.startswith(sha))
         return "" if same or not staging_sha else sha
     return ""
+
+
+def _staged_issue_numbers(merged_prs: List[Dict]) -> List[int]:
+    """Return sorted issue numbers linked to merged PRs currently in the Staging release."""
+    numbers = set()
+    for pr in merged_prs:
+        if pr.get("live") is not False:
+            continue
+        release_state = (pr.get("release") or {}).get("state")
+        if not (pr.get("onStaging") or release_state in ("ready", "publishing")):
+            continue
+        linked: List[int] = []
+        for raw_num in pr.get("linkedIssueNumbers") or []:
+            try:
+                num = int(raw_num)
+            except (TypeError, ValueError):
+                continue
+            if num > 0:
+                linked.append(num)
+        if not linked:
+            try:
+                single = int(pr.get("linkedIssueNumber") or 0)
+            except (TypeError, ValueError):
+                single = 0
+            if single > 0:
+                linked = [single]
+        numbers.update(linked)
+    return sorted(numbers)
 
 
 def with_release_state(merged_prs: List[Dict], live_sha: str, staging_sha: str, runs: List[Dict]) -> List[Dict]:
@@ -599,8 +628,14 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
         release_runs = feedback_service.list_release_runs(force_refresh=force_refresh)
     except Exception:
         release_runs = []
+    live_sha = get_deploy_git_info()["gitSha"]
+    merged_prs_with_state = with_release_state(merged_prs, live_sha, staging["gitSha"], release_runs)
     try:
-        staging_checks = feedback_service.list_staging_checks(staging["gitSha"], force_refresh=force_refresh)
+        staging_checks = feedback_service.list_staging_checks(
+            staging["gitSha"],
+            force_refresh=force_refresh,
+            issue_numbers=_staged_issue_numbers(merged_prs_with_state),
+        )
     except Exception:
         staging_checks = {}
 
@@ -641,12 +676,10 @@ def build_admin_analytics_payload(days: int = 30, force_refresh: bool = False) -
             "stagingReportUrl": store.staging_report_url(),
             "releasePaused": release_paused(merged_prs, release_runs),
             "waitingShaNotOnStaging": waiting_version_not_on_staging(
-                merged_prs, get_deploy_git_info()["gitSha"], staging["gitSha"], release_runs
+                merged_prs, live_sha, staging["gitSha"], release_runs
             ),
             "openPrs": open_prs,
-            "mergedPrs": with_release_state(
-                merged_prs, get_deploy_git_info()["gitSha"], staging["gitSha"], release_runs
-            ),
+            "mergedPrs": merged_prs_with_state,
         },
         "adminAccess": build_admin_access_payload(),
     }
@@ -2092,17 +2125,19 @@ def handle_action(
                 broadcast_room(room, event=ev)
             return 200, {"ok": True}
 
-        if action_type in ("reset_game", "play_again"):
+        if action_type in ("reset_game", "play_again", "end_game"):
             if client_id != room["hostId"]:
-                return 403, {"type": "error", "message": "Only the host can reset the game."}
+                return 403, {"type": "error", "message": "Only the host can end or reset the game."}
             with store.batch_save():
-                if _counts_toward_analytics(room) and (room.get("_funnelCompleted") or int(room.get("round") or 0) >= 1):
-                    store.record_funnel_event(
-                        "replay",
-                        attribution=room.get("attribution"),
-                        game_id=str(room.get("gameId") or ""),
-                    )
-                _maybe_record_game_replay(room)
+                # Ending a game partway is not a replay.
+                if action_type != "end_game":
+                    if _counts_toward_analytics(room) and (room.get("_funnelCompleted") or int(room.get("round") or 0) >= 1):
+                        store.record_funnel_event(
+                            "replay",
+                            attribution=room.get("attribution"),
+                            game_id=str(room.get("gameId") or ""),
+                        )
+                    _maybe_record_game_replay(room)
                 _clear_room_dropoff(room)
             room["_funnelCompleted"] = False
             reset_game(room)
@@ -2774,6 +2809,8 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
             q = (qs.get("q", [""])[0] or "").strip()
             client_id = (qs.get("clientId", [""])[0] or "").strip()
             force_refresh = (qs.get("refresh", [""])[0] or "").strip().lower() in ("1", "true", "yes")
+            # Only Admin may skip the cache: each skip spends a GitHub call.
+            force_refresh = force_refresh and bool(self._current_admin())
             compact = (qs.get("compact", [""])[0] or "").strip().lower() in ("1", "true", "yes")
             relevant_only = (qs.get("relevantOnly", [""])[0] or "").strip().lower() in ("1", "true", "yes")
             res = feedback_service.list_open_issues(
