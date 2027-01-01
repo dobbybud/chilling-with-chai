@@ -2846,13 +2846,7 @@ code {
 }
 
 .qb-winners {
-  max-height: 25dvh;
-}
-
-@media (min-width: 601px) {
-  .qb-winners {
-    max-height: 38dvh;
-  }
+  max-height: 38dvh;
 }
 
 @media (min-width: 900px) {
