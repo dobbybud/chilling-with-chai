@@ -14,6 +14,7 @@ from server.github_feedback import (
     GitHubFeedbackService,
     build_issue_body,
     compute_issue_similarity,
+    extract_clean_summary,
     sanitize_feedback_context,
     update_body_vote_count,
 )
@@ -235,6 +236,79 @@ class TestGitHubFeedback(unittest.TestCase):
             self.assertIn("Code Rush", created_body)
             self.assertNotIn("Codenames", created_body)
             self.assertNotIn("Player Name", created_body)
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test_token_123", "GEMINI_API_KEY": ""})
+    def test_ask_first_changes_nothing_until_the_player_chooses(self):
+        fake_gh, svc = self._upvote_service()
+        note = {"kind": "feature", "title": "Buzzer mode number 7", "client_id": "player-A"}
+        status, resp = svc.submit_feedback(**note, ask_first=True)
+        self.assertEqual((status, resp["action"], resp["match"]["id"]), (200, "similar_found", "gh-7"))
+        self.assertTrue(resp["match"]["autoMatch"])
+        self.assertEqual(self._writes(fake_gh), [])
+        self.assertFalse(self.store.has_feedback_vote("gh-7", "player-A"))
+
+        status, resp = svc.submit_feedback(**note, ask_first=True, force_new=True)
+        self.assertEqual((status, resp["action"]), (201, "created"))
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test_token_123", "GEMINI_API_KEY": "k"})
+    def test_ask_first_also_covers_a_match_found_by_meaning(self):
+        fake_gh, svc = self._upvote_service()
+        with patch(
+            "server.github_feedback._evaluate_submission_via_gemini",
+            return_value={"relevant": True, "matchedId": "gh-8", "confidence": 0.9},
+        ):
+            status, resp = svc.submit_feedback(
+                kind="feature", title="Fastest finger answers first", client_id="player-A", ask_first=True
+            )
+        self.assertEqual((status, resp["action"], resp["match"]["id"]), (200, "similar_found", "gh-8"))
+        self.assertEqual(self._writes(fake_gh), [])
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test_token_123", "GEMINI_API_KEY": ""})
+    def test_a_one_line_note_is_kept_with_a_chosen_upvote(self):
+        fake_gh, svc = self._upvote_service()
+        svc.upvote_issue("gh-7", client_id="player-A", extra_details="Fonts look off on this page")
+        self.assertIn("Fonts look off on this page", fake_gh.comments[7][0])
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test_token_123", "GEMINI_API_KEY": ""})
+    def test_a_chosen_note_is_kept_when_short_or_after_an_earlier_vote(self):
+        fake_gh, svc = self._upvote_service()
+        _, resp = svc.upvote_issue("gh-7", client_id="player-A")
+        self.assertEqual((resp["action"], resp["noteSaved"]), ("upvoted", False))
+        self.assertNotIn(7, {n for n, c in fake_gh.comments.items() if c})
+
+        _, resp = svc.upvote_issue("gh-7", client_id="player-A", extra_details="Buzzer mode")
+        self.assertEqual((resp["action"], resp["noteSaved"], resp["issue"]["votes"]), ("note_added", True, 2))
+        self.assertIn("> Buzzer mode", fake_gh.comments[7][0])
+        self.assertIn("already voted", fake_gh.comments[7][0])
+        self.assertIn("<!-- chai-votes: 2 -->", fake_gh.issues[7]["body"])
+
+        _, resp = svc.upvote_issue("gh-7", client_id="player-A")
+        self.assertEqual(resp["action"], "already_upvoted")
+        self.assertEqual(len(fake_gh.comments[7]), 1)
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test_token_123", "GEMINI_API_KEY": ""})
+    def test_the_page_is_told_when_a_note_was_not_saved(self):
+        fake_gh, svc = self._upvote_service(create_cooldown_sec=30, max_creates_per_hour=5)
+        notes = [
+            svc.upvote_issue(n, client_id="player-A", extra_details="Buzz faster", actor_key="ip")[1]["noteSaved"]
+            for n in ("7", "8", "8")
+        ]
+        self.assertEqual(notes, [True, False, False])
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "", "GH_TOKEN": "", "GEMINI_API_KEY": ""})
+    def test_a_note_after_an_earlier_vote_is_kept_on_the_server_too(self):
+        svc = GitHubFeedbackService(store_ref=self.store, http_fn=FakeGitHubAPI(initial_issues=[]))
+        _, made = svc.submit_feedback(kind="feature", title="Buzzer mode for trivia", client_id="player-A")
+        _, resp = svc.upvote_issue(made["issue"]["id"], client_id="player-A", extra_details="Louder")
+        self.assertEqual((resp["action"], resp["noteSaved"], resp["issue"]["votes"]), ("note_added", True, 1))
+        self.assertEqual(self.store.list_local_feedback_issues()[0]["notes"][-1]["note"], "Louder")
+
+    def test_summary_is_plain_text(self):
+        body = (
+            "<!-- chai-votes: 2 -->\n👍 **Player Votes:** 2\n**What players see:** the `Send` button, "
+            "see [the page](https://x.test/a).\n\n- one_two\n- three"
+        )
+        self.assertEqual(extract_clean_summary(body), "What players see: the Send button, see the page. one_two three")
 
     def _upvote_service(self, **kwargs):
         fake_gh = FakeGitHubAPI(initial_issues=[

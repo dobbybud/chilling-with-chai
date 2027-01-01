@@ -3609,6 +3609,7 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                 contact=str(body.get("contact") or ""),
                 client_id=client_id,
                 force_new=bool(body.get("forceNew")),
+                ask_first=bool(body.get("askFirst")),
                 honeypot=str(body.get("website") or ""),
                 actor_key=actor_key,
             )
