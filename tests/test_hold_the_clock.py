@@ -185,6 +185,11 @@ class TestHoldTheClockRules(unittest.TestCase):
         self.assertEqual(room["holdTheClock"]["banks"]["p1"], 57500)
         self.assertTrue(hold_the_clock.should_auto_resolve(room, now_ms=t0 + 5500))
 
+        # Paused room waiting for players must never auto-resolve.
+        room["waitingForPlayers"] = True
+        self.assertFalse(hold_the_clock.should_auto_resolve(room, now_ms=t0 + 5500))
+        room.pop("waitingForPlayers", None)
+
     def test_standard_guards_reset_switch_leave_snapshot_and_40_players(self):
         room = new_room(players=40, rounds=2, bank_seconds=60)
         self.assertFalse(skip_prompt(room))
@@ -270,7 +275,7 @@ class TestHoldTheClockFrontendContract(unittest.TestCase):
         self.assertIn(".htc-secondary-actions .btn", css)
         self.assertIn(".htc-host-host-player .btn", css)
         self.assertIn("min-height: 44px", css)
-        self.assertIn("resetHoldTheClockLocalState", app_js)
+        self.assertGreaterEqual(app_js.count("resetHoldTheClockLocalState()"), 3)
         self.assertIn("Hold to Bid", js)
         self.assertIn("Release to Stop", js)
         self.assertIn("End Round", js)

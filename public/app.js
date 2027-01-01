@@ -285,6 +285,8 @@ function renderView(root) {
     return;
   }
 
+  if (typeof resetHoldTheClockLocalState === "function") resetHoldTheClockLocalState();
+
   if (state.view === "custom" && state.customFrameGame) {
     stopBubbleGame();
     stopStarshotLaunch();

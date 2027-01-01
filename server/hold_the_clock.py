@@ -245,7 +245,7 @@ def stop_all_active_holds(room: Dict, now_ms: Optional[int] = None) -> bool:
 
 def should_auto_resolve(room: Dict, now_ms: Optional[int] = None) -> bool:
     """Resolve once the 5s entry window passed, someone bid, and all holders released."""
-    if not is_hold_the_clock(room) or room.get("phase") != "writing":
+    if not is_hold_the_clock(room) or room.get("phase") != "writing" or room.get("waitingForPlayers"):
         return False
     now = _now_ms() if now_ms is None else int(now_ms)
     state = _ensure_state(room)
