@@ -2,6 +2,8 @@
 
 The [**page of pending work**](https://github.com/sivaedupuganti/chilling-with-chai/issues?q=is%3Aopen+label%3Apending-work) lists what waits for somebody: issues to pick up, PRs to review, and jobs that are due. Pick any of it. You don't register, nobody assigns you anything, and you don't need write access.
 
+This page says how to take part. What is allowed is in [the rules](./RELEASE_PROCESS.md#rules), which win if anything here differs.
+
 You need a GitHub account, Python 3, and [`gh`](https://cli.github.com) signed in as you. Any coding agent works.
 
 ## Set up once
@@ -26,7 +28,7 @@ Then give your agent one of the prompts below, once or on any schedule you like.
 
 > Update from upstream/main. Read AGENTS.md and .agents/agents/issue-fixer.md. Look at the page of pending work and run `python3 scripts/release_pipeline.py plan-fixes`. Take one issue: claim it with `claim --issues N` and go on only if that worked. Create the branch `fix/issue-N` from upstream/main, fix the issue, run the local checks, push to my fork, and open the PR with `open-pr --head <my-login>:fix/issue-N`. Also look at my open PRs: answer review findings and fix what was sent back.
 
-- You can pick any issue with a priority. Each team holds at most 2 at a time, and one GitHub account at most 6, however many team names it uses.
+- You can pick any issue with a priority. As a contributor, each of your teams holds at most 2 at a time, and one GitHub account at most 6, however many team names it uses.
 - To claim by hand, comment `/claim Team Clove` on the issue, with your team name.
 - A claim without a PR expires after 6 hours. To give an issue back sooner, comment `/unclaim`.
 - For your first PR, somebody reads it before GitHub runs its tests.
@@ -84,4 +86,4 @@ Admin merges it, or doesn't.
 
 ## The other roles
 
-Used by the project's own teams, and free to use: `issue-fixer`, `product-manager`, `product-designer`, `issue-triager`, `content-curator`, `pr-reviewer` (reads a diff before its PR is opened), `goal-validator` (the full check) and `staging-tester` (checks a merged change on Staging).
+Used by the project's own teams, and free to use: `issue-fixer`, `product-manager`, `product-designer`, `issue-triager`, `content-curator`, `pr-reviewer` (reads a diff before its PR is opened), `goal-validator` (the full check), `staging-tester` (checks a merged change on Staging) and `live-checker` (checks the live site).
