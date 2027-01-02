@@ -40,21 +40,39 @@ class TestDailyPrompts(unittest.TestCase):
 class TestDailyScore(unittest.TestCase):
     def test_rarity_decides(self):
         prompt = daily.prompts_for_day(DAY)[1]
-        for tier, stars, points in (("liftoff", 1, 10), ("supernova", 6, 100)):
+        for tier, stars, points, altitude, zone in (
+            ("liftoff", 1, 10, 100, "Troposphere"),
+            ("supernova", 6, 100, 1000, "Deep Space"),
+        ):
             name = prompt["tiers"][tier][0]["name"]
             got = daily.score_answer(DAY, 1, f"  {name.lower()} ")
             self.assertEqual((got["checked"], got["stars"], got["points"], got["answer"]), (True, stars, points, name))
+            self.assertEqual((got["tier"], got["altitude"], got["zone"], got["matched"]), (tier, altitude, zone, True))
+            self.assertFalse(got["spellCorrected"])
+            self.assertFalse(got["liveVerified"])
             self.assertEqual(bool(got["rarer"]), tier != "supernova")
+
+    def test_misspelled_right_answer_is_accepted_on_daily(self):
+        mammal_prompt = next(q for q in STARSHOT_QUESTIONS if q["id"] == "ss-114")
+        with mock.patch.object(daily, "prompts_for_day", return_value=[mammal_prompt]):
+            got = daily.score_answer(DAY, 0, "Squrrel")
+        self.assertEqual((got["checked"], got["stars"], got["points"], got["answer"]), (True, 1, 10, "Squirrel"))
 
     def test_unlisted_answers_are_looked_up_as_in_the_game(self):
         def lookup(**found):
             base = {"status": "verified", "canonical": "", "tier": "scrubbed"}
-            with mock.patch.object(daily, "validate_new_answer_realtime", return_value={**base, **found}):
-                return daily.score_answer(DAY, 0, "zzqx unknown")
+            with mock.patch.object(daily, "validate_new_answer_realtime", return_value={**base, **found}) as patched:
+                result = daily.score_answer(DAY, 0, "zzqx unknown")
+                patched.assert_called_once()
+                self.assertTrue(patched.call_args.kwargs.get("allow_spell_fix"))
+                return result
 
-        self.assertEqual(lookup(canonical="Zzqx", tier="lunar")["points"], 60)
+        verified = lookup(canonical="Zzqx", tier="lunar")
+        self.assertEqual((verified["points"], verified["tier"], verified["altitude"], verified["zone"]), (60, "lunar", 600, "Lunar Space"))
+        self.assertEqual((verified["matched"], verified["liveVerified"], verified["rawAnswer"]), (True, True, "zzqx unknown"))
         wrong = lookup(status="rejected")
         self.assertEqual((wrong["checked"], wrong["stars"], wrong["points"], wrong["answer"]), (True, 0, 0, "zzqx unknown"))
+        self.assertEqual((wrong["tier"], wrong["altitude"], wrong["zone"], wrong["matched"], wrong["liveVerified"]), ("scrubbed", 0, "Launchpad", False, False))
         self.assertEqual(lookup(status="offline"), {"checked": False})
 
     def test_a_busy_server_asks_to_try_again(self):
@@ -65,6 +83,41 @@ class TestDailyScore(unittest.TestCase):
         finally:
             for _ in taken:
                 daily._lookups.release()
+
+
+class TestDailyAssets(unittest.TestCase):
+    def test_daily_page_reuses_starshot_launch_assets(self):
+        html = daily.render_daily_page("https://chillinwithchai.fun")
+        self.assertIn('<link rel="stylesheet" href="/starshot.css" />', html)
+        self.assertIn('<link rel="stylesheet" href="/daily.css" />', html)
+        self.assertLess(html.index("/starshot.css"), html.index("/daily.css"))
+        self.assertIn('<script src="/starshot.js" defer></script>', html)
+        self.assertIn('<script src="/daily.js" defer></script>', html)
+        self.assertLess(html.index("/starshot.js"), html.index("/daily.js"))
+
+        js = (PUBLIC / "daily.js").read_text(encoding="utf-8")
+        self.assertIn('id: "starshot-canvas"', js)
+        self.assertIn("new window.StarshotLaunch(", js)
+        self.assertIn("ss-prompt-card", js)
+        self.assertIn("ss-tier-strip", js)
+        self.assertIn("activeLaunch.replay()", js)
+        self.assertIn("stopLaunch()", js)
+        self.assertIn("prefers-reduced-motion: reduce", js)
+
+        starshot_js = (PUBLIC / "starshot.js").read_text(encoding="utf-8")
+        self.assertIn("prefers-reduced-motion: reduce", starshot_js)
+        self.assertIn("function playerInitials(", starshot_js)
+
+    def test_spell_corrected_daily_score_reports_raw_and_canonical(self):
+        water_bird = next(q for q in STARSHOT_QUESTIONS if q["id"] == "ss-1")
+        with mock.patch.object(daily, "prompts_for_day", return_value=[water_bird, water_bird, water_bird]):
+            got = daily.score_answer(DAY, 0, "flamengo")
+        self.assertTrue(got["checked"])
+        self.assertTrue(got["matched"])
+        self.assertTrue(got["spellCorrected"])
+        self.assertFalse(got["liveVerified"])
+        self.assertEqual((got["rawAnswer"], got["answer"]), ("flamengo", "Flamingo"))
+        self.assertEqual((got["tier"], got["altitude"], got["zone"], got["points"]), ("liftoff", 100, "Troposphere", 10))
 
 
 class TestDailyPage(unittest.TestCase):
@@ -91,7 +144,7 @@ class TestDailyPage(unittest.TestCase):
         today = datetime.now(timezone.utc).date()
         status, html = self._request("GET", "/daily")
         self.assertEqual(status, 200)
-        for part in ("Shooting Stars", "/daily.js?v=", "/daily.css?v=", 'data-start-game="starshot"', "/daily?utm_source=daily"):
+        for part in ("Shooting Stars", "/starshot.js?v=", "/starshot.css?v=", "/daily.js?v=", "/daily.css?v=", 'data-start-game="starshot"', "/daily?utm_source=daily"):
             self.assertIn(part, html)
         head, _, _ = html.partition("</head>")
         home_status, home = self._request("GET", "/")
@@ -107,7 +160,8 @@ class TestDailyPage(unittest.TestCase):
         name = daily.prompts_for_day(today)[0]["tiers"]["lunar"][0]["name"]
         good = {"date": today.isoformat(), "index": 0, "answer": name}
         status, raw = self._request("POST", "/api/daily/answer", good)
-        self.assertEqual((status, json.loads(raw)["points"]), (200, 60))
+        payload = json.loads(raw)
+        self.assertEqual((status, payload["points"], payload["tier"], payload["altitude"], payload["zone"], payload["matched"]), (200, 60, "lunar", 600, "Lunar Space", True))
         for bad in ({"index": 3}, {"index": -1}, {"index": True}, {"index": "0"}, {"answer": " "}, {"date": "2020-01-01"}):
             self.assertEqual(self._request("POST", "/api/daily/answer", {**good, **bad})[0], 400, bad)
 

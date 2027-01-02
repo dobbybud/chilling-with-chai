@@ -69,6 +69,7 @@ PUBLISHED_EXPECTED_GAMES = [
     "keep-one",
     "mind-dial",
     "hidden-artist",
+    "hold-the-clock",
     "two-thirds",
     "tipping-point",
     "cube-count",
@@ -1978,6 +1979,149 @@ def validate_cube_count(client: ArcadeClient, report: ValidationReport, timeout:
         sess.cleanup()
 
 
+def validate_hold_the_clock(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
+    gid = "hold-the-clock"
+    sess = RoomSession(client, report, gid, timeout)
+    ids: List[str] = []
+    tv = ""
+
+    def assert_clocks_secret(room: Dict[str, Any], viewer: str, label: str) -> None:
+        htc = room.get("holdTheClock") or {}
+        finished = room["phase"] == "finished"
+        if not finished:
+            require(not htc.get("roundHistory"), f"LEAKED roundHistory to {viewer} ({label})")
+            require(htc.get("finalBreakdown") is None, f"LEAKED finalBreakdown to {viewer} ({label})")
+            if htc.get("result"):
+                require("topBidMs" not in htc["result"], f"LEAKED topBidMs to {viewer} ({label})")
+                require("bids" not in htc["result"], f"LEAKED bids to {viewer} ({label})")
+            for p in htc.get("players") or []:
+                if p["id"] != viewer:
+                    require(p["remainingMs"] is None, f"LEAKED remainingMs of {p['id']} to {viewer} ({label}): {p}")
+                    require(p["isHolding"] is False, f"LEAKED isHolding of {p['id']} to {viewer} ({label}): {p}")
+                    require(p["currentBidMs"] == 0, f"LEAKED currentBidMs of {p['id']} to {viewer} ({label}): {p}")
+            for p in room.get("players") or []:
+                require(not p.get("locked"), f"LEAKED locked state to {viewer} ({label}): {p}")
+                require(not p.get("answer"), f"LEAKED answer to {viewer} ({label}): {p}")
+        else:
+            require(isinstance(htc.get("finalBreakdown"), list) and len(htc["finalBreakdown"]) >= 3, f"Missing finalBreakdown ({label})")
+            require(len(htc.get("roundHistory") or []) == 5, f"Expected 5 roundHistory entries ({label})")
+
+    try:
+        def step_setup_and_guards() -> str:
+            nonlocal tv
+            h, code = sess.create("h1", "QA-Clock1")
+            ids.append(h)
+            ids.append(sess.join("p2", "QA-Clock2"))
+            st, _ = sess.act(h, "start_game")
+            if st == 200:
+                sess.act(h, "reset_game")
+                for p in sess.state(h)["players"]:
+                    if p["id"] not in ids:
+                        sess.act(h, "kick_player", playerId=p["id"])
+            else:
+                require(st == 400, f"start with 2 players returned {st}")
+            ids.append(sess.join("p3", "QA-Clock3"))
+            tv = sess.join_display()
+            sess.connect_sse(ids + [tv])
+            for action in ("start_game", "update_settings", "reset_game"):
+                st, _ = sess.act(ids[1], action, roundCount=5)
+                require(st == 403, f"non-host {action} should return 403, got {st}")
+            st, _ = sess.act(h, "update_settings", roundCount=5, timeBankSeconds=60, timerSeconds=30)
+            require(st == 200, f"update_settings failed: {st}")
+            s = sess.state(h)["settings"]
+            require(s["roundCount"] == 5 and s["timeBankSeconds"] == 60 and s["timerSeconds"] == 30, f"Settings mismatch: {s}")
+            return f"room={code}, 3 players + TV, 3-player minimum & host guards OK"
+
+        def step_full_game() -> str:
+            h, p2, p3 = ids
+            sess.act(h, "start_game")
+            sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing" and rm["round"] == 1, desc="round 1")
+
+            for action in ("reveal_now", "next_round", "lock_scores", "reset_game"):
+                for cid in (p2, tv):
+                    st, _ = sess.act(cid, action)
+                    require(st == 403, f"non-host {action} should return 403, got {st}")
+
+            # p2 holds longer, p3 holds briefly, h sits out.
+            st, res2 = sess.act(p2, "htc_hold_start")
+            require(st == 200 and res2["myState"]["isHolding"] is True, f"p2 hold start failed: {st} {res2}")
+            p2_sse = sess.sse[p2].wait_for(
+                lambda rm, ev: isinstance(ev, dict) and ev.get("event") == "htc_hold" and rm["holdTheClock"]["myState"]["isHolding"] is True,
+                desc="p2 private hold SSE",
+            )
+            assert_clocks_secret(p2_sse, p2, "p2 private hold SSE")
+            time.sleep(0.55)
+            # Check non-holding viewers + TV never received htc_hold or p2's secret state.
+            for viewer in (h, p3, tv):
+                ev_list = getattr(sess.sse[viewer], "_events", [])
+                require(not any(e.get("event") == "htc_hold" for e in ev_list), f"LEAKED htc_hold SSE event to {viewer}")
+                st_view = sess.state(viewer)
+                assert_clocks_secret(st_view, viewer, "holding")
+                require(st_view["holdTheClock"]["myState"]["isHolding"] is False, f"{viewer} saw holding state")
+            st, end2 = sess.act(p2, "htc_hold_end")
+            require(st == 200 and end2["myState"]["hasBid"] is True and end2["myState"]["isHolding"] is False, f"p2 hold end failed: {end2}")
+
+            st, _ = sess.act(p3, "htc_hold_start")
+            require(st == 200, f"p3 hold start failed: {st}")
+            time.sleep(0.05)
+            st, end3 = sess.act(p3, "htc_hold_end")
+            require(st == 200, f"p3 hold end failed: {end3}")
+
+            st, _ = sess.act(h, "reveal_now")
+            require(st == 200, f"host reveal_now failed: {st}")
+            r1 = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "scored" and rm["round"] == 1, desc="round 1 reveal")
+            for viewer in ids + [tv]:
+                assert_clocks_secret(sess.state(viewer), viewer, "round 1 reveal")
+            require(r1["holdTheClock"]["result"]["winnerIds"] == [p2], f"Expected {p2} to win R1, got {r1['holdTheClock']['result']}")
+            p2_row = next(p for p in r1["players"] if p["id"] == p2)
+            require(p2_row["score"] == 1, f"Expected p2 score 1, got {p2_row}")
+
+            # Round 2: nobody bids -> 0 points awarded.
+            sess.act(h, "next_round")
+            sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing" and rm["round"] == 2, desc="round 2")
+            sess.act(h, "reveal_now")
+            r2 = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "scored" and rm["round"] == 2, desc="round 2 reveal")
+            require(r2["holdTheClock"]["result"]["noBids"] is True and r2["holdTheClock"]["result"]["winnerIds"] == [], f"Expected noBids in R2: {r2['holdTheClock']['result']}")
+
+            # Rounds 3-5: quick end to reach reveal & finished breakdown.
+            for rnd in (3, 4, 5):
+                sess.act(h, "next_round")
+                sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing" and rm["round"] == rnd, desc=f"round {rnd}")
+                if rnd == 3:
+                    sess.act(h, "htc_hold_start")
+                    time.sleep(0.15)
+                    sess.act(h, "htc_hold_end")
+                elif rnd == 4:
+                    # Verify mid-round reconnect (rejoin) safely stops an active hold and preserves bank.
+                    sess.act(p3, "htc_hold_start")
+                    time.sleep(0.05)
+                    rejoined = sess.state(p3)["holdTheClock"]["myState"]
+                    require(rejoined["isHolding"] is False and rejoined["hasBid"] is True and rejoined["remainingMs"] > 0, f"rejoin did not stop hold safely: {rejoined}")
+                sess.act(h, "reveal_now")
+                expected_phase = "reveal" if rnd == 5 else "scored"
+                sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == expected_phase and rm["round"] == rnd, desc=f"round {rnd} {expected_phase}")
+
+            st, _ = sess.act(p2, "lock_scores")
+            require(st == 403, f"non-host lock_scores should return 403, got {st}")
+            sess.act(h, "lock_scores")
+            fin = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "finished", desc="finished")
+            assert_clocks_secret(fin, tv, "finished")
+            breakdown = {row["id"]: row for row in fin["holdTheClock"]["finalBreakdown"]}
+            require(breakdown[p2]["usedMs"] > breakdown[p3]["usedMs"] > 0, f"Unexpected usedMs: {breakdown}")
+            require(breakdown[p2]["remainingMs"] == 60000 - breakdown[p2]["usedMs"], f"Bank math mismatch: {breakdown[p2]}")
+            require({w["id"] for w in fin["winners"]} == {h, p2, p3}, f"Winners mismatch: {fin['winners']}")
+
+            sess.act(h, "reset_game")
+            reset_state = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "lobby", desc="reset")
+            require(reset_state["round"] == 0 and reset_state["holdTheClock"] is None, "reset kept Hold the Clock state")
+            return "hold/release privacy, sit-out, noBids, +1 scoring, breakdown & reset OK"
+
+        run_check(report, gid, "room setup, minimum players & host guards", step_setup_and_guards, verbose)
+        run_check(report, gid, "secret clocks, hold/release, breakdown & reset", step_full_game, verbose)
+    finally:
+        sess.cleanup()
+
+
 def validate_mind_dial(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
     gid = "mind-dial"
     sess = RoomSession(client, report, gid, timeout)
@@ -2861,6 +3005,7 @@ GAME_VALIDATORS: Dict[str, Tuple[str, Callable[[ArcadeClient, ValidationReport, 
     "keep-one": ("keep-one", validate_keep_one),
     "mind-dial": ("mind-dial", validate_mind_dial),
     "hidden-artist": ("hidden-artist", validate_hidden_artist),
+    "hold-the-clock": ("hold-the-clock", validate_hold_the_clock),
     "two-thirds": ("two-thirds", validate_two_thirds),
     "tipping-point": ("tipping-point", validate_tipping_point),
     "cube-count": ("cube-count", validate_cube_count),

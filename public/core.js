@@ -437,7 +437,7 @@ function updateTopbar() {
         const limit = state.room.tippingPoint?.limit || 13;
         label += ` of ${count} · Limit: ${limit}`;
         compact += `/${count} · Lim ${limit}`;
-      } else if (["most-likely", "keep-one", "mind-dial", "hidden-artist", "two-thirds", "cube-count"].includes(template)) {
+      } else if (["most-likely", "keep-one", "mind-dial", "hidden-artist", "hold-the-clock", "two-thirds", "cube-count"].includes(template)) {
         const defaultCount =
           template === "hidden-artist"
             ? state.room.hiddenArtist?.totalRounds || Math.max(1, state.room.players.length)
@@ -445,6 +445,8 @@ function updateTopbar() {
             ? 10
             : template === "keep-one"
             ? 7
+            : template === "hold-the-clock"
+            ? state.room.holdTheClock?.totalRounds || 7
             : template === "two-thirds"
             ? 6
             : 8;

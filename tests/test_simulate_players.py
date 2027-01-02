@@ -233,6 +233,7 @@ class TestSimulatePlayersBackend(unittest.TestCase):
             ("most-likely-to", 2),
             ("mind-dial", 1),
             ("hidden-artist", 2),
+            ("hold-the-clock", 2),
             ("two-thirds", 2),
             ("tipping-point", 2),
         ):

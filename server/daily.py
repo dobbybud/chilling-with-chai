@@ -52,29 +52,42 @@ def _rarer_answer(prompt: Dict, day: date, order: int, given: str) -> str:
 
 
 def score_answer(day: date, index: int, raw_answer: str) -> Dict:
-    """Score one answer like the game does. `checked` is False if nobody could look it up just now."""
+    """Score one answer, keeping near-miss spelling matches since /daily has no host.
+
+    `checked` is False if nobody could look it up just now.
+    """
     prompt = prompts_for_day(day)[index]
     answer = str(raw_answer or "").strip()[:MAX_ANSWER_LENGTH]
-    found = match_starshot_answer(prompt, answer)
+    found = match_starshot_answer(prompt, answer, allow_spell_fix=True)
     checked = True
+    live_verified = False
     if not found["matched"]:
         if _lookups.acquire(blocking=False):
             try:
-                found = validate_new_answer_realtime(prompt, answer)
+                found = validate_new_answer_realtime(prompt, answer, allow_spell_fix=True)
             finally:
                 _lookups.release()
             checked = found["status"] != "offline"
+            live_verified = found["status"] == "verified"
         else:
             checked = False
     if not checked:
         return {"checked": False}
     tier = STARSHOT_TIERS[found["tier"]]
+    matched = bool(tier["order"])
     return {
         "checked": True,
         "answer": found["canonical"] or answer,
+        "rawAnswer": answer,
+        "matched": matched,
+        "spellCorrected": bool(found.get("spellCorrected")) if matched else False,
+        "liveVerified": bool(live_verified and matched),
         "stars": tier["order"],
-        "tierLabel": tier["label"] if tier["order"] else "Not a match",
+        "tier": tier["id"],
+        "tierLabel": tier["label"] if matched else "Not a match",
         "points": tier["points"],
+        "altitude": tier["altitude"],
+        "zone": tier["zone"],
         "rarer": _rarer_answer(prompt, day, tier["order"], found["canonical"]),
     }
 
@@ -111,6 +124,7 @@ def render_daily_page(base_url: Optional[str] = None) -> str:
         "</ul>"
         '<p><a href="/games/shooting-stars">More about Shooting Stars, the party game →</a></p>'
         "</section>"
+        '<script src="/starshot.js" defer></script>'
         '<script src="/daily.js" defer></script>'
     )
     return _render_shell(
@@ -137,6 +151,7 @@ def render_daily_page(base_url: Optional[str] = None) -> str:
             '    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n'
             '    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800'
             '&amp;family=Plus+Jakarta+Sans:wght@600;700;800&amp;display=swap" />\n'
+            '    <link rel="stylesheet" href="/starshot.css" />\n'
             '    <link rel="stylesheet" href="/daily.css" />\n'
         ),
         body_html=body_html,

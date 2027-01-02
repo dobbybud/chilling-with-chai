@@ -13,7 +13,7 @@ const GAME_RULES_CATALOG = [
     icon: "🌠",
     badgeClass: "badge-card",
     title: "Shooting Stars",
-    summary: "Think obscure! Type the rarest valid answer you know (auto spell-checked) to launch your rocket farthest.",
+    summary: "Think obscure! Type the rarest valid answer you know (spelled correctly) to launch your rocket farthest.",
     details: [
       "<strong>How rounds work:</strong> Everyone secretly submits an answer to the prompt before the timer runs out.",
       "<strong>Scoring:</strong> Niche, rarer answers blast farther into deep space for up to <strong>+100 pts (1,000 km)</strong>; common answers score less.",
@@ -238,6 +238,23 @@ const GAME_RULES_CATALOG = [
     host: [
       "Pick rounds (1× or 2× each, or fixed), Easy/Harder words, timer, and theme in the lobby.",
       "Use <strong>Skip Word</strong>, <strong>Clear Drawing</strong>, or <strong>Reveal Word</strong> anytime during a round.",
+    ],
+  },
+  {
+    key: "hold-the-clock",
+    match: (id, tpl) => id === "hold-the-clock" || tpl === "hold-the-clock",
+    icon: "⏱️",
+    badgeClass: "badge-teal",
+    title: "Hold the Clock",
+    summary: "Every player starts with a secret time bank. Hold to bid each round — longest hold wins +1 point.",
+    details: [
+      "<strong>Secret clocks:</strong> Only you see how much time you have left and whether you are holding. Clocks stay hidden on the TV until the final screen.",
+      "<strong>Bidding:</strong> Press and hold <strong>Hold to Bid</strong> (or use tap-to-hold mode, Space, or Enter). Release to stop — or sit out to save your clock.",
+      "<strong>Scoring:</strong> Everyone loses the exact time they held. The longest hold (&gt; 0s) earns <strong>+1</strong> point. Ties within 100 ms share the win.",
+    ],
+    host: [
+      "Pick the number of rounds (5, 7, or 9), starting time bank (1:00–3:00), and bidding window in the lobby.",
+      "Use <strong>End Round</strong> to resolve early, or let the round close automatically after everyone who started holding releases past the 5-second entry window.",
     ],
   },
   {

@@ -8,7 +8,7 @@ Play live at **[chillinwithchai.fun](https://chillinwithchai.fun)**.
 - **Zero frontend build step**: Vanilla HTML, CSS, and JavaScript with an offline QR code generator, synthesized Web Audio SFX, and HTML5 Canvas gameplay.
 - **No player accounts required**: Open a game on the TV or laptop, scan the QR code (or type the 4-letter room code) on any phone, and play instantly.
 - **Built for big living-room parties**: Supports up to **40 players per game** (hard cap **50**) on the same shared Wi-Fi network without throttling or room caps.
-- **Auto spell-check built in**: Both **Think Alike** and **Shooting Stars** automatically fix typos and match spelling variants while protecting distinct valid words.
+- **Auto spell-check in Think Alike**: it fixes typos and matches spelling variants while protecting distinct valid words. Multiplayer **Shooting Stars** never corrects spelling; the host can award a misspelled answer. Solo `/daily` has no host, so it still accepts near misses.
 - **Releases run on GitHub, without downtime**: One locked release at a time is tried on Staging, the owner approves it, and GitHub releases the same build with a Blue/Green switch. Per-room snapshots, silent SSE reconnects and a ~2-second rollback keep active games alive across updates.
 - **Owner Admin & Issue Triage**: Single owner-only dashboard on Production (`/admin`) with real-time analytics, GitHub issue priority triage (`P0`/`P1`/`prioritized`), and what is on Staging, waiting for approval or live.
 - **Built-in player feedback**: Tap **Help improve** in the top bar anytime mid-game to suggest features or report bugs straight to GitHub Issues — without interrupting your round. If an open request looks the same, you can upvote it or send yours as a new one.
@@ -19,12 +19,12 @@ Play live at **[chillinwithchai.fun](https://chillinwithchai.fun)**.
 
 ## Built-In Arcade Games
 
-All **16 published games** support **up to 40 simultaneous players** and are ranked daily on the Arcade Hub based on live room activity:
+All **17 published games** support **up to 40 simultaneous players** and are ranked daily on the Arcade Hub based on live room activity:
 
 | Game | Mode | Players | Bank Size | Description |
 | --- | --- | :---: | :---: | --- |
 | **🧠 Think Alike** | Word Match (`blank-slate`) | 2–40 | **267** cue cards | Fill in the blank with one word. Earn **1 point for each other player who matches your answer**. Includes automatic spell-check, variant matching, and host merge/split controls. |
-| **🌠 Shooting Stars** | Space-Launch Trivia (`starshot`) | 2–40 | **225** prompts | Think obscure! Type the rarest valid answer you know to blast your rocket farthest across 7 altitude tiers (`+10` to `+100 pts` / `1,000 km`), with auto spell-check and optional live Gemini fact-checking. |
+| **🌠 Shooting Stars** | Space-Launch Trivia (`starshot`) | 2–40 | **225** prompts | Think obscure! Type the rarest valid answer you know to blast your rocket farthest across 7 altitude tiers (`+10` to `+100 pts` / `1,000 km`), with optional live Gemini fact-checking. Spelling counts, and the host can award a near miss. |
 | **🎵 Melody Maestro** | Audio Movie Trivia (`trivia`) | 1–40 | **74** song clips | Listen to 15-second Hollywood, Bollywood, and Telugu movie song clips played on the host TV/laptop and guess the film fast on your phone, with speed and streak bonuses. |
 | **[🕵️ Code Rush](https://chillinwithchai.fun/games/code-rush)** | Team Word Grid (`codenames`) | 2–40 | **1,015** words (48 themes) | Classic 5×5 Red vs. Blue word association with a private Spymaster color key, Operatives board, and safe 2-per-game Spymaster clue hints. |
 | **[🕵️ తెలుగు Code Rush](https://chillinwithchai.fun/games/telugu-code-rush)** | Team Word Grid (`codenames`) | 2–40 | **808** words (72 themes) | 5×5 Telugu word grid with Telugu script and English transliteration, separate Spymaster color key & Operatives board, and curated Telugu clue-theme hints. |
@@ -35,6 +35,7 @@ All **16 published games** support **up to 40 simultaneous players** and are ran
 | **🃏 Keep One** | Lowest Unique Number (`keep-one`) | 3–40 | Numbers 1–20 | Show two numbers, then secretly keep one. The lowest number nobody else kept earns `+1`. |
 | **🎯 Mind Dial** | Guess the Spot (`mind-dial`) | 2–40 | **170** cards | One player sees a secret spot between two opposites and gives a clue. Everyone else turns a dial on their phone: bullseye `+4`, close `+3`, near `+2`, and the clue giver earns the average. Free-for-all or 2 teams. |
 | **🎨 Hidden Artist** | Draw & Guess (`hidden-artist`) | 3–40 | **765** words | One player picks a secret word and draws it live while everyone else guesses on their phone with private Almost hints. |
+| **⏱️ Hold the Clock** | Time-Bank Bidding (`hold-the-clock`) | 3–40 | Zero-trivia | Every player starts with a secret 2-minute time bank and holds to bid each round. Longest hold wins `+1` point (ties within 100 ms share the win); remaining clocks stay secret until the final screen. |
 | **🔢 Two Thirds** | Number Guess (`two-thirds`) | 3–40 | No cards | Secretly pick a number from 0 to 100. The closest to two thirds of the room average earns `+2`, or `+3` for hitting it. In the second half, shared numbers cannot win. |
 | **⚖️ Tipping Point** | Secret Weight-Loading (`tipping-point`) | 3–40 | — | Secretly drop a weight (1–5) onto Platform ▲ A, ● B, or ■ C. Safe platforms (`total <= limit`) add `+weight`; tipped ones subtract `-weight` (floored at `0`). Limit is `13` for 3–7 players and scales to `ceil(playerCount × 1.9)` for 8–40. |
 | **🧊 Cube Count** | Visual Puzzle (`cube-count`) | 2–40 | 8 rounds | Count every cube in a 3D stack, including the cubes underneath. Exact counts earn `+3`, the fastest exact count earns `+1` more, and counts off by one earn `+1`. |
@@ -222,7 +223,7 @@ Players can open the **Help Me Improve** drawer from the top bar without leaving
 │   ├── admin.js                # Unified Production Admin dashboard (Analytics, Releases & Issue Triage)
 │   ├── styles.css              # Light & dark themes and shared layout; games and features have their own .css
 │   ├── starshot.js             # Shooting Stars space-launch visuals & UI
-│   ├── daily.js, daily.css     # The /daily page (not loaded by index.html)
+│   ├── daily.js, daily.css     # The /daily page (reuses starshot.js/starshot.css; not loaded by index.html)
 │   ├── bubble-hop.js           # 60fps HTML5 Canvas Bubble Hop game
 │   ├── feedback.js             # Non-intrusive Help Me Improve drawer
 │   ├── audio.js                # Web Audio API synthesized sound effects
