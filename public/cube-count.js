@@ -18,8 +18,7 @@ function renderCubeStack(faces) {
 
 function renderCubePad() {
   return `<form id="cube-guess-form">
-    <label class="sr-only" for="cube-guess">Your count</label>
-    <input id="cube-guess" class="cube-guess" autocomplete="off" inputmode="none" maxlength="3" placeholder="Your count" />
+    <input id="cube-guess" class="cube-guess" autocomplete="off" aria-label="Your count" inputmode="none" maxlength="3" placeholder="Your count" />
     <div class="cube-pad" role="group" aria-label="Number pad">
       ${"123456789".split("").map((digit) => `<button type="button" class="btn btn-ghost" data-cube-digit="${digit}">${digit}</button>`).join("")}
       <button type="button" class="btn btn-ghost" data-cube-digit="0">0</button>
