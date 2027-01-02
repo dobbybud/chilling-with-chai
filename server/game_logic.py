@@ -9,6 +9,7 @@ Supports three real-time party-game templates on one shared room/QR/SSE engine:
   - 'keep-one': Show two cards, keep one, lowest unique card wins (rules in server/keep_one.py)
   - 'two-thirds':  Guess two thirds of the room average (rules in server/two_thirds.py)
   - 'most-likely': Secretly pick a player for a prompt (rules in server/most_likely.py)
+  - 'tipping-point': Secretly drop weights onto 3 shared platforms (rules in server/tipping_point.py)
 """
 
 import random
@@ -20,7 +21,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from server.identity import public_id
 from server import hidden_artist
 from server import mind_dial
-from server import keep_one, most_likely, two_thirds
+from server import keep_one, most_likely, two_thirds, tipping_point
 from server.live_validator import verified_cache
 from server.prompts import create_shuffled_deck
 from server.seo_pages import resolve_seo_game_slug
@@ -267,6 +268,8 @@ def _build_deck_for_game(game_config: Optional[Dict], custom_prompts: Optional[L
         items = list(content.get("questions") or [])
         random.shuffle(items)
         return items
+    if template == tipping_point.TEMPLATE:
+        return []
     if template == hidden_artist.TEMPLATE:
         items = [dict(c) for c in (content.get("words") or []) if isinstance(c, dict) and c.get("word")]
         random.shuffle(items)
@@ -438,6 +441,7 @@ def create_room(code: str, host_id: str, game_config: Optional[Dict] = None) -> 
         "keepOne": None,  # For keep-one: { handSize, result }
         "mostLikely": None,  # For most-likely: { result, titles }, never who voted for whom
         "twoThirds": None,  # For two-thirds: { result, stats, wildcard }
+        "tippingPoint": None,  # For tipping-point: { limit, loads, result }
         "history": [],
         "winners": [],
         "createdAt": now,
@@ -570,6 +574,8 @@ def remove_player(room: Dict, player_id: str) -> None:
         most_likely.forget_player(room, player_id)
     if two_thirds.is_two_thirds(room):
         two_thirds.forget_player(room, player_id)
+    if tipping_point.is_tipping_point(room):
+        tipping_point.forget_player(room, player_id, writing=room["phase"] == Phases.WRITING)
     if room.get("template") == "trivia" and room.get("settings", {}).get("scribeMode"):
         _ensure_trivia_scribes(room)
     if mind_dial.is_mind_dial(room):
@@ -596,6 +602,7 @@ def rename_player(room: Dict, player_id: str, raw_name: str) -> Optional[Dict]:
             r["playerName"] = clean_name
     most_likely.rename_in_result(room, player)
     two_thirds.rename_in_result(room, player)
+    tipping_point.rename_in_result(room, player)
     room["updatedAt"] = _now_ms()
     return player
 
@@ -771,6 +778,17 @@ def auto_play_bots_for_phase(room: Dict) -> None:
                     submit_answer(room, bot["id"], str(random.randint(0, 100)))
         elif template == hidden_artist.TEMPLATE:
             hidden_artist.bot_step(room)
+        elif template == tipping_point.TEMPLATE:
+            for bot in bots:
+                if not bot.get("locked"):
+                    submit_answer(
+                        room,
+                        bot["id"],
+                        {
+                            "platform": random.choice(tipping_point.PLATFORM_IDS),
+                            "weight": random.choice(tipping_point.WEIGHTS),
+                        },
+                    )
         elif template == "imposter":
             imp = room.get("imposter") or {}
             waiting_ids = _imposter_waiting_ids(imp)
@@ -856,6 +874,13 @@ def start_round(room: Dict) -> None:
 
     if template == "imposter":
         init_imposter_round(room)
+        return
+
+    if template == tipping_point.TEMPLATE:
+        tipping_point.begin_round(room)
+        _start_round_timer(room)
+        room["lastRoundEndsAt"] = None
+        room["updatedAt"] = _now_ms()
         return
 
     if template == keep_one.TEMPLATE:
@@ -1006,6 +1031,8 @@ def skip_prompt(room: Dict) -> bool:
         return False
     if hidden_artist.is_hidden_artist(room):
         return hidden_artist.skip_word(room)
+    if tipping_point.is_tipping_point(room):
+        return False
     draw_next_prompt(room)
     for p in room["players"]:
         p["answer"] = ""
@@ -1049,6 +1076,11 @@ def submit_answer(room: Dict, player_id: str, raw_answer: str) -> bool:
     if hidden_artist.is_hidden_artist(room):
         ok, _outcome, _pub = hidden_artist.submit_guess(room, player, raw_answer)
         return ok
+    if tipping_point.is_tipping_point(room):
+        if not tipping_point.submit_load(room, player, raw_answer):
+            return False
+        room["updatedAt"] = _now_ms()
+        return True
     max_len = 90 if room.get("template") == "prompt-vote" else (48 if room.get("template") == "starshot" else 32)
     cleaned = sanitize_display_answer(raw_answer, max_len=max_len)
     if not cleaned:
@@ -1125,6 +1157,8 @@ def unlock_answer(room: Dict, player_id: str) -> bool:
     player = next((p for p in room["players"] if p["id"] == player_id), None)
     if not player or mind_dial.is_mind_dial(room) or hidden_artist.is_hidden_artist(room):
         return False
+    if tipping_point.is_tipping_point(room):
+        tipping_point.forget_player(room, player_id, writing=True)
     player["locked"] = False
     room["updatedAt"] = _now_ms()
     return True
@@ -1210,6 +1244,12 @@ def enter_reveal(room: Dict) -> None:
         if not hidden_artist.finish_round(room):
             return
         room["phase"] = Phases.REVEAL if hidden_artist.is_last_round(room) else Phases.SCORED
+        room["updatedAt"] = _now_ms()
+        return
+    if template == tipping_point.TEMPLATE:
+        tipping_point.score_round(room)
+        room["roundEndsAt"] = None
+        room["phase"] = Phases.REVEAL if tipping_point.is_last_round(room) else Phases.SCORED
         room["updatedAt"] = _now_ms()
         return
     room["lastRoundEndsAt"] = room.get("roundEndsAt")
@@ -1609,6 +1649,11 @@ def finalize_round_scores(room: Dict) -> bool:
         room["phase"] = Phases.FINISHED
         room["updatedAt"] = _now_ms()
         return True
+    if template == tipping_point.TEMPLATE:
+        room["winners"] = tipping_point.pick_winners(room)
+        room["phase"] = Phases.FINISHED
+        room["updatedAt"] = _now_ms()
+        return True
     for p in room["players"]:
         p["lastDelta"] = 0
         p["lastSpeedBonus"] = False
@@ -1720,6 +1765,7 @@ def reset_game(room: Dict) -> None:
     room["mindDial"] = None
     room["hiddenArtist"] = None
     room["twoThirds"] = None
+    room["tippingPoint"] = None
     room["winners"] = []
     room["history"] = []
     # Only reshuffle when near the end of the deck so Play Again won't repeat questions!
@@ -1778,6 +1824,7 @@ def switch_room_game(room: Dict, game_config: Dict) -> None:
         "mindDial",
         "hiddenArtist",
         "twoThirds",
+        "tippingPoint",
         "history",
         "winners",
         "updatedAt",
@@ -2085,6 +2132,11 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         "hiddenArtist": (
             hidden_artist.serialize_for_client(room, viewer_id, writing=is_writing)
             if template == hidden_artist.TEMPLATE
+            else None
+        ),
+        "tippingPoint": (
+            tipping_point.serialize_for_client(room, viewer_id, writing=is_writing)
+            if template == tipping_point.TEMPLATE
             else None
         ),
     }

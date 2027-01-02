@@ -16,6 +16,7 @@ const HUB_GAME_CARD_DETAILS = {
   "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 10 },
   "hidden-artist": { description: "Draw a secret word while friends guess live.", minutes: 10 },
   "two-thirds": { description: "Guess two thirds of the room average.", minutes: 5 },
+  "tipping-point": { description: "Load shared platforms without tipping them.", minutes: 6 },
 };
 
 function extractRoomCodeFromInput(raw) {

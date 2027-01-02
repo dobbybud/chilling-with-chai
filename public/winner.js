@@ -74,6 +74,17 @@ function getWinnerCardSummary(room) {
       : "Nobody scored this time, but there are titles for all";
   }
 
+  if (room.template === "tipping-point") {
+    const rounds = Number(room.round || 1);
+    const topScore = room.winners?.[0]?.score || 0;
+    if (!topScore) {
+      winnerHeading = "Everyone's Tied at 0!";
+      funStat = `Played ${rounds} ${rounds === 1 ? "round" : "rounds"}—try safer platforms next time!`;
+    } else {
+      funStat = `Finished with ${topScore} ${topScore === 1 ? "point" : "points"} after ${rounds} ${rounds === 1 ? "round" : "rounds"}!`;
+    }
+  }
+
   if (room.template === "keep-one") {
     const rounds = Number(room.round || 1);
     const topScore = room.winners?.[0]?.score || 0;
