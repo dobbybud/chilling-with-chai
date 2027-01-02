@@ -113,6 +113,11 @@ function howtoSteps(key, gameId = "") {
       [tv(text(100, 44, "Round 3 of 7", "soft", 11) + text(100, 68, "Bidding Live", "ink", 15)), "Clocks and holds stay hidden on the TV."],
       [tv(chip(28, 26, 144, "Maya won Round 3!", "teal", 24) + chip(28, 58, 144, "Maya 2 · Ravi 1", "card", 22) + text(100, 95, "Banks unlock at the end", "soft", 9)), "Longest hold wins +1 point."],
     ],
+    "tipping-point": () => [
+      [phone(text(100, 22, "Limit: 13", "soft", 10) + howtoChoices(["▲ A", "● B", "■ C"], 1) + text(100, 94, "Weight: 4", "ink", 10)), "Secretly pick a platform and weight (1–5)."],
+      [tv(chip(24, 24, 152, "▲ A  11/13  SAFE ✓", "teal", 22, 10) + chip(24, 54, 152, "● B  15/13  TIPPED ✕", "coral", 22, 10) + text(100, 94, "Scores never drop below 0", "soft", 9)), "Safe platforms add your weight; tipped ones subtract it."],
+      [tv(chip(36, 30, 128, "Highest total wins", "gold", 28, 11) + text(100, 76, "6 quick rounds · 3–40 players", "soft", 10)), "Play it safe or risk a 5 to win!"],
+    ],
   };
   return (steps[key]?.() || []).map(([art, line]) => ({ art, line }));
 }

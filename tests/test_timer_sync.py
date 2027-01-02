@@ -15,6 +15,7 @@ TIMED_TEMPLATE_FILES = (
     "mind-dial.js",
     "hidden-artist.js",
     "hold-the-clock.js",
+    "tipping-point.js",
 )
 
 
@@ -97,7 +98,7 @@ const makeClassList = () => {
   renderBubbleMultiplayer: () => "",
 };
 vm.createContext(ctx);
-for (const file of ["core.js", "trivia.js", "room.js", "most-likely.js", "imposter.js", "mind-dial.js", "hidden-artist.js", "hold-the-clock.js"]) {
+for (const file of ["core.js", "trivia.js", "room.js", "most-likely.js", "imposter.js", "mind-dial.js", "hidden-artist.js", "hold-the-clock.js", "tipping-point.js"]) {
   vm.runInContext(fs.readFileSync(path.join(publicDir, file), "utf8"), ctx);
 }
 

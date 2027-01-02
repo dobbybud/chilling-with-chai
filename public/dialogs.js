@@ -242,6 +242,23 @@ const GAME_RULES_CATALOG = [
     ],
   },
   {
+    key: "tipping-point",
+    match: (id, tpl) => id === "tipping-point" || tpl === "tipping-point",
+    icon: "⚖️",
+    badgeClass: "badge-card",
+    title: "Tipping Point",
+    summary: "Secretly drop a weight (1–5) onto one of three shared platforms. Stay at or under the limit to score!",
+    details: [
+      "<strong>Pick in secret:</strong> Choose Platform <strong>▲ A</strong>, <strong>● B</strong>, or <strong>■ C</strong> and a weight card from <strong>1</strong> to <strong>5</strong>, then tap <strong>Drop Weight</strong>.",
+      "<strong>Safe (total ≤ limit):</strong> Everyone on that platform earns <strong>+weight</strong> points.",
+      "<strong>Tipped (total > limit):</strong> The platform collapses! Everyone on it loses <strong>−weight</strong> points (total score never drops below 0).",
+    ],
+    host: [
+      "Pick the number of rounds (4, 6, 8, or 10) and round timer in the lobby. The weight limit auto-scales for room size.",
+      "Tap <strong>Reveal Platforms</strong> to reveal early, or let everyone lock in to reveal automatically.",
+    ],
+  },
+  {
     key: "bubble-hop",
     match: (id, tpl) => id === "bubble-hop" || tpl === "bubble-pop",
     icon: "🫧",
