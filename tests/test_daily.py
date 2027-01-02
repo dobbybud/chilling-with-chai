@@ -46,11 +46,20 @@ class TestDailyScore(unittest.TestCase):
             self.assertEqual((got["checked"], got["stars"], got["points"], got["answer"]), (True, stars, points, name))
             self.assertEqual(bool(got["rarer"]), tier != "supernova")
 
+    def test_misspelled_right_answer_is_accepted_on_daily(self):
+        mammal_prompt = next(q for q in STARSHOT_QUESTIONS if q["id"] == "ss-114")
+        with mock.patch.object(daily, "prompts_for_day", return_value=[mammal_prompt]):
+            got = daily.score_answer(DAY, 0, "Squrrel")
+        self.assertEqual((got["checked"], got["stars"], got["points"], got["answer"]), (True, 1, 10, "Squirrel"))
+
     def test_unlisted_answers_are_looked_up_as_in_the_game(self):
         def lookup(**found):
             base = {"status": "verified", "canonical": "", "tier": "scrubbed"}
-            with mock.patch.object(daily, "validate_new_answer_realtime", return_value={**base, **found}):
-                return daily.score_answer(DAY, 0, "zzqx unknown")
+            with mock.patch.object(daily, "validate_new_answer_realtime", return_value={**base, **found}) as patched:
+                result = daily.score_answer(DAY, 0, "zzqx unknown")
+                patched.assert_called_once()
+                self.assertTrue(patched.call_args.kwargs.get("allow_spell_fix"))
+                return result
 
         self.assertEqual(lookup(canonical="Zzqx", tier="lunar")["points"], 60)
         wrong = lookup(status="rejected")

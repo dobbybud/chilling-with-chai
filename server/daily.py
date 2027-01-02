@@ -52,15 +52,18 @@ def _rarer_answer(prompt: Dict, day: date, order: int, given: str) -> str:
 
 
 def score_answer(day: date, index: int, raw_answer: str) -> Dict:
-    """Score one answer like the game does. `checked` is False if nobody could look it up just now."""
+    """Score one answer, keeping near-miss spelling matches since /daily has no host.
+
+    `checked` is False if nobody could look it up just now.
+    """
     prompt = prompts_for_day(day)[index]
     answer = str(raw_answer or "").strip()[:MAX_ANSWER_LENGTH]
-    found = match_starshot_answer(prompt, answer)
+    found = match_starshot_answer(prompt, answer, allow_spell_fix=True)
     checked = True
     if not found["matched"]:
         if _lookups.acquire(blocking=False):
             try:
-                found = validate_new_answer_realtime(prompt, answer)
+                found = validate_new_answer_realtime(prompt, answer, allow_spell_fix=True)
             finally:
                 _lookups.release()
             checked = found["status"] != "offline"
