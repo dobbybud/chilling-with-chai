@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STATE = {
     "english-codenames": "codenames", "mind-dial": "mindDial", "hidden-artist": "hiddenArtist", "most-likely-to": "mostLikely",
     "two-thirds": "twoThirds",
+    "tipping-point": "tippingPoint",
 }
 
 

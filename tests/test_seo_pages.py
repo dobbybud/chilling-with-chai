@@ -32,6 +32,7 @@ REQUIRED_GAME_SLUGS = [
     "mind-dial",
     "hidden-artist",
     "two-thirds",
+    "tipping-point",
 ]
 
 REQUIRED_OCCASION_PATHS = [

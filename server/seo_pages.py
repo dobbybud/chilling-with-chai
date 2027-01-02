@@ -514,6 +514,53 @@ GAME_LANDING_PAGES: Dict[str, Dict[str, Any]] = {
         ],
         "occasions": ["holiday-party-games", "family-game-night"],
     },
+    "tipping-point": {
+        "slug": "tipping-point",
+        "gameId": "tipping-point",
+        "icon": "⚖️",
+        "title": "Tipping Point",
+        "seoTitle": "Play Tipping Point Online Free — Weight-Loading Bluff Party Game | Chilling with Chai",
+        "description": (
+            "Play Tipping Point free online! Secretly drop weights (1–5) onto three shared platforms "
+            "without overloading them. Safe platforms pay +weight; tipped ones subtract it."
+        ),
+        "tagline": "Secretly load weights onto three platforms. Safe platforms pay out—overload one and everyone on it tips!",
+        "players": "3–40 players",
+        "duration": "6 min",
+        "genre": "Push-your-luck bluffing game",
+        "badge": "Ages 7–80",
+        "accent": "#4f46e5",
+        "highlights": [
+            "Takes 20 seconds to explain and plays in about 6 minutes with 3 to 40 players.",
+            "Every platform uses distinct icons, letters, and colors (▲ A, ● B, ■ C) with clear SAFE/TIPPED labels.",
+            "Weight limit auto-scales for larger rooms, and total scores never drop below zero.",
+        ],
+        "rules": [
+            "Launch a free room on a TV or laptop and have 3 to 40 players join on their phones.",
+            "Each round shows a shared weight limit (13 for 3–7 players; scaled up for larger rooms).",
+            "In secret, pick Platform A, B, or C and a weight card from 1 to 5, then tap Drop Weight.",
+            "Safe platforms (total at or under the limit) pay +weight; tipped platforms subtract −weight (floor 0).",
+        ],
+        "faqs": [
+            {
+                "q": "How do you play Tipping Point?",
+                "a": "Each round players secretly place a weight from 1 to 5 onto Platform A, B, or C. When revealed, safe platforms (total <= limit) add your weight to your score, while tipped platforms subtract it (floored at 0).",
+            },
+            {
+                "q": "How does the weight limit scale for big groups?",
+                "a": "Rooms of 3 to 7 players use a limit of 13. For 8 to 40 players, the limit automatically scales to ceil(playerCount × 1.9).",
+            },
+            {
+                "q": "Is Tipping Point kid-friendly?",
+                "a": "Yes! It uses simple addition, finishes in ~6 minutes, and floors scores at 0 so nobody goes negative.",
+            },
+            {
+                "q": "What happens if a player doesn't submit in time?",
+                "a": "They sit out that round with 0 points gained or lost.",
+            },
+        ],
+        "occasions": ["holiday-party-games", "family-game-night"],
+    },
     "imposter-word": {
         "slug": "imposter-word",
         "gameId": "imposter-word",
@@ -754,6 +801,7 @@ OCCASION_PAGES: Dict[str, Dict[str, Any]] = {
             "melody-maestro",
             "mind-dial",
             "most-likely-to",
+            "tipping-point",
             "imposter-word",
             "flag-quest",
             "two-thirds",
@@ -807,6 +855,7 @@ OCCASION_PAGES: Dict[str, Dict[str, Any]] = {
             "most-likely-to",
             "keep-one",
             "two-thirds",
+            "tipping-point",
         ],
         "tips": [
             "Start with Think Alike or Flag Quest as an easy 5-minute warm-up everyone grasps immediately.",

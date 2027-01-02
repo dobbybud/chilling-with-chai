@@ -94,10 +94,11 @@ class TestTriviaBanks(unittest.TestCase):
                 "mind-dial",
                 "hidden-artist",
                 "two-thirds",
+                "tipping-point",
                 "cube-count",
             }
             self.assertEqual(ids, expected)
-            self.assertEqual(len(public_games), 15)
+            self.assertEqual(len(public_games), 16)
             for g in public_games:
                 self.assertEqual(g["maxPlayers"], 40, f"{g['id']} should support 40 players")
 

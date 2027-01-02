@@ -432,6 +432,11 @@ function updateTopbar() {
         const turn = `Turn ${round}/${totalTurns}`;
         label = `Round ${cycle} · ${turn}`;
         compact = `R${cycle} ${turn}`;
+      } else if (template === "tipping-point") {
+        const count = Math.max(round, state.room.tippingPoint?.totalRounds || settings.roundCount || 6);
+        const limit = state.room.tippingPoint?.limit || 13;
+        label += ` of ${count} · Limit: ${limit}`;
+        compact += `/${count} · Lim ${limit}`;
       } else if (["most-likely", "keep-one", "mind-dial", "hidden-artist", "two-thirds", "cube-count"].includes(template)) {
         const defaultCount =
           template === "hidden-artist"

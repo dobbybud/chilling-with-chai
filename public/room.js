@@ -21,7 +21,7 @@ function renderCueCard(prompt, previewWord = "") {
 function renderLeaderboard(room) {
   const topScore = room.players.length ? room.players[0].score : 0;
   const isLightning = room.template === "trivia" && Boolean(room.settings?.lightningMode);
-  const target = room.template === "two-thirds" ? Math.max(12, topScore) : room.template === "most-likely" ? room.round || 1 : room.template === "keep-one" ? Math.max(3, topScore) : room.template === "mind-dial" ? Math.max(8, topScore) : room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
+  const target = room.template === "two-thirds" ? Math.max(12, topScore) : room.template === "most-likely" ? room.round || 1 : room.template === "keep-one" ? Math.max(3, topScore) : room.template === "mind-dial" ? Math.max(8, topScore) : room.template === "tipping-point" ? Math.max(10, topScore) : room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
   return `
     ${renderTeamScoreBanner(room)}
     <div class="leaderboard">
@@ -280,6 +280,14 @@ function renderTeamLobby(room, me) {
 function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
   const timerOptions = room.template === "cube-count"
     ? [25, 30, 45, 60, 0].map((v) => ({ v, label: v ? `${v}s` : "Off" }))
+    : room.template === "tipping-point"
+    ? [
+        { v: 0, label: "Off" },
+        { v: 20, label: "20s" },
+        { v: 25, label: "25s" },
+        { v: 30, label: "30s" },
+        { v: 45, label: "45s" },
+      ]
     : room.template === "hidden-artist"
     ? [
         { v: 0, label: "Off" },
@@ -355,6 +363,8 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
           ? renderMindDialSettings(room)
           : room.template === "hidden-artist"
           ? renderHiddenArtistSettings(room)
+          : room.template === "tipping-point"
+          ? renderTippingPointSettings(room)
           : room.template === "cube-count"
           ? ""
           : `<div class="seg-group">
@@ -421,6 +431,7 @@ function lobbySettingsLabel(room, isTriviaModeSwitch) {
   const summary = isTriviaModeSwitch ? (s.teamMode ? "Team Blitz" : "Solo Sprint") :
     room.template === "mind-dial" ? (s.teamMode ? "2 teams" : "Free-for-All") :
     room.template === "hidden-artist" ? hiddenArtistSettingsLabel(room) :
+    room.template === "tipping-point" ? `${s.roundCount || 6} rounds · Limit ${tpLimitForRoom(room)}` :
     theme || (s.roundCount ? `${s.roundCount} rounds` :
     s.targetScore ? `${s.targetScore} points to win` : "");
   return room.template === "hidden-artist" ? summary : [timer, summary].filter(Boolean).join(", ");
