@@ -117,5 +117,5 @@
 @media (max-width: 480px) {
   .cube-player { gap: 0.35rem; }
   .cube-player .cube-stack { height: clamp(6rem, 16vh, 8rem); }
-  .cube-round .timer-wrap { width: min(36%, 8rem); }
+  .cube-round .timer-wrap { width: min(30%, 8rem); }
 }
