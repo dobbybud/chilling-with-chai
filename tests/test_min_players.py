@@ -70,7 +70,7 @@ class TestMinimumPlayers(unittest.TestCase):
         self.assertEqual(self._act("submit_answer", "mp-2", answer="PIE")[0], 200)
 
     def test_every_game_takes_a_newcomer_after_waiting(self):
-        for game_id, players in (("imposter-word", 3), ("english-codenames", 4), ("mind-dial", 2), ("most-likely-to", 3), ("hidden-artist", 3), ("tipping-point", 3)):
+        for game_id, players in (("imposter-word", 3), ("english-codenames", 4), ("mind-dial", 2), ("most-likely-to", 3), ("hidden-artist", 3), ("two-thirds", 3), ("tipping-point", 3)):
             with self.subTest(game_id):
                 room = self._room(game_id, players)
                 if game_id == "english-codenames":
