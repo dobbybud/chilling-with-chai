@@ -94,3 +94,12 @@ MELODY_QUESTIONS = [
     song for song in MELODY_SONG_CATALOG
     if song.get("audioUrl") and {"text", "options", "answerIndex"} <= song.keys()
 ]
+
+# Rooms saved before language selection still have copies of earlier card data.
+_MELODY_LANGUAGES_BY_ID = {
+    card["id"]: card["movieLanguage"] for card in MELODY_QUESTIONS if card.get("movieLanguage")
+}
+
+
+def melody_movie_language(card):
+    return card.get("movieLanguage") or _MELODY_LANGUAGES_BY_ID.get(card.get("id"))

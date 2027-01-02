@@ -26,6 +26,7 @@ from server import hold_the_clock
 from server import mind_dial
 from server import keep_one, most_likely, two_thirds, tipping_point
 from server.live_validator import verified_cache
+from server.melody_bank import melody_movie_language
 from server.prompts import create_shuffled_deck
 from server.seo_pages import resolve_seo_game_slug
 from server.spell_fix import US_UK_VARIANTS, are_oov_spelling_matches, fix_answer_spelling
@@ -331,10 +332,10 @@ def build_room_deck(room: Dict) -> List[Dict]:
     settings = room["settings"]
     game_id = room.get("gameId", "")
     deck = _build_deck_for_game(room.get("gameConfig"), settings.get("customPrompts"))
-    if game_id == "melody-movie-maestro" and (language := settings.get("melodyLanguage")):
+    if game_id == "melody-movie-maestro" and (languages := settings.get("melodySelectedLanguages")):
         selected = [
             card for card in deck
-            if card.get("movieLanguage") == language and card.get("audioUrl")
+            if melody_movie_language(card) in languages and card.get("audioUrl")
         ]
         deck = selected or deck
     custom = [card for card in deck if card.get("custom")]
@@ -359,22 +360,32 @@ def melody_languages(room: Dict) -> List[str]:
         return []
     questions = (room.get("gameConfig") or {}).get("content", {}).get("questions") or []
     return sorted({
-        card["movieLanguage"] for card in questions
-        if card.get("movieLanguage") and card.get("audioUrl")
+        language for card in questions
+        if card.get("audioUrl") and (language := melody_movie_language(card))
     })
 
 
-def set_melody_language(room: Dict, language: str) -> None:
-    if room["phase"] != Phases.LOBBY:
-        return
-    languages = melody_languages(room)
-    if not languages or (language and language not in languages):
-        return
-    if language == room["settings"].get("melodyLanguage", ""):
-        return
-    room["settings"]["melodyLanguage"] = language
-    room["deck"] = build_room_deck(room)
-    room["deckIndex"] = 0
+def set_melody_language(room: Dict, language: str, selected: bool) -> bool:
+    if room["phase"] != Phases.LOBBY or language not in melody_languages(room):
+        return False
+    choices = set(room["settings"].get("melodySelectedLanguages", []))
+    if selected:
+        choices.add(language)
+    else:
+        choices.discard(language)
+    room["settings"]["melodySelectedLanguages"] = sorted(choices)
+    return True
+
+
+def melody_start_problem(room: Dict) -> str:
+    if room.get("gameId") != "melody-movie-maestro":
+        return ""
+    available = melody_languages(room)
+    if not available:
+        return "No movie languages are available for this room."
+    if not any(language in available for language in room["settings"].get("melodySelectedLanguages", [])):
+        return "Choose at least one movie language in Settings."
+    return ""
 
 
 def set_theme_pack(room: Dict, pack: str) -> bool:

@@ -105,7 +105,7 @@ const GAME_RULES_CATALOG = [
     ],
     host: [
       "Keep your screen's sound on: songs play only there. You can replay or stop them.",
-      "Set the points to win and the timer in the lobby.",
+      "Choose one or more movie languages in Settings before you start.",
       "Skip a card or end a round early.",
     ],
   },

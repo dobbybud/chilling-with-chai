@@ -28,6 +28,10 @@ class TestMinimumPlayers(unittest.TestCase):
             with self.subTest(game_id):
                 room = self._room(game_id)
                 self.assertEqual(self._act("rejoin")[1]["room"]["minPlayers"], 1)
+                if game_id == "melody-movie-maestro":
+                    self.assertEqual(self._act("start_game")[0], 400)
+                    status, _ = self._act("update_settings", melodyLanguage="Hindi", melodySelected=True)
+                    self.assertEqual(status, 200)
                 self.assertEqual(self._act("start_game")[0], 200)
                 self.assertEqual([p["name"] for p in room["players"]], ["P0"])
                 self._act("submit_answer", answer=str(room["currentPrompt"]["answerIndex"]))

@@ -510,6 +510,18 @@ async function playGame(browser, game) {
       await host.click('[data-live-val="false"]');
       await has(host, '[data-live-val="false"].active');
     }
+    if (game === "melody-movie-maestro") {
+      const languages = host.locator("[data-melody-language]");
+      if (await languages.count()) {
+        if (await host.locator(START_BUTTON).first().isEnabled()) {
+          throw new Error("Melody Maestro lets the host start without choosing a movie language");
+        }
+        await host.click("#host-lobby-settings > summary");
+        const language = languages.first();
+        await language.click();
+        await language.and(host.locator('[aria-pressed="true"]')).waitFor();
+      }
+    }
     if (template === "codenames") {
       const roles = [["red", "spymaster"], ["red", "operative"], ["blue", "spymaster"], ["blue", "operative"]];
       for (const [i, [team, role]] of roles.entries()) {

@@ -6,6 +6,7 @@ from server.game_logic import (
     build_room_deck,
     create_room,
     serialize_room_for_client,
+    melody_start_problem,
     set_melody_language,
 )
 from server.melody_bank import MELODY_QUESTIONS, MELODY_SONG_CATALOG
@@ -22,34 +23,31 @@ class TestMelodyBank(unittest.TestCase):
                 answer = q["options"][q["answerIndex"]]
                 self.assertNotIn(_words(answer), _words(q["text"]))
 
-    def test_host_language_filter_uses_only_available_movies(self):
+    def test_host_language_filter_uses_only_selected_available_languages(self):
         config = {
             "id": "melody-movie-maestro",
             "template": "trivia",
-            "content": {"questions": MELODY_QUESTIONS},
+            "content": {"questions": [
+                {key: value for key, value in card.items() if key != "movieLanguage"}
+                for card in MELODY_QUESTIONS
+            ]},
         }
         room = create_room("TEST", "host", config)
-        self.assertEqual(len(room["deck"]), len(MELODY_QUESTIONS))
+        self.assertTrue(melody_start_problem(room))
         host = serialize_room_for_client(room, "host")
         self.assertEqual(host["melodyLanguages"], ["English", "Hindi", "Telugu"])
         self.assertEqual(serialize_room_for_client(room, "guest")["melodyLanguages"], [])
 
-        for language in host["melodyLanguages"]:
-            with self.subTest(language=language):
-                set_melody_language(room, language)
-                expected = {card["id"] for card in MELODY_QUESTIONS if card.get("movieLanguage") == language}
-                self.assertEqual({card["id"] for card in room["deck"]}, expected)
-                self.assertEqual({card["id"] for card in build_room_deck(room)}, expected)
-
-        set_melody_language(room, "Unavailable")
-        self.assertEqual(room["settings"]["melodyLanguage"], "Telugu")
+        self.assertTrue(set_melody_language(room, "Hindi", True))
+        self.assertTrue(set_melody_language(room, "Telugu", True))
+        self.assertFalse(set_melody_language(room, "Kannada", True))
+        self.assertFalse(melody_start_problem(room))
+        expected = {card["id"] for card in MELODY_QUESTIONS if card["movieLanguage"] in ("Hindi", "Telugu")}
+        self.assertEqual({card["id"] for card in build_room_deck(room)}, expected)
+        self.assertTrue(set_melody_language(room, "Telugu", False))
         room["phase"] = Phases.WRITING
-        set_melody_language(room, "Hindi")
-        self.assertEqual(room["settings"]["melodyLanguage"], "Telugu")
-        room["phase"] = Phases.LOBBY
-        set_melody_language(room, "")
-        self.assertEqual(len(room["deck"]), len(MELODY_QUESTIONS))
-
+        self.assertFalse(set_melody_language(room, "English", True))
+        self.assertEqual(room["settings"]["melodySelectedLanguages"], ["Hindi"])
 
     def test_catalog_tracks_without_clips_are_kept_out_of_play(self):
         playable_ids = {song["id"] for song in MELODY_QUESTIONS}

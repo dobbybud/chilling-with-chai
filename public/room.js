@@ -325,12 +325,12 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
   const melodyLanguages = room.melodyLanguages || [];
   return `
     ${melodyLanguages.length ? `
-      <div class="seg-group" role="group" aria-label="Movie language">
-        <span class="field-label">Movie language</span>
+      <div class="seg-group" role="group" aria-label="Movie languages">
+        <span class="field-label">Movie languages</span>
         <div class="seg-buttons seg-buttons-wrap">
-          ${["", ...melodyLanguages].map((language) => {
-            const selected = (room.settings.melodyLanguage || "") === language;
-            return `<button class="seg-btn ${selected ? "active" : ""}" data-melody-language="${esc(language)}" aria-pressed="${selected}">${esc(language || "All movies")}</button>`;
+          ${melodyLanguages.map((language) => {
+            const selected = (room.settings.melodySelectedLanguages || []).includes(language);
+            return `<button class="seg-btn ${selected ? "active" : ""}" data-melody-language="${esc(language)}" aria-pressed="${selected}">${esc(language)}</button>`;
           }).join("")}
         </div>
       </div>` : ""}
@@ -452,7 +452,8 @@ function lobbySettingsLabel(room, isTriviaModeSwitch) {
     room.template === "mind-dial" ? (s.teamMode ? "2 teams" : "Free-for-All") :
     room.template === "hidden-artist" ? hiddenArtistSettingsLabel(room) :
     room.template === "tipping-point" ? `${s.roundCount || 6} rounds · Limit ${tpLimitForRoom(room)}` :
-    room.melodyLanguages?.length ? (s.melodyLanguage || "All movies") :
+    room.gameId === "melody-movie-maestro" ?
+      ((s.melodySelectedLanguages || []).join(", ") || "Choose movie languages") :
     theme || (s.roundCount ? `${s.roundCount} rounds` :
     s.targetScore ? `${s.targetScore} points to win` : "");
   return room.template === "hidden-artist" ? summary : [timer, summary].filter(Boolean).join(", ");
@@ -468,9 +469,14 @@ function renderLobby(room) {
   if (room.isHost) {
     const mindDialTeamsMissing = room.template === "mind-dial" && hasTeams &&
       getTriviaTeamIds(room).some((team) => room.players.filter((p) => p.team === team).length < 2);
+    const melodyStartProblem = room.gameId === "melody-movie-maestro" &&
+      !room.melodyLanguages?.some((language) => room.settings.melodySelectedLanguages?.includes(language)) &&
+      (room.melodyLanguages?.length
+        ? "Choose at least one movie language in Settings."
+        : "No movie languages are available for this room.");
     return renderHostLobby(room, {
       startId: "btn-start-game",
-      startProblem: lobbyPlayerRequirement(room) || (mindDialTeamsMissing ? "Each team needs 2 players" : ""),
+      startProblem: melodyStartProblem || lobbyPlayerRequirement(room) || (mindDialTeamsMissing ? "Each team needs 2 players" : ""),
       settingsLabel: lobbySettingsLabel(room, isTriviaModeSwitch),
       settings: renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz),
       teams: hasTeams && room.players.length ? renderTeamLobby(room, me) : "",
@@ -1031,7 +1037,11 @@ function bindRoomEvents(phase) {
       btn.addEventListener("click", () => sendAction({ type: "update_settings", timerSeconds: Number(btn.dataset.timerSec) }));
     });
     document.querySelectorAll("[data-melody-language]").forEach((btn) => {
-      btn.addEventListener("click", () => sendAction({ type: "update_settings", melodyLanguage: btn.dataset.melodyLanguage }));
+      btn.addEventListener("click", () => sendAction({
+        type: "update_settings",
+        melodyLanguage: btn.dataset.melodyLanguage,
+        melodySelected: btn.getAttribute("aria-pressed") !== "true",
+      }));
     });
     document.querySelectorAll("[data-theme-pack]").forEach((btn) => {
       btn.addEventListener("click", () => sendAction({ type: "update_settings", themePack: btn.dataset.themePack }));

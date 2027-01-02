@@ -922,6 +922,7 @@ def validate_melody_maestro(client: ArcadeClient, report: ValidationReport, time
     gid = "melody-movie-maestro"
     sess = RoomSession(client, report, gid, timeout)
     p1 = p2 = p3 = ""
+    selected_languages: list[str] = []
     try:
         def step_setup() -> str:
             nonlocal p1, p2, p3
@@ -929,9 +930,23 @@ def validate_melody_maestro(client: ArcadeClient, report: ValidationReport, time
             p2 = sess.join("p2", "QA-Listener1")
             p3 = sess.join("p3", "QA-Listener2")
             sess.connect_sse([p1, p2, p3])
-            st, _ = sess.act(p1, "update_settings", targetScore=3, timerSeconds=30)
+            st, settings = sess.act(p1, "update_settings", targetScore=3, timerSeconds=30)
             require(st == 200, f"update_settings failed: {st}")
-            return f"room={code}, 3 players + 3 SSE live"
+            available = (settings.get("room") or {}).get("melodyLanguages")
+            # A release check may still be pointed at an older deployment.
+            if available is not None:
+                require(bool(available), "Host lobby has no playable languages")
+                selected_languages.extend(available[:2])
+                st, _ = sess.act(p1, "start_game")
+                require(st == 400, f"Start without a language should fail, got {st}")
+                st, _ = sess.act(p2, "update_settings", melodyLanguage=selected_languages[0], melodySelected=True)
+                require(st == 403, f"A guest could choose the movie language: {st}")
+                for language in selected_languages:
+                    st, settings = sess.act(p1, "update_settings", melodyLanguage=language, melodySelected=True)
+                    require(st == 200, f"Host could not select {language}: {st}")
+                choices = settings["room"]["settings"].get("melodySelectedLanguages") or []
+                require(set(choices) == set(selected_languages), f"Host choices did not persist: {choices}")
+            return f"room={code}, 3 players + 3 SSE live, languages={', '.join(selected_languages) or 'legacy deck'}"
 
         if not run_check(report, gid, "setup & SSE connect", step_setup, verbose):
             return
@@ -959,6 +974,8 @@ def validate_melody_maestro(client: ArcadeClient, report: ValidationReport, time
                 require("answerIndex" not in pp and "songTitle" not in pp, f"LEAKED answer/songTitle to {label}")
 
             q_local = _MELODY_BY_ID.get(str(hp.get("id") or ""))
+            if selected_languages and q_local is not None:
+                require(q_local.get("movieLanguage") in selected_languages, "Question came from an unselected language")
             correct_idx = int(q_local["answerIndex"]) if q_local is not None else 0
             wrong_idx = (correct_idx + 1) % max(2, len(hp.get("options") or [0, 1, 2, 3]))
 

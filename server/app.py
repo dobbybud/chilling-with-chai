@@ -86,6 +86,7 @@ from server.game_logic import (
     submit_answer,
     submit_vote,
     update_waiting,
+    melody_start_problem,
     set_melody_language,
     set_theme_pack,
     switch_room_game,
@@ -1626,6 +1627,11 @@ def handle_action(
         if action_type == "update_settings":
             if client_id != room["hostId"]:
                 return 403, {"type": "error", "message": "Only the host can change settings."}
+            if "melodyLanguage" in data:
+                language = data["melodyLanguage"]
+                selected = data.get("melodySelected")
+                if not isinstance(language, str) or not isinstance(selected, bool) or not set_melody_language(room, language, selected):
+                    return 400, {"type": "error", "message": "Choose an available movie language in the lobby."}
             target = data.get("targetScore")
             if isinstance(target, int) and 3 <= target <= 1000:
                 room["settings"]["targetScore"] = target
@@ -1698,9 +1704,6 @@ def handle_action(
                     room["settings"]["roundCount"] = int(data["roundCount"])
                 if data.get("timeBankSeconds") in hold_the_clock.TIME_BANK_CHOICES and not isinstance(data.get("timeBankSeconds"), bool):
                     room["settings"]["timeBankSeconds"] = int(data["timeBankSeconds"])
-            melody_language = data.get("melodyLanguage")
-            if isinstance(melody_language, str):
-                set_melody_language(room, melody_language)
             theme_pack = data.get("themePack")
             if isinstance(theme_pack, str):
                 set_theme_pack(room, theme_pack)
@@ -1784,6 +1787,12 @@ def handle_action(
         if action_type in ("start_game", "next_round"):
             if client_id != room["hostId"]:
                 return 403, {"type": "error", "message": "Only the host can start the game."}
+            if room.get("gameId") == "melody-movie-maestro" and room["phase"] == Phases.LOBBY:
+                problem = melody_start_problem(room)
+                if problem:
+                    return 400, {"type": "error", "message": problem}
+                room["deck"] = build_room_deck(room)
+                room["deckIndex"] = 0
             if (room.get("template") == cube_count.TEMPLATE and action_type == "next_round"
                     and room["phase"] != Phases.SCORED):
                 return 409, {"type": "error", "message": "Finish this round first."}

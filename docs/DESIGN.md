@@ -133,7 +133,8 @@ Every new game must follow the exact same patterns and ship with automated multi
 
 ## Melody Maestro song catalog
 
-Melody Maestro sends the current clip URL only to the host. The song
+The host chooses one or more movie languages in the lobby. The room draws from
+those languages and sends the current clip URL only to the host. The song
 catalog lives in `server/melody_bank.py`. Only entries with a clip and a scored
 question go into the game deck. To activate a catalog entry, keep its ID and
 add an authorized clip, a family-friendly question, and four film choices.
