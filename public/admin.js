@@ -1815,7 +1815,7 @@
         .map((number) => {
           const check = (dep.stagingChecks || {})[number];
           return check
-            ? `<a class="admin-meta-chip admin-release-state is-check-${check.result.replace(" ", "-")}" href="${esc(check.url)}" target="_blank" rel="noopener">#${esc(number)} ${esc(check.result)} ↗</a>`
+            ? `<a class="admin-meta-chip admin-release-state is-check-${check.result.replace(/\s+/g, "-")}" href="${esc(check.url)}" target="_blank" rel="noopener">#${esc(number)} ${esc(check.result)} ↗</a>`
             : `<span class="admin-meta-chip">#${esc(number)} no result yet</span>`;
         })
         .join(" ");
@@ -1840,7 +1840,7 @@
       const checks = dep.stagingChecks || {};
       const found = numbers.filter((n) => checks[n]);
       if (!found.length) return `<p class="admin-env-sub">Staging report is not ready yet</p>`;
-      const counts = ["fail", "not tested", "pass"]
+      const counts = ["fail", "not tested", "no app changes", "pass"]
         .map((result) => [found.filter((n) => checks[n].result === result).length, result])
         .concat([[numbers.length - found.length, "no result yet"]])
         .filter(([count]) => count > 0)
@@ -1858,7 +1858,7 @@
                   <h3>#${esc(n)} ${esc(titleOf(n))}</h3>
                   ${
                     check
-                      ? `<a class="admin-meta-chip admin-release-state is-check-${check.result.replace(" ", "-")}" href="${esc(check.url)}" target="_blank" rel="noopener">${esc(check.result)} ↗</a>
+                      ? `<a class="admin-meta-chip admin-release-state is-check-${check.result.replace(/\s+/g, "-")}" href="${esc(check.url)}" target="_blank" rel="noopener">${esc(check.result)} ↗</a>
                          ${renderReportText(check.text)}`
                       : `<span class="admin-meta-chip">no result yet</span>`
                   }
@@ -1870,6 +1870,7 @@
 
     const renderReportForm = () => {
       const saved = dep.stagingReportUrl || "";
+      if (dep.stagingEvidenceUrl && !saved) return "";
       const busy = adminState.busyKey === "staging-report";
       return `
         <details class="admin-env-sub admin-env-ids" data-version-ids="report" ${adminState.openVersionIds.report ? "open" : ""}>
@@ -1964,13 +1965,15 @@
             ${paused ? `<p class="admin-env-sub">No new version is cut until you update the release.</p>` : ""}
             ${
               queuedPrs.length > 0
-                ? `<p class="admin-env-sub">Queued for the next release</p>
+                ? `<div class="admin-env-queued">
+                   <p class="admin-env-sub">Queued for the next release</p>
                    <ul class="admin-env-prs" aria-label="Queued PRs">${queuedPrs
                      .map(
                        (pr) =>
                          `<li><a href="${esc(pr.url)}" target="_blank" rel="noopener"><strong>PR #${esc(pr.number)}</strong> ↗</a> <span>${esc(pr.title)}</span></li>`
                      )
-                     .join("")}</ul>`
+                     .join("")}</ul>
+                   </div>`
                 : ""
             }
             ${
