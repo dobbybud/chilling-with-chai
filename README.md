@@ -222,7 +222,7 @@ Players can open the **Help Me Improve** drawer from the top bar without leaving
 │   ├── admin.js                # Unified Production Admin dashboard (Analytics, Releases & Issue Triage)
 │   ├── styles.css              # Light & dark themes and shared layout; games and features have their own .css
 │   ├── starshot.js             # Shooting Stars space-launch visuals & UI
-│   ├── daily.js, daily.css     # The /daily page (not loaded by index.html)
+│   ├── daily.js, daily.css     # The /daily page (reuses starshot.js/starshot.css; not loaded by index.html)
 │   ├── bubble-hop.js           # 60fps HTML5 Canvas Bubble Hop game
 │   ├── feedback.js             # Non-intrusive Help Me Improve drawer
 │   ├── audio.js                # Web Audio API synthesized sound effects
