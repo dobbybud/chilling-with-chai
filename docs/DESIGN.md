@@ -129,3 +129,25 @@ Every new game must follow the exact same patterns and ship with automated multi
    - Add an end-to-end `RoomSession` validator to `GAME_VALIDATORS` in `scripts/validate_gameplay.py` covering setup, SSE sync, `403` host guards, viewer-scoped privacy, scoring, win condition, `reset_game`, and clean `leave_room` teardown.
    - If published, add its ID to `PUBLISHED_EXPECTED_GAMES` in `scripts/validate_gameplay.py`.
    - Add focused unit tests in `tests/` and confirm `tests/test_release_pipeline.py` passes (`test_all_builtin_games_have_a_multiplayer_validator`).
+
+
+## Melody Maestro song catalog
+
+Melody Maestro sends the current clip URL only to the host. The song
+catalog lives in `server/melody_bank.py`. Only entries with a clip and a scored
+question go into the game deck. To activate a catalog entry, keep its ID and
+add an authorized clip, a family-friendly question, and four film choices.
+
+The following catalog entries are awaiting clips and question review.
+
+| Language | Song | Film | Sources |
+| --- | --- | --- | --- |
+| Tamil | Motta Maadi | Anjali (1990) | [Soundtrack credits](https://music.apple.com/us/song/1605091479), [MovieCrow](https://www.moviecrow.com/movie/1656/anjali/songs) |
+| Tamil | Chinna Chinna Aasai | Roja (1992) | [MovieCrow](https://www.moviecrow.com/movie/361/roja/songs), [Film soundtrack](https://en.wikipedia.org/wiki/Roja_%28soundtrack%29) |
+| Tamil | Vaadi Pulla Vaadi | Meesaya Murukku (2017) | [Soundtrack credits](https://music.apple.com/us/album/vaadi-pulla-vaadi-from-meesaya-murukku-single/1272218002), [Film credits](https://en.wikipedia.org/wiki/Meesaya_Murukku) |
+| Kannada | Huttidare Kannada Nadalli Huttabeku | Aakasmika (1993) | [Times of India](https://timesofindia.indiatimes.com/entertainment/kannada/movies/news/bombe-helutaite-is-a-hit-in-japan-as-well/articleshow/64904557.cms), [Song history](https://en.wikipedia.org/wiki/Huttidare_Kannada) |
+| Kannada | Bombe Helutaithe | Raajakumara (2017) | [Times of India](https://timesofindia.indiatimes.com/entertainment/kannada/movies/news/bombe-helutaite-is-a-hit-in-japan-as-well/articleshow/64904557.cms), [Film soundtrack](https://en.wikipedia.org/wiki/Raajakumara#Soundtrack) |
+| Kannada | Appa I Love You | Chowka (2017) | [Filmfare](https://www.filmfare.com/awards/filmfare-awards-south-2018/kannada/nominations/best-playback-singer-female/anuradha-bhat), [Filmibeat](https://www.filmibeat.com/kannada/movies/chowka.html) |
+| Malayalam | Thumbi Vaa | Olangal (1982) | [Onmanorama](https://www.onmanorama.com/entertainment/music/2018/05/09/ilayaraja-timeless-thumbi-vaa-song-is-hummed-in-seven-different-ways.html), [Film credits](https://www.malayalachalachithram.com/song.php?i=6318) |
+| Malayalam | Puthiyoru Pathayil | Varathan (2018) | [The News Minute](https://www.thenewsminute.com/flix/thrash-metal-film-music-meet-sushin-shyam-composer-varathan-88098), [Film credits](https://www.malayalachalachithram.com/song.php?i=23620) |
+| Malayalam | Onakka Munthiri | Hridayam (2022) | [Onmanorama](https://www.onmanorama.com/entertainment/music/2021/12/14/onakkkamunthiri-video-song-pranav-mhanlal-hridayam.html), [Film credits](https://www.malayalachalachithram.com/movie.php?i=6361) |

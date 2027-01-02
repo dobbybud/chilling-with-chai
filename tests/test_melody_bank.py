@@ -8,7 +8,7 @@ from server.game_logic import (
     serialize_room_for_client,
     set_melody_language,
 )
-from server.melody_bank import MELODY_QUESTIONS
+from server.melody_bank import MELODY_QUESTIONS, MELODY_SONG_CATALOG
 
 
 def _words(text):
@@ -49,6 +49,14 @@ class TestMelodyBank(unittest.TestCase):
         room["phase"] = Phases.LOBBY
         set_melody_language(room, "")
         self.assertEqual(len(room["deck"]), len(MELODY_QUESTIONS))
+
+
+    def test_catalog_tracks_without_clips_are_kept_out_of_play(self):
+        playable_ids = {song["id"] for song in MELODY_QUESTIONS}
+        self.assertEqual(len({song["id"] for song in MELODY_SONG_CATALOG}), len(MELODY_SONG_CATALOG))
+        pending = [song for song in MELODY_SONG_CATALOG if song["id"] not in playable_ids]
+        self.assertEqual({song["movieLanguage"] for song in pending}, {"Tamil", "Kannada", "Malayalam"})
+        self.assertTrue(all(song["songTitle"] and song["movieTitle"] and not song.get("audioUrl") for song in pending))
 
 
 if __name__ == "__main__":
