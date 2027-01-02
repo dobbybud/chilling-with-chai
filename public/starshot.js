@@ -51,11 +51,23 @@
     return s.length > maxChars ? s.slice(0, maxChars - 1) + "…" : s;
   }
 
+  function playerInitials(name) {
+    if (typeof initials === "function") return initials(name);
+    const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return "?";
+    return parts.length === 1 ? parts[0].slice(0, 2).toUpperCase() : (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+
+  function prefersReducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
   class StarshotLaunch {
     constructor(canvas, results, options = {}) {
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d");
       this.options = options;
+      this.reducedMotion = Boolean(options.reducedMotion ?? prefersReducedMotion());
       this.rafId = null;
       this.destroyed = false;
       this.width = 800;
@@ -102,19 +114,22 @@
       if (!this.canvas) return;
       const rect = this.canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const minH = Number(this.options.minHeight) || 480;
       const w = Math.round(rect.width || 720);
-      const h = Math.max(480, Math.round(rect.height || 580));
+      const h = Math.max(minH, Math.round(rect.height || 580));
       this.width = w;
       this.height = h;
       this.canvas.width = Math.round(w * dpr);
       this.canvas.height = Math.round(h * dpr);
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (this.reducedMotion && this.rockets.length) this._draw();
     }
 
     // 0 km = bottom launchpad near Earth; 1000 km = top Deep Space (farthest from Earth!)
     _altToY(alt) {
-      const topPad = 62;
-      const bottomPad = 68;
+      const compactH = this.height < 420;
+      const topPad = compactH ? 46 : 62;
+      const bottomPad = compactH ? 50 : 68;
       const usable = this.height - topPad - bottomPad;
       const frac = clamp(alt / 1000, 0, 1);
       return this.height - bottomPad - frac * usable;
@@ -139,22 +154,24 @@
             : Math.max(0.45, Math.min(1.4, (delta / 1000) * 1.3 + 0.45));
 
         const laneFrac = count === 1 ? 0.5 : (idx + 0.5) / count;
-        if (justVerifiedLiftoff && window.soundFX && typeof window.soundFX.rocketLaunch === "function") {
+        const instant = this.reducedMotion;
+        const showCrown = this.options.showCrown !== false;
+        if (!instant && justVerifiedLiftoff && window.soundFX && typeof window.soundFX.rocketLaunch === "function") {
           window.soundFX.rocketLaunch(targetAlt);
         }
         return {
           ...r,
           validating: isValidating,
           laneFrac,
-          startAlt,
+          startAlt: instant ? targetAlt : startAlt,
           targetAlt,
-          currentAlt: startAlt,
-          elapsed: 0,
+          currentAlt: instant ? targetAlt : startAlt,
+          elapsed: instant ? duration : 0,
           duration,
-          landed: isValidating ? true : delta === 0 && !fromPad,
+          landed: instant ? true : isValidating ? true : delta === 0 && !fromPad,
           ripple: 0,
           bobPhase: idx * 1.6 + Math.random() * 2,
-          isFarthest: !isValidating && maxAlt > 0 && targetAlt === maxAlt,
+          isFarthest: showCrown && !isValidating && maxAlt > 0 && targetAlt === maxAlt,
           labelRow: idx % 2,
         };
       });
@@ -162,10 +179,11 @@
       if (fromPad) {
         this.exhaustParticles = [];
         this.burstParticles = [];
-        if (window.soundFX && typeof window.soundFX.rocketLaunch === "function") {
+        if (!this.reducedMotion && window.soundFX && typeof window.soundFX.rocketLaunch === "function") {
           window.soundFX.rocketLaunch(maxAlt);
         }
       }
+      if (this.reducedMotion) this._draw();
     }
 
     replay() {
@@ -215,6 +233,10 @@
     }
 
     _startLoop() {
+      if (this.reducedMotion) {
+        this._draw();
+        return;
+      }
       const step = (ts) => {
         if (this.destroyed) return;
         const dt = this.lastTs ? Math.min(0.05, (ts - this.lastTs) / 1000) : 0.016;
@@ -342,8 +364,8 @@
       ctx.save();
       ctx.translate(x, y);
 
-      const hover = isScrubbed ? 0 : Math.sin(timePhase) * 2.2;
-      const shake = isThrusting ? (Math.random() - 0.5) * 1.6 : 0;
+      const hover = isScrubbed || this.reducedMotion ? 0 : Math.sin(timePhase) * 2.2;
+      const shake = isThrusting && !this.reducedMotion ? (Math.random() - 0.5) * 1.6 : 0;
       ctx.translate(shake, hover);
 
       if (tier === "supernova" || tier === "interplanetary" || tier === "lunar") {
@@ -482,7 +504,9 @@
 
       // 3. Twinkling Starfield
       for (const st of this.stars) {
-        const twinkle = 0.28 + 0.72 * (0.5 + 0.5 * Math.sin(this.time * st.speed + st.phase));
+        const twinkle = this.reducedMotion
+          ? 0.72
+          : 0.28 + 0.72 * (0.5 + 0.5 * Math.sin(this.time * st.speed + st.phase));
         ctx.fillStyle = st.color;
         ctx.globalAlpha = twinkle;
         ctx.beginPath();
@@ -614,11 +638,14 @@
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.font = "700 10.5px Inter, system-ui, sans-serif";
-        ctx.fillStyle = z.color;
-        ctx.textAlign = "right";
-        ctx.textBaseline = "middle";
-        ctx.fillText(`${z.alt}km`, compact ? 40 : 60, zy);
+        const compactH = h < 420;
+        if (!(compactH && z.alt === 150)) {
+          ctx.font = "700 10.5px Inter, system-ui, sans-serif";
+          ctx.fillStyle = z.color;
+          ctx.textAlign = "right";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`${z.alt}km`, compact ? 40 : 60, zy);
+        }
 
         if (!compact && z.label) {
           ctx.textAlign = "right";
@@ -741,7 +768,8 @@
           ctx.font = "16px serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText("👑", rx, ry - 27 + Math.sin(this.time * 3) * 2);
+          const crownBob = this.reducedMotion ? 0 : Math.sin(this.time * 3) * 2;
+          ctx.fillText("👑", rx, ry - 27 + crownBob);
         }
 
         const shownAnswer = r.matched
@@ -794,7 +822,7 @@
         ctx.font = "800 11px Inter, system-ui, sans-serif";
         ctx.fillStyle = "#FFFFFF";
         if (!full) {
-          ctx.fillText(initials(r.playerName), bx + bw / 2, by + 3);
+          ctx.fillText(playerInitials(r.playerName), bx + bw / 2, by + 3);
           ctx.restore();
           continue;
         }
