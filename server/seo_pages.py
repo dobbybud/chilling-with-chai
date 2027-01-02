@@ -383,6 +383,49 @@ GAME_LANDING_PAGES: Dict[str, Dict[str, Any]] = {
         ],
         "occasions": ["holiday-party-games", "family-game-night", "indian-family-party-games"],
     },
+    "hold-the-clock": {
+        "slug": "hold-the-clock",
+        "gameId": "hold-the-clock",
+        "icon": "⏱️",
+        "title": "Hold the Clock",
+        "seoTitle": "Play Hold the Clock Online Free — Secret Time-Bank Bidding Game | Chilling with Chai",
+        "description": (
+            "Play Hold the Clock free online! Every player starts with a secret 2-minute time bank "
+            "and holds to bid each round. Longest hold wins +1, and clocks stay secret until the end."
+        ),
+        "tagline": "Every second you bid comes out of your secret bank. Longest hold wins the round.",
+        "players": "3–40 players",
+        "duration": "5–10 min",
+        "genre": "Time-bank bidding party game",
+        "badge": "Zero Trivia",
+        "accent": "#0d9488",
+        "highlights": [
+            "No trivia or language barrier — takes 10 seconds to explain for ages 6 to 80.",
+            "Every player's remaining clock and live hold stay strictly private until the final screen.",
+            "Play on separate phones with a shared TV for 3 to 40 players.",
+        ],
+        "rules": [
+            "Every player starts the match with the same secret time bank (default 2:00 across 7 rounds).",
+            "Each round, hold the button on your phone to spend time from your bank, or wait to save it.",
+            "When the round ends, everyone loses the time they held and the longest hold (> 0s) earns +1 point (ties within 100 ms share the win).",
+            "The TV shows only the round winner and points until the final screen reveals every time bank.",
+        ],
+        "faqs": [
+            {
+                "q": "How do you play Hold the Clock?",
+                "a": "Everyone begins with the same secret time bank. Each round, press and hold to bid from your bank or sit out to save time. The longest hold wins +1 point.",
+            },
+            {
+                "q": "Can players see how much time others have left?",
+                "a": "No. During the match, each player sees only their own remaining clock and bid. All time banks are revealed together on the final screen.",
+            },
+            {
+                "q": "How many players can play Hold the Clock?",
+                "a": "Hold the Clock supports 3 to 40 players on separate phones, plus an optional shared TV or laptop screen.",
+            },
+        ],
+        "occasions": ["holiday-party-games", "family-game-night"],
+    },
     "mind-dial": {
         "slug": "mind-dial",
         "gameId": "mind-dial",
@@ -763,6 +806,7 @@ OCCASION_PAGES: Dict[str, Dict[str, Any]] = {
             "shooting-stars",
             "melody-maestro",
             "mind-dial",
+            "hold-the-clock",
             "most-likely-to",
             "tipping-point",
             "imposter-word",

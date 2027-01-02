@@ -15,6 +15,7 @@ const HUB_GAME_CARD_DETAILS = {
   "keep-one": { description: "Keep the lowest number that nobody else keeps.", minutes: 6 },
   "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 10 },
   "hidden-artist": { description: "Draw a secret word while friends guess live.", minutes: 10 },
+  "hold-the-clock": { description: "Hold a secret bid from your personal clock.", minutes: 5 },
   "two-thirds": { description: "Guess two thirds of the room average.", minutes: 5 },
   "tipping-point": { description: "Load shared platforms without tipping them.", minutes: 6 },
 };

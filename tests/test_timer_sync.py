@@ -14,6 +14,7 @@ TIMED_TEMPLATE_FILES = (
     "imposter.js",
     "mind-dial.js",
     "hidden-artist.js",
+    "hold-the-clock.js",
     "tipping-point.js",
 )
 
@@ -97,7 +98,7 @@ const makeClassList = () => {
   renderBubbleMultiplayer: () => "",
 };
 vm.createContext(ctx);
-for (const file of ["core.js", "trivia.js", "room.js", "most-likely.js", "imposter.js", "mind-dial.js", "hidden-artist.js", "tipping-point.js"]) {
+for (const file of ["core.js", "trivia.js", "room.js", "most-likely.js", "imposter.js", "mind-dial.js", "hidden-artist.js", "hold-the-clock.js", "tipping-point.js"]) {
   vm.runInContext(fs.readFileSync(path.join(publicDir, file), "utf8"), ctx);
 }
 
@@ -291,7 +292,28 @@ try {
   assert.ok(haHtml.includes('class="ha-timer-num">15s</span>'), haHtml);
   assert.ok(haHtml.includes('class="timer-fill" style="width:25%"'), haHtml);
 
-  // 9. syncTimerDisplay updates DOM immediately
+  // 9. Hold the Clock TV holding view uses shared renderTimerMarkup
+  const htcRoom = {
+    code: "CLCK",
+    template: "hold-the-clock",
+    gameId: "hold-the-clock",
+    gameTitle: "Hold the Clock",
+    phase: "writing",
+    round: 3,
+    isHost: true,
+    roundEndsAt: FIXED_NOW + 1000 + 27000, // 27s left of 45s -> 60%
+    settings: { roundCount: 7, timeBankSeconds: 120, timerSeconds: 45 },
+    holdTheClock: { totalRounds: 7, phase: "holding", myState: { remainingMs: null, isHolding: false, currentBidMs: 0 } },
+    players: [{ id: "p1", name: "Maya" }, { id: "p2", name: "Ravi" }, { id: "p3", name: "Asha" }],
+  };
+  state.room = htcRoom;
+  state.clientId = "host";
+  const htcHtml = renderHoldTheClockTvHolding(htcRoom);
+  assert.ok(htcHtml.includes('style="width:60%"'), htcHtml);
+  assert.ok(htcHtml.includes(">27s</div>"), htcHtml);
+
+  // 10. syncTimerDisplay updates DOM immediately
+  state.room = haRoom;
   const fillEl = { style: { width: "100%" }, classList: makeClassList() };
   const numEl = { textContent: "60s", classList: makeClassList() };
   elements["timer-fill"] = fillEl;

@@ -21,7 +21,7 @@ function renderCueCard(prompt, previewWord = "") {
 function renderLeaderboard(room) {
   const topScore = room.players.length ? room.players[0].score : 0;
   const isLightning = room.template === "trivia" && Boolean(room.settings?.lightningMode);
-  const target = room.template === "two-thirds" ? Math.max(12, topScore) : room.template === "most-likely" ? room.round || 1 : room.template === "keep-one" ? Math.max(3, topScore) : room.template === "mind-dial" ? Math.max(8, topScore) : room.template === "tipping-point" ? Math.max(10, topScore) : room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
+  const target = room.template === "two-thirds" ? Math.max(12, topScore) : room.template === "most-likely" ? room.round || 1 : room.template === "keep-one" ? Math.max(3, topScore) : room.template === "hold-the-clock" ? Math.max(room.round || 1, topScore) : room.template === "mind-dial" ? Math.max(8, topScore) : room.template === "tipping-point" ? Math.max(10, topScore) : room.template === "hidden-artist" ? Math.max(10, topScore) : isLightning ? Math.max(10, topScore) : (room.settings.targetScore || 25);
   return `
     ${renderTeamScoreBanner(room)}
     <div class="leaderboard">
@@ -278,7 +278,13 @@ function renderTeamLobby(room, me) {
 }
 
 function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
-  const timerOptions = room.template === "tipping-point"
+  const timerOptions = room.template === "hold-the-clock"
+    ? [
+        { v: 30, label: "30s" },
+        { v: 45, label: "45s" },
+        { v: 60, label: "60s" },
+      ]
+    : room.template === "tipping-point"
     ? [
         { v: 0, label: "Off" },
         { v: 20, label: "20s" },
@@ -361,6 +367,8 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
           ? renderMindDialSettings(room)
           : room.template === "hidden-artist"
           ? renderHiddenArtistSettings(room)
+          : room.template === "hold-the-clock"
+          ? renderHoldTheClockSettings(room)
           : room.template === "tipping-point"
           ? renderTippingPointSettings(room)
           : `<div class="seg-group">
@@ -381,7 +389,7 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
              </div>`
       }
       <div class="seg-group">
-        <span class="field-label">${isTeamBlitz ? "Turn Duration" : "Round Timer"}</span>
+        <span class="field-label">${isTeamBlitz ? "Turn Duration" : room.template === "hold-the-clock" ? "Bidding Window" : "Round Timer"}</span>
         <div class="seg-buttons">
           ${timerOptions
             .map(
@@ -421,6 +429,7 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
 }
 
 function lobbySettingsLabel(room, isTriviaModeSwitch) {
+  if (room.template === "hold-the-clock") return holdTheClockSettingsLabel(room);
   const s = room.settings;
   const timer = s.timerSeconds ? `${s.timerSeconds}s timer` : "timer off";
   const theme = room.themePacks?.find((pack) => pack.id === (s.themePack || "classic"))?.label;
@@ -998,6 +1007,9 @@ function bindRoomEvents(phase) {
     });
     document.querySelectorAll("[data-round-count]").forEach((btn) => {
       btn.addEventListener("click", () => sendAction({ type: "update_settings", roundCount: Number(btn.dataset.roundCount) }));
+    });
+    document.querySelectorAll("[data-htc-bank]").forEach((btn) => {
+      btn.addEventListener("click", () => sendAction({ type: "update_settings", timeBankSeconds: Number(btn.dataset.htcBank) }));
     });
     document.querySelectorAll("[data-timer-sec]").forEach((btn) => {
       btn.addEventListener("click", () => sendAction({ type: "update_settings", timerSeconds: Number(btn.dataset.timerSec) }));

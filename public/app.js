@@ -242,9 +242,13 @@ function renderView(root) {
     }
     stopStarshotLaunch();
     if (state.room.waitingForPlayers) {
+      if (typeof resetHoldTheClockLocalState === "function") resetHoldTheClockLocalState();
       root.innerHTML = renderWaitingForPlayers(state.room);
       bindShareLinkEvents(state.room);
       return;
+    }
+    if (state.room.template !== "hold-the-clock" || phase === "lobby" || phase === "finished") {
+      if (typeof resetHoldTheClockLocalState === "function") resetHoldTheClockLocalState();
     }
     if (state.room.template === "codenames") {
       if (phase === "lobby") root.innerHTML = renderCodenamesLobby(state.room);
@@ -270,6 +274,10 @@ function renderView(root) {
       mountHiddenArtist(root, state.room);
       return;
     }
+    if (state.room.template === "hold-the-clock" && phase !== "lobby" && phase !== "finished") {
+      mountHoldTheClock(root, state.room);
+      return;
+    }
     if (state.room.template === "tipping-point") {
       if (phase !== "lobby" && phase !== "finished" && state.room.round) {
         mountTippingPoint(root, state.room);
@@ -288,6 +296,8 @@ function renderView(root) {
     bindRoomEvents(phase);
     return;
   }
+
+  if (typeof resetHoldTheClockLocalState === "function") resetHoldTheClockLocalState();
 
   if (state.view === "custom" && state.customFrameGame) {
     stopBubbleGame();

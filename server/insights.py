@@ -45,6 +45,7 @@ KNOWN_GAME_SLUGS: Set[str] = {
     "keep-one",
     "mind-dial",
     "hidden-artist",
+    "hold-the-clock",
     "two-thirds",
     "tipping-point",
     "bubble-hop",

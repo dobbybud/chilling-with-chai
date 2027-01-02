@@ -28,7 +28,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from server import daily, geo, hidden_artist, insights as insights_mod, keep_one, mind_dial, most_likely, two_thirds, tipping_point
+from server import daily, geo, hidden_artist, hold_the_clock, insights as insights_mod, keep_one, mind_dial, most_likely, two_thirds, tipping_point
 from server.identity import hide_keys, keys_from_ids
 from server.auth import (
     ADMIN_INVITE_CODE,
@@ -1283,6 +1283,11 @@ def trigger_pending_starshot_validations(room: Dict) -> None:
 
 
 def _expire_room_timer(room: Dict, now_ms: int) -> Optional[str]:
+    if hold_the_clock.is_hold_the_clock(room) and room["phase"] == Phases.WRITING:
+        hold_the_clock.cap_expired_holds(room, now_ms)
+        if hold_the_clock.should_auto_resolve(room, now_ms):
+            enter_reveal(room)
+            return "reveal"
     if not (room.get("roundEndsAt") and now_ms >= room["roundEndsAt"]):
         return None
     if room["phase"] == Phases.WRITING:
@@ -1545,6 +1550,11 @@ def handle_action(
             if player:
                 player["connected"] = True
                 player.pop("left", None)
+                if hold_the_clock.is_hold_the_clock(room) and room["phase"] == Phases.WRITING:
+                    now_rj = int(time.time() * 1000)
+                    hold_the_clock.stop_active_hold(room, client_id, now_rj)
+                    if hold_the_clock.should_auto_resolve(room, now_rj):
+                        enter_reveal(room)
                 broadcast_room(room)
             return 200, {"type": "state", "room": room_view(room, client_id)}
 
@@ -1615,7 +1625,11 @@ def handle_action(
             ):
                 room["settings"]["roundCount"] = int(data["roundCount"])
             timer = data.get("timerSeconds")
-            timer_provided = isinstance(timer, int) and timer in (0, 15, 20, 25, 30, 45, 60, 90)
+            timer_provided = isinstance(timer, int) and not isinstance(timer, bool) and (
+                timer in hold_the_clock.TIMER_CHOICES
+                if hold_the_clock.is_hold_the_clock(room)
+                else timer in (0, 15, 20, 25, 30, 45, 60, 90)
+            )
             if timer_provided:
                 room["settings"]["timerSeconds"] = timer
             if isinstance(data.get("liveValidation"), bool):
@@ -1649,6 +1663,11 @@ def handle_action(
                     room["settings"]["difficulty"] = str(data["difficulty"])
                 if isinstance(data.get("acceptCloseAnswers"), bool):
                     room["settings"]["acceptCloseAnswers"] = data["acceptCloseAnswers"]
+            if hold_the_clock.is_hold_the_clock(room) and room["phase"] == Phases.LOBBY:
+                if data.get("roundCount") in hold_the_clock.ROUND_CHOICES and not isinstance(data.get("roundCount"), bool):
+                    room["settings"]["roundCount"] = int(data["roundCount"])
+                if data.get("timeBankSeconds") in hold_the_clock.TIME_BANK_CHOICES and not isinstance(data.get("timeBankSeconds"), bool):
+                    room["settings"]["timeBankSeconds"] = int(data["timeBankSeconds"])
             theme_pack = data.get("themePack")
             if isinstance(theme_pack, str):
                 set_theme_pack(room, theme_pack)
@@ -1789,6 +1808,10 @@ def handle_action(
             if client_id != room["hostId"]:
                 return 403, {"type": "error", "message": "Only the host can do that."}
 
+        if hold_the_clock.is_hold_the_clock(room) and action_type in ("skip_prompt", "reveal_now"):
+            if client_id != room["hostId"]:
+                return 403, {"type": "error", "message": "Only the host can do that."}
+
         if action_type == "ha_pass_artist":
             if hidden_artist.is_hidden_artist(room) and room["phase"] == Phases.WRITING and hidden_artist.pass_artist(room):
                 auto_play_bots_for_phase(room)
@@ -1916,6 +1939,43 @@ def handle_action(
                     if was_locked:
                         broadcast_room(room)
             return 200, {"ok": True}
+
+        if action_type == "htc_hold_start":
+            if not hold_the_clock.is_hold_the_clock(room) or room["phase"] != Phases.WRITING:
+                return 400, {"type": "error", "message": "Bidding is not open right now."}
+            now_ms = int(time.time() * 1000)
+            ok, err = hold_the_clock.start_hold(room, client_id, now_ms=now_ms)
+            if err == "round_expired":
+                enter_reveal(room)
+                broadcast_room(room, event="reveal")
+                return 200, {"ok": False, "resolved": True}
+            if not ok:
+                return 400, {"type": "error", "message": err}
+            # Send only to the holding player so SSE never leaks hold timing to TV or others.
+            send_room_to_client(room, client_id, event="htc_hold")
+            return 200, {
+                "ok": True,
+                "myState": hold_the_clock.serialize_my_state(room, client_id, now_ms=now_ms),
+                "serverTime": now_ms,
+            }
+
+        if action_type == "htc_hold_end":
+            if not hold_the_clock.is_hold_the_clock(room) or room["phase"] != Phases.WRITING:
+                return 200, {"ok": True, "resolved": True}
+            now_ms = int(time.time() * 1000)
+            hold_the_clock.end_hold(room, client_id, now_ms=now_ms)
+            hold_the_clock.cap_expired_holds(room, now_ms)
+            if hold_the_clock.should_auto_resolve(room, now_ms):
+                enter_reveal(room)
+                broadcast_room(room, event="reveal")
+                return 200, {"ok": True, "resolved": True}
+            send_room_to_client(room, client_id, event="htc_hold")
+            return 200, {
+                "ok": True,
+                "resolved": False,
+                "myState": hold_the_clock.serialize_my_state(room, client_id, now_ms=now_ms),
+                "serverTime": now_ms,
+            }
 
         if action_type == "skip_prompt":
             if skip_prompt(room):
@@ -3095,6 +3155,11 @@ class GreatMindsHandler(BaseHTTPRequestHandler):
                         player = next((p for p in room["players"] if p["id"] == client_id), None)
                         if player:
                             player["connected"] = False
+                            if hold_the_clock.is_hold_the_clock(room) and room["phase"] == Phases.WRITING:
+                                now_dc = int(time.time() * 1000)
+                                hold_the_clock.stop_active_hold(room, client_id, now_dc)
+                                if hold_the_clock.should_auto_resolve(room, now_dc):
+                                    enter_reveal(room)
                         ensure_room_host(room)
                         broadcast_room(room)
             return

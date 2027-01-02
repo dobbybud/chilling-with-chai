@@ -45,7 +45,7 @@ THEMES: Dict[str, Dict[str, str]] = {
     "ocean": {"name": "Sky Teal", "accent": "#0284c7", "secondary": "#4f46e5", "cardBg": "#f0f9ff"},
 }
 
-TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "keep-one", "mind-dial", "hidden-artist", "two-thirds", "tipping-point", "custom-code")
+TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "keep-one", "mind-dial", "hidden-artist", "hold-the-clock", "two-thirds", "tipping-point", "custom-code")
 
 SAME_ANSWER_TITLE = "Think Alike"
 SAME_ANSWER_TAGLINE = "Fill in the blank. Earn 1 point for each other player who matches your answer."
@@ -79,6 +79,7 @@ INITIAL_GAME_RANK_ORDER: List[Tuple[str, ...]] = [
     ("keep-one", "keep one"),
     ("mind-dial", "mind dial"),
     ("hidden-artist", "hidden artist"),
+    ("hold-the-clock", "hold the clock"),
     ("two-thirds", "two thirds"),
     ("tipping-point", "tipping point"),
 ]
@@ -709,6 +710,24 @@ def _default_games() -> List[Dict]:
         },
     }
 
+    hold_the_clock_live = {
+        "id": "hold-the-clock",
+        "slug": "hold-the-clock",
+        "title": "Hold the Clock",
+        "tagline": "Hold a secret bid from your personal 2-minute clock. Longest hold wins the round — no clocks shown until the end!",
+        "icon": "⏱️",
+        "template": "hold-the-clock",
+        "theme": "midnight",
+        "minPlayers": 3,
+        "maxPlayers": 40,
+        "settings": {
+            "roundCount": 7,
+            "timeBankSeconds": 120,
+            "timerSeconds": 45,
+        },
+        "content": {},
+    }
+
     two_thirds_live = {
         "id": "two-thirds",
         "slug": "two-thirds",
@@ -760,6 +779,7 @@ def _default_games() -> List[Dict]:
         wrap(keep_one_live, featured=True),
         wrap(mind_dial_live, featured=True),
         wrap(hidden_artist_live, featured=True),
+        wrap(hold_the_clock_live, featured=True),
         wrap(two_thirds_live, featured=True),
         wrap(tipping_point_live, featured=True),
     ]

@@ -19,7 +19,7 @@ Play live at **[chillinwithchai.fun](https://chillinwithchai.fun)**.
 
 ## Built-In Arcade Games
 
-All **15 published games** support **up to 40 simultaneous players** and are ranked daily on the Arcade Hub based on live room activity:
+All **16 published games** support **up to 40 simultaneous players** and are ranked daily on the Arcade Hub based on live room activity:
 
 | Game | Mode | Players | Bank Size | Description |
 | --- | --- | :---: | :---: | --- |
@@ -35,6 +35,7 @@ All **15 published games** support **up to 40 simultaneous players** and are ran
 | **🃏 Keep One** | Lowest Unique Number (`keep-one`) | 3–40 | Numbers 1–20 | Show two numbers, then secretly keep one. The lowest number nobody else kept earns `+1`. |
 | **🎯 Mind Dial** | Guess the Spot (`mind-dial`) | 2–40 | **170** cards | One player sees a secret spot between two opposites and gives a clue. Everyone else turns a dial on their phone: bullseye `+4`, close `+3`, near `+2`, and the clue giver earns the average. Free-for-all or 2 teams. |
 | **🎨 Hidden Artist** | Draw & Guess (`hidden-artist`) | 3–40 | **765** words | One player picks a secret word and draws it live while everyone else guesses on their phone with private Almost hints. |
+| **⏱️ Hold the Clock** | Time-Bank Bidding (`hold-the-clock`) | 3–40 | Zero-trivia | Every player starts with a secret 2-minute time bank and holds to bid each round. Longest hold wins `+1` point (ties within 100 ms share the win); remaining clocks stay secret until the final screen. |
 | **🔢 Two Thirds** | Number Guess (`two-thirds`) | 3–40 | No cards | Secretly pick a number from 0 to 100. The closest to two thirds of the room average earns `+2`, or `+3` for hitting it. In the second half, shared numbers cannot win. |
 | **⚖️ Tipping Point** | Secret Weight-Loading (`tipping-point`) | 3–40 | — | Secretly drop a weight (1–5) onto Platform ▲ A, ● B, or ■ C. Safe platforms (`total <= limit`) add `+weight`; tipped ones subtract `-weight` (floored at `0`). Limit is `13` for 3–7 players and scales to `ceil(playerCount × 1.9)` for 8–40. |
 
