@@ -56,6 +56,15 @@ function getWinnerCardSummary(room) {
     } in ${rounds} ${rounds === 1 ? "round" : "rounds"}!`;
   }
 
+  if (room.template === "two-thirds") {
+    const rounds = Number(room.round || 1);
+    const topScore = room.winners?.[0]?.score || 0;
+    if (!topScore) winnerHeading = "No winner this time!";
+    funStat = topScore
+      ? `${topScore} points in ${rounds} ${rounds === 1 ? "round" : "rounds"}`
+      : "Nobody scored, so play it again";
+  }
+
   if (room.template === "most-likely") {
     const rounds = Number(room.round || 1);
     const topScore = room.winners?.[0]?.score || 0;
@@ -544,6 +553,7 @@ function renderFinished(room) {
       ${voteResults?.others || ""}
       ${voteResults ? renderShare(room) : ""}
       ${room.template === "most-likely" ? renderMostLikelyTitles(room) : ""}
+      ${room.template === "two-thirds" ? renderTwoThirdsAwards(room) : ""}
       <details id="all-scores" class="all-scores" ${state.allScores === moreShareKey(room) ? "open" : ""}>
         <summary>All scores</summary>
         ${renderLeaderboard(room)}

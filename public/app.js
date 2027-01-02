@@ -262,6 +262,10 @@ function renderView(root) {
       mountMindDial(root, state.room);
       return;
     }
+    if (state.room.template === "two-thirds" && phase !== "lobby" && phase !== "finished") {
+      mountTwoThirds(root, state.room);
+      return;
+    }
     if (state.room.template === "hidden-artist" && phase !== "lobby" && phase !== "finished") {
       mountHiddenArtist(root, state.room);
       return;

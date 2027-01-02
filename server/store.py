@@ -45,7 +45,7 @@ THEMES: Dict[str, Dict[str, str]] = {
     "ocean": {"name": "Sky Teal", "accent": "#0284c7", "secondary": "#4f46e5", "cardBg": "#f0f9ff"},
 }
 
-TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "keep-one", "mind-dial", "hidden-artist", "custom-code")
+TEMPLATES = ("blank-slate", "prompt-vote", "trivia", "bubble-pop", "codenames", "starshot", "imposter", "most-likely", "keep-one", "mind-dial", "hidden-artist", "two-thirds", "custom-code")
 
 SAME_ANSWER_TITLE = "Think Alike"
 SAME_ANSWER_TAGLINE = "Fill in the blank. Earn 1 point for each other player who matches your answer."
@@ -79,6 +79,7 @@ INITIAL_GAME_RANK_ORDER: List[Tuple[str, ...]] = [
     ("keep-one", "keep one"),
     ("mind-dial", "mind dial"),
     ("hidden-artist", "hidden artist"),
+    ("two-thirds", "two thirds"),
 ]
 
 RANKING_WINDOW_DAYS = 14
@@ -707,6 +708,25 @@ def _default_games() -> List[Dict]:
         },
     }
 
+    two_thirds_live = {
+        "id": "two-thirds",
+        "slug": "two-thirds",
+        "title": "Two Thirds",
+        "tagline": "Pick a number from 0 to 100. Closest to two thirds of the room average wins!",
+        "icon": "🔢",
+        "template": "two-thirds",
+        "theme": "ocean",
+        "minPlayers": 3,
+        "maxPlayers": 40,
+        "settings": {
+            "roundCount": 6,
+            "timerSeconds": 30,
+        },
+        "content": {
+            "prompts": [{"id": "tt-pick", "text": "Pick a number from 0 to 100."}],
+        },
+    }
+
     return [
         wrap(imposter_word_live, featured=True),
         wrap(starshot_live, featured=True),
@@ -722,6 +742,7 @@ def _default_games() -> List[Dict]:
         wrap(keep_one_live, featured=True),
         wrap(mind_dial_live, featured=True),
         wrap(hidden_artist_live, featured=True),
+        wrap(two_thirds_live, featured=True),
     ]
 
 

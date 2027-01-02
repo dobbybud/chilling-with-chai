@@ -11,6 +11,7 @@ class HostNextBarTests(unittest.TestCase):
             ("room.js", 3),
             ("most-likely.js", 1),
             ("mind-dial.js", 1),
+            ("two-thirds.js", 1),
             ("starshot-view.js", 1),
             ("imposter.js", 1),
         ):
