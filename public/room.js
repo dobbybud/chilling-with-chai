@@ -278,7 +278,9 @@ function renderTeamLobby(room, me) {
 }
 
 function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
-  const timerOptions = room.template === "hold-the-clock"
+  const timerOptions = room.template === "cube-count"
+    ? [25, 30, 45, 60, 0].map((v) => ({ v, label: v ? `${v}s` : "Off" }))
+    : room.template === "hold-the-clock"
     ? [
         { v: 30, label: "30s" },
         { v: 45, label: "45s" },
@@ -371,6 +373,8 @@ function renderLobbySettings(room, isTriviaModeSwitch, isTeamBlitz) {
           ? renderHoldTheClockSettings(room)
           : room.template === "tipping-point"
           ? renderTippingPointSettings(room)
+          : room.template === "cube-count"
+          ? ""
           : `<div class="seg-group">
                <span class="field-label">${
                  room.template === "bubble-pop"

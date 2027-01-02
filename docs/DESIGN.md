@@ -60,6 +60,7 @@ flowchart LR
 | --- | --- |
 | `server/app.py` | HTTP router, REST APIs (`/api/health`, `/api/arcade/games`, `/api/action`, `/api/events` SSE, `/api/analytics/*`), background timer ticker, empty-room cleanup on last `leave_room`, and graceful `SIGTERM` room flush. |
 | `server/game_logic.py` | Pure multi-template room state machine (`Phases`: `lobby`, `writing`, `voting`, `reveal`, `scored`, `finished`) and viewer-scoped serialization (`serialize_room_for_client(room, viewer_id)`). |
+| `server/cube_count.py` | Generates gravity-supported Cube Count puzzles, projects visible faces and validates counts. |
 | `server/room_persistence.py` | Atomic per-room JSON snapshots (`/data/rooms/<CODE>.json`) enabling zero-downtime Blue/Green handoff with lazy room hydration on the new revision. |
 | `server/store.py` | Persistent `arcade.json` store, built-in game seeding (`_default_games()`), daily Arcade Hub ranking, and analytics. |
 | `server/auth.py` | Owner-only Google Sign-In verification and signed `HttpOnly` admin sessions. |
@@ -79,6 +80,7 @@ flowchart LR
 - **Hub and rooms:** `hub.js`, `hub.css` and `join.css` (Arcade Hub, join links, invites), `room.js` (screens most games share), `winner.js`.
 - **Home-page news:** `news.js` supplies one dated link that the hub hides after 14 days. The current link (Hidden Artist) opens the holiday guide in `server/seo_pages.py`, where Hidden Artist is the first game and the guide points hosts to the Holiday theme in Quick Bluff and Trivia Showdown.
 - **Games:** `codenames.*`, `imposter.*`, `keep-one.*`, `mind-dial.*`, `most-likely.*`, `hold-the-clock.*`, `two-thirds.*`, `tipping-point.*`, `trivia.*` (also Flag Quest and Melody Maestro), `starshot-view.js` with `starshot.css`, and `bubble-view.js` with `bubble-hop.css`.
+- **Cube Count:** `cube-count.js` draws the isometric stack, phone keypad and reveal grid. `cube-count.css` styles the phone and TV layouts.
 - **Other modules:** `public/starshot.js` (launch animation, also loaded on `/daily`), `public/daily.js` (the `/daily` page, served by `server/daily.py`, reusing `public/starshot.js` and `public/starshot.css` for the prompt card and animated rocket launch, with `public/daily.css` matching the Arcade’s fonts, heading scale, page gradients, and primary action colors), `public/bubble-hop.js` (unpublished on Staging), `public/audio.js` (Web Audio SFX), `public/qr.js` (offline QR generator), `public/feedback.js` (Help Me Improve drawer), `public/admin.js` (Production owner dashboard).
 
 ---
@@ -99,6 +101,7 @@ All multiplayer state updates pass through `serialize_room_for_client(room, view
 | `hold-the-clock` | `hold-the-clock` | During `holding` and `reveal`, a player's `remainingMs`, `isHolding`, and `currentBidMs` are sent only to that player (`null`/`false`/`0` to others and TV). Hold start/end sends only to the caller (never broadcasts to TV/others). No winning bid duration, `roundHistory`, or `finalBreakdown` is sent until `finished`. Host-only (`403`) start, end round, next round, lock scores, and reset. Rules in `server/hold_the_clock.py`. |
 | `two-thirds` | `two-thirds` | A player's number goes only to that player until the reveal. Closest to two thirds of the average scores `+2` (`+3` on the rounded target), ties share it, and in the second half a number picked twice cannot win. Host-only (`403`) early reveal. Rules in `server/two_thirds.py`. |
 | `tipping-point` | `tipping-point` | During `writing`, each player's `platform` and `weight` go only to `viewer_id == player.id`; others and TV get `null` (only `submitted`). Secret picks live in `tippingPoint.loads`, never `player.answer`. `total == limit` is safe (`+weight`); `total > limit` tips (`-weight`, floored at `0`). Limit is `13` for `<= 7` players, `ceil(playerCount * 1.9)` for `8–40`. Rules in `server/tipping_point.py`. |
+| `cube-count` | `cube-count` | During `writing`, viewers receive projected faces and lock-in progress. A player sees only their own count. The exact total, column heights and all submission timing stay private. Reveal sends the total, height grid, counts and speed bonus. |
 | `codenames` | `english-codenames`, `telugu-codenames` | 25 unique cards (`9/8/7/1`), `0/25` overlap on `next_round`; Operatives & TV Displays get `viewerCanSeeKey: false`, `hints: []`, `hintsLeft: 0`, and `role: "hidden"` for unrevealed cards; hints (max 2/game) never target the unrevealed assassin. |
 
 Quick Bluff shows the highest-voted answers first after each round, including the last round on the game winner screen. On phones, the winners list uses the available height to show more of a tie. Large ties scroll within the list, keeping the host’s next action in reach. Players can expand the remaining answers to see each writer and vote total.

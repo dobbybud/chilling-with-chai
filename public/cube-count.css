@@ -1,0 +1,121 @@
+.cube-stage {
+  display: grid;
+  gap: 0.55rem;
+  justify-items: center;
+  text-align: center;
+}
+
+.cube-stage h2,
+.cube-stage p {
+  margin: 0;
+}
+
+.cube-round {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem 0.8rem;
+  width: 100%;
+}
+
+.cube-round .timer-wrap {
+  width: min(100%, 12rem);
+}
+
+.cube-stack {
+  display: block;
+  width: min(100%, 25rem);
+  height: clamp(9rem, 34vh, 19rem);
+  overflow: visible;
+}
+
+.cube-player .cube-stack {
+  height: clamp(6rem, 18vh, 11rem);
+}
+
+.cube-stack polygon {
+  stroke: var(--ink);
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+}
+
+.cube-face-top { fill: var(--primary-soft); }
+.cube-face-east { fill: var(--primary); }
+.cube-face-south { fill: var(--primary-border); }
+
+#cube-guess-form {
+  display: grid;
+  gap: 0.35rem;
+  width: min(100%, 19rem);
+}
+
+.cube-guess {
+  min-height: 44px;
+  width: 100%;
+  text-align: center;
+  color: var(--ink);
+  background: var(--surface-inset);
+  border: 1px solid var(--ink-soft);
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+
+.cube-guess::placeholder { color: var(--ink-soft); }
+
+.cube-pad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.25rem;
+}
+
+.cube-pad .btn {
+  min-height: 44px;
+  padding: 0.25rem;
+}
+
+.cube-delete { grid-column: span 2; }
+
+.cube-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.cube-heights {
+  border-collapse: collapse;
+  background: var(--surface-inset);
+  font-variant-numeric: tabular-nums;
+}
+
+.cube-heights caption { margin-bottom: 0.4rem; }
+
+.cube-heights td {
+  border: 1px solid var(--ink-soft);
+  padding: 0.3rem 0.7rem;
+}
+
+.cube-results {
+  width: min(100%, 36rem);
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.cube-results li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 1rem;
+  padding: 0.3rem 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .cube-player { gap: 0.35rem; }
+  .cube-player .cube-stack { height: clamp(6rem, 16vh, 8rem); }
+  .cube-round .timer-wrap { width: min(30%, 8rem); }
+}

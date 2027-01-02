@@ -473,6 +473,43 @@ GAME_LANDING_PAGES: Dict[str, Dict[str, Any]] = {
         ],
         "occasions": ["holiday-party-games", "family-game-night"],
     },
+    "cube-count": {
+        "slug": "cube-count",
+        "gameId": "cube-count",
+        "icon": "🧊",
+        "title": "Cube Count",
+        "seoTitle": "Play Cube Count Online Free | Chilling with Chai",
+        "description": (
+            "Count every cube in a 3D stack, including hidden supports. "
+            "Play eight rounds with 2 to 40 friends using your own phones."
+        ),
+        "tagline": "Count every cube, including the ones holding up the stack.",
+        "players": "2–40 players",
+        "duration": "5 min",
+        "genre": "Visual counting puzzle",
+        "badge": "All Ages",
+        "accent": "#4f46e5",
+        "highlights": [
+            "Generated stacks get trickier over eight rounds.",
+            "The reveal shows the height of every column so everyone can check the total.",
+        ],
+        "rules": [
+            "Open a room and join on your own phones. Use an optional shared TV to see the puzzle together.",
+            "Count all cubes and lock in your guess before the timer runs out.",
+            "Score three points for an exact guess, one extra for the fastest exact guess, or one for being off by one.",
+        ],
+        "faqs": [
+            {
+                "q": "Do hidden cubes count?",
+                "a": "Yes. Count the hidden cubes supporting visible cubes. Every occupied column has a visible top.",
+            },
+            {
+                "q": "How many players can play Cube Count?",
+                "a": "Two to 40 players can join on their own phones. The shared display is optional.",
+            },
+        ],
+        "occasions": ["family-game-night"],
+    },
     "hidden-artist": {
         "slug": "hidden-artist",
         "gameId": "hidden-artist",

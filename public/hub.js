@@ -14,6 +14,7 @@ const HUB_GAME_CARD_DETAILS = {
   "most-likely-to": { description: "Vote for the friend who fits each prompt.", minutes: 5 },
   "keep-one": { description: "Keep the lowest number that nobody else keeps.", minutes: 6 },
   "mind-dial": { description: "Use a clue to dial in the hidden spot.", minutes: 10 },
+  "cube-count": { description: "Count every cube, including hidden supports.", minutes: 5 },
   "hidden-artist": { description: "Draw a secret word while friends guess live.", minutes: 10 },
   "hold-the-clock": { description: "Hold a secret bid from your personal clock.", minutes: 5 },
   "two-thirds": { description: "Guess two thirds of the room average.", minutes: 5 },
