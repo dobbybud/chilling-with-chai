@@ -12,6 +12,7 @@ class HostNextBarTests(unittest.TestCase):
             ("most-likely.js", 1),
             ("mind-dial.js", 1),
             ("hold-the-clock.js", 1),
+            ("two-thirds.js", 1),
             ("starshot-view.js", 1),
             ("imposter.js", 1),
         ):

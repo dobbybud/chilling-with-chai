@@ -234,6 +234,7 @@ class TestSimulatePlayersBackend(unittest.TestCase):
             ("mind-dial", 1),
             ("hidden-artist", 2),
             ("hold-the-clock", 2),
+            ("two-thirds", 2),
         ):
             with self.subTest(gid):
                 code, room = self._create_room(gid)

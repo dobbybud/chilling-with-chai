@@ -98,6 +98,11 @@ function howtoSteps(key, gameId = "") {
       [tv(text(100, 40, "Cold  ↔  Hot", "soft", 12) + chip(52, 52, 96, "Clue: “Soup”", "primary", 28, 12)), "They give a clue for that spot."],
       [tv(dial(112, 120) + text(26, 94, "Cold", "ink", 9) + text(175, 94, "Hot", "ink", 9)), "Turn your dial. Closer scores more."],
     ],
+    "two-thirds": () => [
+      [phone(text(100, 22, "Pick 0 to 100", "soft") + chip(60, 34, 80, "33", "card", 40, 22) + chip(50, 84, 100, "Lock In Guess", "primary", 22)), "Everyone secretly picks a number."],
+      [tv(chip(16, 30, 80, "Average 45", "card", 24) + chip(104, 30, 80, "Target 30", "gold", 24) + text(100, 84, "Target = ⅔ of the average", "soft", 9)), "The TV works out two thirds of the average."],
+      [tv(chip(40, 26, 120, "Maya  31  +2", "gold", 24) + chip(40, 56, 120, "Ravi  52", "card", 24) + text(100, 94, "Later, shared numbers cannot win", "soft", 9)), "Closest to the target scores."],
+    ],
     "hidden-artist": () => [
       [phone(text(100, 22, "Pick a secret word", "soft", 9) + howtoChoices(["Cat", "Rocket", "Teapot"], 1)), "One player picks a word in secret."],
       [phone(text(100, 20, "Draw it live", "soft", 9) + box(58, 28, 84, 58, "card") + `<path class="hp-needle" fill="none" stroke-linecap="round" stroke-linejoin="round" d="M76 70 Q94 38 118 66 T130 44"/>` + chip(60, 92, 34, "Undo", "card", 16, 8) + chip(106, 92, 34, "Clear", "coral", 16, 8)), "Draw on your phone for everyone to see."],

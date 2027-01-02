@@ -432,7 +432,7 @@ function updateTopbar() {
         const turn = `Turn ${round}/${totalTurns}`;
         label = `Round ${cycle} · ${turn}`;
         compact = `R${cycle} ${turn}`;
-      } else if (template === "most-likely" || template === "keep-one" || template === "mind-dial" || template === "hidden-artist" || template === "hold-the-clock") {
+      } else if (template === "most-likely" || template === "keep-one" || template === "mind-dial" || template === "hidden-artist" || template === "hold-the-clock" || template === "two-thirds") {
         const defaultCount =
           template === "hidden-artist"
             ? state.room.hiddenArtist?.totalRounds || Math.max(1, state.room.players.length)
@@ -442,6 +442,8 @@ function updateTopbar() {
             ? 7
             : template === "hold-the-clock"
             ? state.room.holdTheClock?.totalRounds || 7
+            : template === "two-thirds"
+            ? 6
             : 8;
         const count = Math.max(round, settings.roundCount || defaultCount);
         label += ` of ${count}`;

@@ -70,6 +70,7 @@ PUBLISHED_EXPECTED_GAMES = [
     "mind-dial",
     "hidden-artist",
     "hold-the-clock",
+    "two-thirds",
 ]
 
 DEFAULT_GAME_RETRIES = 2
@@ -2398,6 +2399,103 @@ def validate_most_likely(client: ArcadeClient, report: ValidationReport, timeout
         sess.cleanup()
 
 
+def validate_two_thirds(client: ArcadeClient, report: ValidationReport, timeout: float, verbose: bool) -> None:
+    gid = "two-thirds"
+    sess = RoomSession(client, report, gid, timeout)
+    ids: List[str] = []
+    tv = ""
+
+    def assert_numbers_secret(viewer: str) -> None:
+        room = sess.state(viewer)
+        require(room["twoThirds"]["result"] is None, f"LEAKED the result to {viewer} while picking")
+        for p in room["players"]:
+            require(p["id"] == viewer or not p.get("answer"), f"LEAKED a number to {viewer}: {p}")
+
+    def play_round(guesses: List[int], round_no: int, phase: str) -> Dict[str, Any]:
+        sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing" and rm["round"] == round_no, desc=f"round {round_no}")
+        for cid, guess in zip(ids[:-1], guesses[:-1]):
+            st, _ = sess.act(cid, "submit_answer", answer=str(guess))
+            require(st == 200, f"guess failed: {st}")
+        sess.sse[tv].wait_for(
+            lambda rm, _e: sum(p["locked"] for p in rm["players"]) == len(ids) - 1, desc="everyone but one locked in"
+        )
+        for viewer in ids + [tv]:
+            assert_numbers_secret(viewer)
+        sess.act(ids[-1], "submit_answer", answer=str(guesses[-1]))
+        return sess.sse[tv].wait_for(
+            lambda rm, _e: rm["phase"] == phase and rm["round"] == round_no, desc=f"{phase} {round_no}"
+        )
+
+    try:
+        def step_setup_and_guards() -> str:
+            nonlocal tv
+            h, code = sess.create("h1", "QA-Thirds1")
+            ids.append(h)
+            ids.append(sess.join("p2", "QA-Thirds2"))
+            st, _ = sess.act(h, "start_game")
+            if st == 200:  # Staging fills up with simulated players
+                sess.act(h, "reset_game")
+                for p in sess.state(h)["players"]:
+                    if p["id"] not in ids:
+                        sess.act(h, "kick_player", playerId=p["id"])
+            else:
+                require(st == 400, f"start with 2 players returned {st}")
+            ids.append(sess.join("p3", "QA-Thirds3"))
+            tv = sess.join_display()
+            sess.connect_sse(ids + [tv])
+            for action in ("start_game", "update_settings", "reset_game"):
+                st, _ = sess.act(ids[1], action, roundCount=4)
+                require(st == 403, f"non-host {action} should return 403, got {st}")
+            st, _ = sess.act(h, "update_settings", roundCount=4, timerSeconds=0)
+            require(st == 200 and sess.state(h)["settings"]["roundCount"] == 4, "roundCount was not saved")
+            return f"room={code}, 3 players + TV, 3-player minimum & host guards OK"
+
+        def step_full_game() -> str:
+            h, p2, p3 = ids
+            sess.act(h, "start_game")
+            sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "writing", desc="first round")
+            for cid in (p2, tv):
+                st, _ = sess.act(cid, "reveal_now")
+                require(st == 403, f"non-host reveal_now should return 403, got {st}")
+            sess.act(p2, "submit_answer", answer="101")
+            require(not any(p["locked"] for p in sess.state(h)["players"]), "A number over 100 was accepted")
+
+            one = play_round([60, 30, 24], 1, "scored")["twoThirds"]["result"]
+            require((one["average"], one["target"], one["winnerIds"]) == (38.0, 25.3, [p3]), f"Round 1 mismatch: {one}")
+            st, _ = sess.act(p2, "next_round")
+            require(st == 403, f"non-host next_round should return 403, got {st}")
+            sess.act(h, "next_round")
+            play_round([20, 20, 50], 2, "scored")
+            sess.act(h, "next_round")
+            three = play_round([20, 20, 50], 3, "scored")["twoThirds"]["result"]
+            require(three["winnerIds"] == [p3], f"Duplicates were not canceled: {three}")
+            sess.act(h, "next_round")
+            play_round([10, 30, 50], 4, "reveal")
+            st, _ = sess.act(p2, "lock_scores")
+            require(st == 403, f"non-host lock_scores should return 403, got {st}")
+            sess.act(h, "lock_scores")
+            fin = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "finished", desc="finish")
+            scores = {p["id"]: p["score"] for p in fin["players"]}
+            require(scores == {h: 5, p2: 5, p3: 4}, f"Final scores mismatch: {scores}")
+            require({w["id"] for w in fin["winners"]} == {h, p2}, f"Winners mismatch: {fin['winners']}")
+            require(len(fin["twoThirds"]["awards"]) == 2, f"Awards missing: {fin['twoThirds']}")
+
+            sess.act(h, "reset_game")
+            again = sess.sse[tv].wait_for(lambda rm, _e: rm["phase"] == "lobby", desc="reset")
+            require(again["round"] == 0 and again["twoThirds"]["result"] is None, "reset kept the last game")
+
+            st, _ = sess.act(p3, "leave_room")
+            require(st == 200, f"leave_room returned {st}")
+            left = sess.sse[tv].wait_for(lambda rm, _e: len(rm["players"]) == 2, desc="a player left")
+            require(p3 not in {p["id"] for p in left["players"]}, "The player who left is still listed")
+            return "secret numbers, average, target, duplicates, co-winners, awards, reset & leave OK"
+
+        run_check(report, gid, "room setup, minimum players & host guards", step_setup_and_guards, verbose)
+        run_check(report, gid, "secret numbers, scoring, duplicates & finish", step_full_game, verbose)
+    finally:
+        sess.cleanup()
+
+
 class InProcessSSEListener:
     """In-process equivalent of SSEListener subscribed directly to server.app.subscribers."""
 
@@ -2663,6 +2761,7 @@ GAME_VALIDATORS: Dict[str, Tuple[str, Callable[[ArcadeClient, ValidationReport, 
     "mind-dial": ("mind-dial", validate_mind_dial),
     "hidden-artist": ("hidden-artist", validate_hidden_artist),
     "hold-the-clock": ("hold-the-clock", validate_hold_the_clock),
+    "two-thirds": ("two-thirds", validate_two_thirds),
     "bubble-hop": ("bubble-pop", validate_bubble_hop),
 }
 
