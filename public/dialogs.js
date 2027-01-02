@@ -174,6 +174,23 @@ const GAME_RULES_CATALOG = [
     ],
   },
   {
+    key: "two-thirds",
+    match: (id, tpl) => id === "two-thirds" || tpl === "two-thirds",
+    icon: "🔢",
+    badgeClass: "badge-card",
+    title: "Two Thirds",
+    summary: "Pick a number from 0 to 100. Whoever is closest to two thirds of the room average wins the round.",
+    details: [
+      "<strong>Secret numbers:</strong> Nobody sees your number until the round is over.",
+      "<strong>Scoring:</strong> The closest to the target gets <strong>+2</strong>, or <strong>+3</strong> when it matches the target rounded to a whole number. A tie gives everyone tied the points.",
+      "<strong>Second half:</strong> A number that two or more players picked cannot win the round. It still counts in the average.",
+    ],
+    host: [
+      "Pick the number of rounds and the timer in the lobby.",
+      "Reveal early when everyone has had a chance to pick.",
+    ],
+  },
+  {
     key: "mind-dial",
     match: (id, tpl) => id === "mind-dial" || tpl === "mind-dial",
     icon: "🎯",

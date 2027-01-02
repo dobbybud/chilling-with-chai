@@ -7,6 +7,7 @@ Supports three real-time party-game templates on one shared room/QR/SSE engine:
   - 'hidden-artist': Draw a secret word live while everyone guesses (rules in server/hidden_artist.py)
   - 'trivia':      4-choice quick-fire trivia (+2 per correct answer)
   - 'keep-one': Show two cards, keep one, lowest unique card wins (rules in server/keep_one.py)
+  - 'two-thirds':  Guess two thirds of the room average (rules in server/two_thirds.py)
   - 'most-likely': Secretly pick a player for a prompt (rules in server/most_likely.py)
 """
 
@@ -20,7 +21,7 @@ from server.identity import public_id
 from server import cube_count
 from server import hidden_artist
 from server import mind_dial
-from server import keep_one, most_likely
+from server import keep_one, most_likely, two_thirds
 from server.live_validator import verified_cache
 from server.prompts import create_shuffled_deck
 from server.seo_pages import resolve_seo_game_slug
@@ -273,7 +274,7 @@ def _build_deck_for_game(game_config: Optional[Dict], custom_prompts: Optional[L
         items = [dict(c) for c in (content.get("words") or []) if isinstance(c, dict) and c.get("word")]
         random.shuffle(items)
         return items
-    if template in ("prompt-vote", most_likely.TEMPLATE, mind_dial.TEMPLATE):
+    if template in ("prompt-vote", most_likely.TEMPLATE, mind_dial.TEMPLATE, two_thirds.TEMPLATE):
         items = list(content.get("prompts") or [])
         random.shuffle(items)
         return items
@@ -439,6 +440,7 @@ def create_room(code: str, host_id: str, game_config: Optional[Dict] = None) -> 
         "imposterLastIds": [],
         "keepOne": None,  # For keep-one: { handSize, result }
         "mostLikely": None,  # For most-likely: { result, titles }, never who voted for whom
+        "twoThirds": None,  # For two-thirds: { result, stats, wildcard }
         "history": [],
         "winners": [],
         "createdAt": now,
@@ -569,6 +571,8 @@ def remove_player(room: Dict, player_id: str) -> None:
     room["voteEntries"] = [e for e in room.get("voteEntries", []) if e["playerId"] != player_id]
     if most_likely.is_most_likely(room):
         most_likely.forget_player(room, player_id)
+    if two_thirds.is_two_thirds(room):
+        two_thirds.forget_player(room, player_id)
     if room.get("template") == "trivia" and room.get("settings", {}).get("scribeMode"):
         _ensure_trivia_scribes(room)
     if mind_dial.is_mind_dial(room):
@@ -594,6 +598,7 @@ def rename_player(room: Dict, player_id: str, raw_name: str) -> Optional[Dict]:
         if r["playerId"] == player_id:
             r["playerName"] = clean_name
     most_likely.rename_in_result(room, player)
+    two_thirds.rename_in_result(room, player)
     room["updatedAt"] = _now_ms()
     return player
 
@@ -729,6 +734,10 @@ def auto_play_bots_for_phase(room: Dict) -> None:
             for bot in bots:
                 if not bot.get("locked"):
                     submit_answer(room, bot["id"], keep_one.bot_pick(room))
+        elif template == two_thirds.TEMPLATE:
+            for bot in bots:
+                if not bot.get("locked"):
+                    submit_answer(room, bot["id"], str(random.randint(10, 70)))
         elif template == most_likely.TEMPLATE:
             for bot in bots:
                 if not bot.get("locked"):
@@ -872,6 +881,8 @@ def start_round(room: Dict) -> None:
 
     if template == most_likely.TEMPLATE:
         room["mostLikely"] = {**(room.get("mostLikely") or most_likely.new_state()), "result": None}
+    if template == two_thirds.TEMPLATE:
+        room["twoThirds"] = {**(room.get("twoThirds") or two_thirds.new_state()), "result": None}
     for p in room["players"]:
         p["answer"] = ""
         p["vote"] = ""
@@ -1027,6 +1038,11 @@ def submit_answer(room: Dict, player_id: str, raw_answer: str) -> bool:
         return False
     if not trivia_can_answer(room, player):
         return False
+    if two_thirds.is_two_thirds(room):
+        if not two_thirds.submit_guess(player, raw_answer):
+            return False
+        room["updatedAt"] = _now_ms()
+        return True
     if keep_one.is_keep_one(room):
         if not keep_one.pick_two(room, player, raw_answer):
             return False
@@ -1275,6 +1291,12 @@ def enter_reveal(room: Dict) -> None:
         return
     if template == "prompt-vote" and room["phase"] == Phases.WRITING:
         enter_voting(room)
+        return
+    if template == two_thirds.TEMPLATE:
+        two_thirds.score_round(room)
+        # The result screen shows the standings. Only the last round waits in REVEAL.
+        room["phase"] = Phases.REVEAL if two_thirds.is_last_round(room) else Phases.SCORED
+        room["updatedAt"] = _now_ms()
         return
     if template == most_likely.TEMPLATE:
         # The points are private, so there is no scoreboard to show between rounds. Only the last
@@ -1584,6 +1606,11 @@ def finalize_round_scores(room: Dict) -> bool:
             _imposter_tally_votes(room)
             return True
         return False
+    if template == two_thirds.TEMPLATE:
+        room["winners"] = two_thirds.pick_winners(room)
+        room["phase"] = Phases.FINISHED
+        room["updatedAt"] = _now_ms()
+        return True
     if template == keep_one.TEMPLATE:
         if room["phase"] == Phases.VOTING:
             keep_one.score_round(room)
@@ -1732,6 +1759,7 @@ def reset_game(room: Dict) -> None:
     room["mostLikely"] = None
     room["mindDial"] = None
     room["hiddenArtist"] = None
+    room["twoThirds"] = None
     room["winners"] = []
     room["history"] = []
     # Only reshuffle when near the end of the deck so Play Again won't repeat questions!
@@ -1789,6 +1817,7 @@ def switch_room_game(room: Dict, game_config: Dict) -> None:
         "mostLikely",
         "mindDial",
         "hiddenArtist",
+        "twoThirds",
         "history",
         "winners",
         "updatedAt",
@@ -2073,6 +2102,11 @@ def serialize_room_for_client(room: Dict, viewer_id: str) -> Dict:
         "voteEntries": vote_entries_out,
         "codenames": codenames_out,
         "imposter": _serialize_imposter_for_client(room, viewer_id) if template == "imposter" else None,
+        "twoThirds": (
+            two_thirds.serialize_for_client(room, writing=is_writing, finished=room["phase"] == Phases.FINISHED)
+            if template == two_thirds.TEMPLATE
+            else None
+        ),
         "keepOne": (
             keep_one.serialize_for_client(room, viewer_id, picking=is_writing, keeping=is_voting)
             if template == keep_one.TEMPLATE

@@ -48,12 +48,36 @@ function keepOneStatus(room, label, doneText, isDone, list) {
     </div>`;
 }
 
-function keepOneHostControls(room, label) {
-  return room.isHost
-    ? `<div class="host-controls${room.players.length > 12 ? " host-controls-sticky" : ""}">
-        <button id="btn-reveal-now" class="btn btn-gold">${label}</button>
+// A tap can change the screen and put one of the host's buttons under the finger, so
+// those ignore taps for a moment after each change. Otherwise a second tap ends the
+// step, or skips the result, for the whole room.
+let keepOneStep = "";
+let keepOneWaitUntil = 0;
+function keepOneGuard(step) {
+  if (step !== keepOneStep) {
+    keepOneStep = step;
+    keepOneWaitUntil = Date.now() + 1500;
+    setTimeout(render, 1550);
+  }
+  return Date.now() < keepOneWaitUntil;
+}
+
+// Only phone widths pin it: on wider screens a pinned bar does not stay on screen.
+function keepOnePins(room) {
+  return room.players.length > 12 && window.matchMedia("(max-width: 820px)").matches;
+}
+
+// A crowded room pins one button to the bottom of the screen: the player's own while
+// they still have to tap it, and the host's after that, so the two never overlap.
+function keepOneActions(room, mine, pin, label, wait = false) {
+  const crowded = room.players.length > 12;
+  const own = pin && crowded;
+  const host = room.isHost
+    ? `<div class="host-controls${crowded && !own ? " host-controls-sticky" : ""}">
+        <button id="btn-reveal-now" class="btn ${own ? "btn-ghost" : "btn-gold"}" ${wait ? "disabled" : ""}>${label}</button>
       </div>`
     : "";
+  return (own ? `<div class="host-controls host-controls-sticky">${mine}</div>` : "") + host;
 }
 
 function renderKeepOnePick(room) {
@@ -61,6 +85,7 @@ function renderKeepOnePick(room) {
   const mine = room.keepOne?.myCards || [];
   const saved = Boolean(me?.locked) && mine.length === 2;
   let own = "";
+  let button = "";
   if (me && saved) {
     own = `
       <div class="locked-card">
@@ -77,16 +102,19 @@ function renderKeepOnePick(room) {
             (n) => `<button class="ko-card ${keepOneDraft.includes(n) ? "ko-picked" : ""}" data-ko-card="${n}" aria-pressed="${keepOneDraft.includes(n)}">${n}</button>`
           )
           .join("")}
-      </div>
-      <button id="btn-ko-show" class="btn btn-gold btn-lg" ${keepOneDraft.length === 2 ? "" : "disabled"}>Show Two Cards</button>`;
+      </div>`;
+    button = `<button id="btn-ko-show" class="btn btn-gold btn-lg" ${keepOneDraft.length === 2 ? "" : "disabled"}>Show Two Cards</button>`;
   }
+  const pin = Boolean(button) && keepOnePins(room);
+  const wait = keepOneGuard(`${room.code}|${room.round}|pick|${saved ? mine.join() : ""}`);
   return `
     <section class="stage-stack">
       ${renderTimerMarkup(room)}
       <h2 class="ko-title">Pick Two Cards</h2>
       ${own || `<p class="ko-note">Everyone is picking 2 cards from 1 to ${room.keepOne?.handSize || 8}.</p>`}
+      ${pin ? "" : button}
       ${keepOneStatus(room, "PICKED", "Picked ✓", (p) => p.locked, room.players)}
-      ${keepOneHostControls(room, "Show Cards Now")}
+      ${keepOneActions(room, button, pin, "Show Cards Now", wait)}
     </section>`;
 }
 
@@ -96,6 +124,8 @@ function renderKeepOneKeep(room) {
   const holders = seats.filter((p) => p.shownCards.length);
   const seat = me && holders.find((p) => p.id === me.id);
   let own = "";
+  let button = "";
+  let pin = false;
   if (seat && seat.keptCard) {
     own = `
       <div class="locked-card">
@@ -112,17 +142,22 @@ function renderKeepOneKeep(room) {
             (n) => `<button class="ko-card ko-big ${chosen === n ? "ko-picked" : ""}" data-ko-keep="${n}" aria-pressed="${chosen === n}">${n}</button>`
           )
           .join("")}
-      </div>
-      <button id="btn-ko-keep" class="btn btn-gold btn-lg" ${chosen && chosen !== seat.keptCard ? "" : "disabled"}>Keep This Card</button>`;
+      </div>`;
+    // Still to tap: nothing kept yet, or a different card is selected.
+    const pending = !seat.keptCard || chosen !== seat.keptCard;
+    button = `<button id="btn-ko-keep" class="btn btn-gold btn-lg" ${chosen && pending ? "" : "disabled"}>Keep This Card</button>`;
+    pin = pending && keepOnePins(room);
   } else if (me) {
     own = `<p class="ko-note">You showed no cards, so you sit this round out.</p>`;
   }
+  const wait = keepOneGuard(`${room.code}|${room.round}|keep|${seat?.keptCard || ""}`);
   return `
     <section class="stage-stack">
       ${renderTimerMarkup(room)}
       <h2 class="ko-title">Keep One Card</h2>
       <p class="ko-note">The lowest number that nobody else keeps wins.</p>
       ${own}
+      ${pin ? "" : button}
       <div class="ko-table${holders.length > 12 ? " ko-many" : ""}">
         ${holders
           .map(
@@ -136,7 +171,7 @@ function renderKeepOneKeep(room) {
           )
           .join("")}
       </div>
-      ${keepOneHostControls(room, "Reveal Kept Cards")}
+      ${keepOneActions(room, button, pin, "Reveal Kept Cards", wait)}
     </section>`;
 }
 
@@ -152,6 +187,7 @@ function renderKeepOneResult(room) {
     ? "Total collision, nobody scores!"
     : "No cards were kept";
   const last = room.phase === "reveal";
+  const wait = keepOneGuard(`${room.code}|${room.round}|result`);
   return `
     <section class="stage-stack">
       <div class="reveal-banner" role="status"><h2>${headline}</h2></div>
@@ -177,7 +213,7 @@ function renderKeepOneResult(room) {
       <div class="host-controls${room.isHost ? " host-next" : ""}">
         ${
           room.isHost
-            ? `<button id="${last ? "btn-lock-scores" : "btn-next-round"}" class="btn btn-gold btn-lg">${last ? "Show Final Scores 🏆" : "Next Round →"}</button>`
+            ? `<button id="${last ? "btn-lock-scores" : "btn-next-round"}" class="btn btn-gold btn-lg" ${wait ? "disabled" : ""}>${last ? "Show Final Scores 🏆" : "Next Round →"}</button>`
             : `<span class="pill pill-round">Waiting for host...</span>`
         }
       </div>
